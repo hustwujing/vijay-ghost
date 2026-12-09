@@ -4,13 +4,13 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.widget.Button;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.termux.R;
 import com.termux.app.TermuxActivity;
+import com.termux.app.mobile.enrollment.TotpEnrollmentActivity;
 
 public final class MobileRelayActivity extends AppCompatActivity {
 
@@ -24,8 +24,8 @@ public final class MobileRelayActivity extends AppCompatActivity {
 
         Button setupButton = findViewById(R.id.mobile_relay_setup_button);
         Button terminalButton = findViewById(R.id.mobile_relay_terminal_button);
-        setupButton.setOnClickListener(view -> Toast.makeText(
-            this, R.string.mobile_relay_setup_next_step, Toast.LENGTH_SHORT).show());
+        setupButton.setOnClickListener(view ->
+            startActivity(new Intent(this, TotpEnrollmentActivity.class)));
         terminalButton.setOnClickListener(view ->
             startActivity(new Intent(this, TermuxActivity.class)));
     }

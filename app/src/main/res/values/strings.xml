@@ -24,6 +24,20 @@
     <string name="mobile_relay_advanced_terminal">高级终端</string>
     <string name="mobile_relay_setup_next_step">下一步将接入公司 TOTP 注册</string>
 
+    <string name="enrollment_title">公司动态口令注册</string>
+    <string name="enrollment_account_hint">AD 账号</string>
+    <string name="enrollment_password_hint">AD 密码（仅本次使用）</string>
+    <string name="enrollment_start">开始注册</string>
+    <string name="enrollment_ready">请输入账号密码。密码不会保存。</string>
+    <string name="enrollment_missing_credentials">请输入账号和密码</string>
+    <string name="enrollment_contacting_dashboard">正在连接 Dashboard…</string>
+    <string name="enrollment_reset_required">账号已有动态口令，请在下方完成企微确认，然后继续。</string>
+    <string name="enrollment_retry_after_confirmation">已完成企微确认，继续</string>
+    <string name="enrollment_failed">注册失败，请检查网络、VPN 或账号状态</string>
+    <string name="enrollment_invalid_seed">服务返回的动态口令配置无效</string>
+    <string name="enrollment_success">动态口令已安全保存</string>
+    <string name="enrollment_done">完成</string>
+
 
 
     <!-- Termux RUN_COMMAND permission -->
