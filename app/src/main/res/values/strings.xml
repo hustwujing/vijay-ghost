@@ -16,6 +16,14 @@
     <string name="application_name">&TERMUX_APP_NAME;</string>
     <string name="shared_user_label">&TERMUX_APP_NAME; user</string>
 
+    <string name="mobile_relay_title">Mobile Relay</string>
+    <string name="mobile_relay_status_setup_required">尚未完成配置</string>
+    <string name="mobile_relay_status_ready">手机通道已就绪</string>
+    <string name="mobile_relay_begin_setup">开始配置</string>
+    <string name="mobile_relay_reconfigure">重新配置</string>
+    <string name="mobile_relay_advanced_terminal">高级终端</string>
+    <string name="mobile_relay_setup_next_step">下一步将接入公司 TOTP 注册</string>
+
 
 
     <!-- Termux RUN_COMMAND permission -->
