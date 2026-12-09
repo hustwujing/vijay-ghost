@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
+import android.view.WindowManager;
 import android.webkit.WebResourceRequest;
 import android.webkit.CookieManager;
 import android.webkit.WebView;
@@ -12,6 +13,8 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.TextView;
+import android.view.inputmethod.InputMethodManager;
+import android.content.Context;
 
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
@@ -82,6 +85,11 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
             status.setText(R.string.enrollment_missing_credentials);
             return;
         }
+        accountInput.clearFocus();
+        passwordInput.clearFocus();
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        InputMethodManager inputMethod = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        inputMethod.hideSoftInputFromWindow(passwordInput.getWindowToken(), 0);
         actionButton.setEnabled(false);
         status.setText(R.string.enrollment_contacting_dashboard);
         char[] requestPassword = pendingPassword.clone();
@@ -163,7 +171,7 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
             "'#qrcode-content{display:block!important;position:static!important;width:100%!important;height:430px!important;margin:0!important;padding:0!important}' +" +
             "'#qrcode-content>div{position:relative!important;height:430px!important}' +" +
             "'#qrcode{position:relative!important;width:320px!important;height:420px!important;margin:0 auto!important;overflow:hidden!important}' +" +
-            "'#qrcode iframe{position:absolute!important;top:0!important;max-width:none!important}' +" +
+            "'#qrcode iframe{position:absolute!important;top:-370px!important;max-width:none!important}' +" +
             "'#qrcode-timeout{left:50%!important;margin-left:-140px!important;top:60px!important}';" +
             "document.head.appendChild(s);}" +
             "var q=document.getElementById('qrcode'),f=q&&q.querySelector('iframe');" +
