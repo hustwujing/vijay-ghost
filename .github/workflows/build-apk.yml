@@ -1,0 +1,41 @@
+name: Build Mobile Relay APK
+
+on:
+  push:
+    branches: [main, "codex/**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - name: Install bootstrap tools
+        run: sudo apt-get update && sudo apt-get install -y jq zip unzip xz-utils coreutils
+      - name: Build dependency-complete arm64 bootstrap
+        env:
+          TERMUX_APT_MIRROR: https://mirrors.aliyun.com/termux/termux-main
+        run: bash scripts/build-mobile-relay-bootstrap.sh
+      - name: Verify bootstrap
+        run: bash scripts/test-bootstrap.sh
+      - name: Run Mobile Relay unit tests
+        run: >-
+          ./gradlew :app:testDebugUnitTest
+          --tests '*OnboardingStateRepositoryTest'
+          --tests '*Totp*Test'
+          --tests '*enrollment*Test'
+          --tests '*runtime*Test'
+      - name: Lint and build APK
+        run: ./gradlew :app:lintDebug :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-relay-arm64-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

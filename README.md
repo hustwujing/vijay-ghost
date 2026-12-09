@@ -1,3 +1,33 @@
+# Mobile Relay
+
+Mobile Relay 是基于官方 Termux 的内部 Android fork，用单个 APK 完成公司动态口令注册、Relay 反向 SSH 隧道配置、开机恢复和高级终端访问。
+
+> 当前 MVP 保留上游包名 `com.termux`，并使用独立签名。因此不能与官方 Termux 共存，也不能直接覆盖官方 Termux。安装前请备份并卸载设备上已有的 Termux 及插件。
+
+## 构建
+
+要求 JDK 17、Android SDK/NDK 29、Bash 5 和常用归档工具。国内网络默认使用阿里云 Maven 与 Termux 镜像，但所有 bootstrap 仍由固定上游提交和 SHA-256 校验约束。
+
+```bash
+bash scripts/build-mobile-relay-bootstrap.sh
+JAVA_HOME=/path/to/jdk17 ./gradlew :app:assembleDebug
+```
+
+bootstrap 在构建期预装 `openssh`、`autossh`、`tmux`、`expect`、Python、coreutils、util-linux 和 procps；首次启动不会运行联网的 `pkg install`。
+
+## 安全
+
+- TOTP seed 使用 Android Keystore 的 AES/GCM 密钥加密，不写入 Termux HOME。
+- AD 密码仅用于当前注册请求，不持久化。
+- WebView 只允许 Dashboard、biliapi 和企微 OAuth 的固定 HTTPS 主机。
+- 发布签名材料只能放在 CI secret 或离线签名环境，禁止提交到仓库。
+
+## 上游与许可证
+
+本项目继承 Termux 的 GPLv3 许可。上游源码、版权声明和许可证保留在仓库中；修改版本分发时必须同时提供对应源码。上游同步流程见 [`docs/upstream-sync.md`](docs/upstream-sync.md)。
+
+---
+
 # Termux application
 
 [![Build status](https://github.com/termux/termux-app/workflows/Build/badge.svg)](https://github.com/termux/termux-app/actions)
