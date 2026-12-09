@@ -12,7 +12,7 @@
   "files": [
     {
       "path": "bin/phone-tunnel",
-      "sha256": "5fc77d0f7841b5654aed483064dde5a0a7dc858860d2d40c3f4c1c42a27dc68e",
+      "sha256": "f01b01d9dbef2c56c2e4041e4b81be2199987be5a68dd2700c72e2e1d734c047",
       "executable": true
     },
     {
@@ -22,7 +22,7 @@
     },
     {
       "path": "bin/connect-target",
-      "sha256": "09e07df2b62f707b0c56bf7b69ea0f72671e8f46d8978b681f1d6ec281c93bb9",
+      "sha256": "8aeb16f57ff3fa48ccb8bf99d3be9b21f4e1c7367e14d7c8f537f0b1acc7d6c0",
       "executable": true
     },
     {
@@ -32,7 +32,7 @@
     },
     {
       "path": "bin/relay",
-      "sha256": "d20273bfad8ab535273d332b011f675262759259d1e362eddf8a45d2472c6280",
+      "sha256": "fc4a6854e93609edb63804e26a511fd10832227cd74e73a6a04a5af05ae3db4e",
       "executable": true
     }
   ]

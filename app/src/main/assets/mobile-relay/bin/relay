@@ -2,7 +2,8 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ssh_config="${HOME}/.local/config/mobile-relay/ssh_config"
+runtime_root="${MOBILE_RELAY_ROOT:-${HOME}/.local}"
+ssh_config="${runtime_root}/config/mobile-relay/ssh_config"
 ssh_args=("$@")
 if [[ "${ssh_args[0]:-}" == "--" ]]; then
   ssh_args=("${ssh_args[@]:1}")
@@ -12,6 +13,7 @@ if [[ ${#ssh_args[@]} -eq 0 ]]; then
 fi
 
 mkdir -p "${HOME}/.ssh/sockets"
+rm -f "${runtime_root}/state/mobile-relay/allocated-port"
 printf 'Relay password: '
 IFS= read -rs relay_password
 printf '\n'

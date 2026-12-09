@@ -1,60 +1,79 @@
 #!/data/data/com.termux/files/usr/bin/bash
 set -euo pipefail
 
-config_file="${HOME}/.local/config/mobile-relay/config.env"
-pid_file="${HOME}/.local/state/mobile-relay/tunnel.pid"
-log_file="${HOME}/.local/state/mobile-relay/tunnel.log"
-ssh_config="${HOME}/.local/config/mobile-relay/ssh_config"
+runtime_root="${MOBILE_RELAY_ROOT:-${HOME}/.local}"
+config_file="${runtime_root}/config/mobile-relay/config.env"
+ssh_config="${runtime_root}/config/mobile-relay/ssh_config"
+state_dir="${runtime_root}/state/mobile-relay"
+port_file="${state_dir}/allocated-port"
 
 load_config() {
-  if [[ ! -r "$config_file" ]]; then
-    echo "mobile-relay: missing $config_file" >&2
+  if [[ ! -r "$config_file" || ! -r "$ssh_config" ]]; then
+    echo "mobile-relay: runtime configuration is incomplete" >&2
     exit 2
   fi
-  # The app writes this file using shell-quoted values and mode 600.
+  # shellcheck disable=SC1090
   source "$config_file"
-  : "${PHONE_RELAY_PORT:?PHONE_RELAY_PORT is required}"
+}
+
+relay_is_ready() {
+  ssh -F "$ssh_config" -O check relay >/dev/null 2>&1
+}
+
+read_port() {
+  [[ -r "$port_file" ]] || return 1
+  local value
+  value="$(<"$port_file")"
+  [[ "$value" =~ ^[0-9]+$ ]] && ((value >= 1 && value <= 65535)) || return 1
+  printf '%s\n' "$value"
 }
 
 is_running() {
-  [[ -r "$pid_file" ]] || return 1
-  local pid
-  pid="$(<"$pid_file")"
-  [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null
+  relay_is_ready && read_port >/dev/null
 }
 
 start_tunnel() {
   load_config
   if is_running; then
-    echo "running"
+    read_port
     return
   fi
-  mkdir -p "$(dirname "$pid_file")"
+  if ! relay_is_ready; then
+    echo "mobile-relay: relay control connection is unavailable" >&2
+    exit 69
+  fi
   command -v sshd >/dev/null 2>&1 && (pgrep -x sshd >/dev/null 2>&1 || sshd)
-  AUTOSSH_GATETIME=0 nohup autossh -M 0 -NT \
-    -F "$ssh_config" \
-    -o ExitOnForwardFailure=yes \
-    -o ServerAliveInterval=30 \
-    -o ServerAliveCountMax=3 \
-    -R "${PHONE_RELAY_PORT}:127.0.0.1:8022" relay \
-    >>"$log_file" 2>&1 &
-  echo "$!" >"$pid_file"
-  chmod 600 "$pid_file"
-  echo "started"
+  local allocated temporary
+  allocated="$(ssh -F "$ssh_config" -O forward -R 0:127.0.0.1:8022 relay)"
+  allocated="${allocated//[[:space:]]/}"
+  if [[ ! "$allocated" =~ ^[0-9]+$ ]] || ((allocated < 1 || allocated > 65535)); then
+    echo "mobile-relay: relay returned an invalid allocated port" >&2
+    exit 1
+  fi
+  mkdir -p "$state_dir"
+  umask 077
+  temporary="${port_file}.new"
+  printf '%s\n' "$allocated" >"$temporary"
+  chmod 600 "$temporary"
+  mv -f "$temporary" "$port_file"
+  printf '%s\n' "$allocated"
 }
 
 stop_tunnel() {
-  if is_running; then
-    kill "$(<"$pid_file")" 2>/dev/null || true
+  load_config
+  local allocated=""
+  allocated="$(read_port 2>/dev/null || true)"
+  if [[ -n "$allocated" ]] && relay_is_ready; then
+    ssh -F "$ssh_config" -O cancel -R "${allocated}:127.0.0.1:8022" relay >/dev/null 2>&1 || true
   fi
-  rm -f "$pid_file"
+  rm -f "$port_file" "${port_file}.new"
   echo "stopped"
 }
 
 case "${1:-start}" in
   start) start_tunnel ;;
   stop) stop_tunnel ;;
-  restart) stop_tunnel; start_tunnel ;;
-  status) if is_running; then echo "running"; else echo "stopped"; exit 1; fi ;;
+  restart) stop_tunnel >/dev/null; start_tunnel ;;
+  status) if is_running; then read_port; else echo "stopped"; exit 1; fi ;;
   *) echo "usage: phone-tunnel {start|stop|restart|status}" >&2; exit 2 ;;
 esac

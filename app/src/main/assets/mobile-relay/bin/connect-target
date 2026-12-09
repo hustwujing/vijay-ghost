@@ -16,4 +16,6 @@ if ! relay_is_ready; then
   exit 1
 fi
 
+"$script_dir/phone-tunnel" start >/dev/null
+
 exec ssh -F "$ssh_config" -t target
