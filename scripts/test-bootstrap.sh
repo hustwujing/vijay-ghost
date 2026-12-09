@@ -2,7 +2,7 @@
 set -euo pipefail
 
 bootstrap="${1:-app/src/main/cpp/bootstrap-aarch64.zip}"
-required_packages=(openssh autossh tmux expect python coreutils util-linux procps)
+required_packages=(openssh autossh expect python coreutils util-linux procps)
 
 if [[ ! -f "$bootstrap" ]]; then
   echo "bootstrap not found: $bootstrap" >&2
@@ -19,7 +19,7 @@ for package_name in "${required_packages[@]}"; do
   fi
 done
 
-for executable in ssh sshd autossh tmux expect python flock pgrep; do
+for executable in ssh sshd autossh expect python flock pgrep; do
   executable_pattern="^bin/${executable}$"
   [[ "$executable" == "python" ]] && executable_pattern='^bin/python3([.0-9]*)?$'
   if ! grep -Eq "$executable_pattern" <<<"$entries" &&

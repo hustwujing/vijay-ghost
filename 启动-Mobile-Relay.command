@@ -8,6 +8,7 @@ avd_name="${MOBILE_RELAY_AVD:-Pixel_7_API_34}"
 jdk_home="${JAVA_HOME:-/Users/wujingvijay/Library/Java/JavaVirtualMachines/jbr-17.0.14/Contents/Home}"
 apk_path="$repo_dir/app/build/outputs/apk/debug/mobile-relay_apt-android-7-debug_arm64-v8a.apk"
 emulator_log="/tmp/mobile-relay-emulator.log"
+dns_servers="${MOBILE_RELAY_DNS:-$(scutil --dns 2>/dev/null | awk '/nameserver\[[0-9]+\]/{print $3}' | awk '!seen[$0]++' | paste -sd, -)}"
 
 fail() {
   echo
@@ -30,9 +31,14 @@ fi
 
 if ! "$adb_bin" devices | awk 'NR>1 && $2 == "device" { found=1 } END { exit !found }'; then
   echo "正在启动模拟器：$avd_name"
-  ANDROID_SDK_ROOT="$android_sdk" nohup "$android_sdk/emulator/emulator" \
+  dns_arguments=()
+  [[ -n "$dns_servers" ]] && dns_arguments=(-dns-server "$dns_servers")
+  launchctl remove com.hustwujing.mobile-relay.emulator >/dev/null 2>&1 || true
+  launchctl submit -l com.hustwujing.mobile-relay.emulator \
+    -o "$emulator_log" -e "$emulator_log" -- \
+    /usr/bin/env ANDROID_SDK_ROOT="$android_sdk" "$android_sdk/emulator/emulator" \
     -avd "$avd_name" -no-audio -gpu swiftshader_indirect \
-    >"$emulator_log" 2>&1 &
+    "${dns_arguments[@]}"
 fi
 
 echo "等待 Android 启动…"

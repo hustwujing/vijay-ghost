@@ -31,8 +31,8 @@ public final class DashboardResponseParser {
                 return EnrollmentResult.success("otpauth://totp/" + encodedAccount + suffix +
                     "?secret=" + data.optString("seed"));
             }
-            if ("0".equals(code)) return EnrollmentResult.resetRequired();
-            return EnrollmentResult.error("Dashboard rejected the enrollment request");
+            if ("0".equals(code) || "-602".equals(code)) return EnrollmentResult.resetRequired();
+            return EnrollmentResult.error("Dashboard 拒绝注册请求（code=" + code + "）");
         } catch (Exception invalid) {
             return EnrollmentResult.error("Dashboard returned an invalid response");
         }

@@ -3,10 +3,11 @@ set -euo pipefail
 
 destination_host="${1:?destination host is required}"
 destination_port="${2:?destination port is required}"
+ssh_config="${HOME}/.local/config/mobile-relay/ssh_config"
 
-if ! ssh -O check relay >/dev/null 2>&1; then
+if ! ssh -F "$ssh_config" -O check relay >/dev/null 2>&1; then
   echo "mobile-relay: relay control connection is unavailable" >&2
   exit 69
 fi
 
-exec ssh -W "${destination_host}:${destination_port}" relay
+exec ssh -F "$ssh_config" -W "${destination_host}:${destination_port}" relay

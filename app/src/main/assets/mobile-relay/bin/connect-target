@@ -1,0 +1,19 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ssh_config="${HOME}/.local/config/mobile-relay/ssh_config"
+
+relay_is_ready() {
+  ssh -F "$ssh_config" -O check relay >/dev/null 2>&1
+}
+
+if ! relay_is_ready; then
+  "$script_dir/relay" -- -MNf relay
+fi
+if ! relay_is_ready; then
+  echo "mobile-relay: relay authentication did not create a reusable connection" >&2
+  exit 1
+fi
+
+exec ssh -F "$ssh_config" -t target

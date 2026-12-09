@@ -1,6 +1,7 @@
 package com.termux.app.mobile.enrollment;
 
 import android.util.Base64;
+import android.util.Log;
 
 import java.io.BufferedReader;
 import java.io.InputStream;
@@ -19,24 +20,31 @@ import javax.crypto.Cipher;
 public final class DashboardApi {
 
     private static final String DASHBOARD = "https://dashboard-mng.bilibili.co";
+    private static final String LOG_TAG = "MobileRelay.DashboardApi";
 
     public EnrollmentResult beginEnrollment(String account, char[] password) {
         if (account == null || account.trim().isEmpty() || password == null || password.length == 0) {
             return EnrollmentResult.error("Account and password are required");
         }
+        String stage = "key";
         try {
             long timestamp = System.currentTimeMillis();
             String keyJson = request("GET", DASHBOARD + "/web/key.do?caller=&ts=" + timestamp, null);
             String publicKey = DashboardResponseParser.parsePublicKey(keyJson);
             String passwordValue = new String(password);
             boolean encoded = publicKey != null;
-            if (encoded) passwordValue = encryptPassword(publicKey, passwordValue);
+            if (encoded) {
+                stage = "encrypt";
+                passwordValue = encryptPassword(publicKey, passwordValue);
+            }
             String body = form("username", account) + "&" + form("password", passwordValue) +
                 "&token=&caller=&path=&redirect=&ts=" + timestamp + (encoded ? "&encode=true" : "");
+            stage = "login";
             String loginJson = request("POST", DASHBOARD + "/web/login.do", body);
             return DashboardResponseParser.parseLogin(loginJson, account);
         } catch (Exception error) {
-            return EnrollmentResult.error("Unable to reach the Dashboard enrollment service");
+            Log.e(LOG_TAG, "Enrollment failed at stage=" + stage + " type=" + error.getClass().getSimpleName());
+            return EnrollmentResult.error("注册失败阶段：" + stage + "（" + error.getClass().getSimpleName() + "）");
         } finally {
             Arrays.fill(password, '\0');
         }

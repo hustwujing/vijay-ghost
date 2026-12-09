@@ -4,6 +4,7 @@ set -euo pipefail
 config_file="${HOME}/.local/config/mobile-relay/config.env"
 pid_file="${HOME}/.local/state/mobile-relay/tunnel.pid"
 log_file="${HOME}/.local/state/mobile-relay/tunnel.log"
+ssh_config="${HOME}/.local/config/mobile-relay/ssh_config"
 
 load_config() {
   if [[ ! -r "$config_file" ]]; then
@@ -31,6 +32,7 @@ start_tunnel() {
   mkdir -p "$(dirname "$pid_file")"
   command -v sshd >/dev/null 2>&1 && (pgrep -x sshd >/dev/null 2>&1 || sshd)
   AUTOSSH_GATETIME=0 nohup autossh -M 0 -NT \
+    -F "$ssh_config" \
     -o ExitOnForwardFailure=yes \
     -o ServerAliveInterval=30 \
     -o ServerAliveCountMax=3 \

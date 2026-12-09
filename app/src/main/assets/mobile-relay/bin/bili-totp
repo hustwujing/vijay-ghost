@@ -1,0 +1,19 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -euo pipefail
+
+code_file="${HOME}/.local/state/mobile-relay/totp-codes"
+if [[ ! -r "$code_file" ]]; then
+  echo "bili-totp: open Mobile Relay and tap Enter Herdr to generate a code" >&2
+  exit 1
+fi
+
+now="$(date +%s)"
+slot="$((now / 30 * 30))"
+code="$(awk -F= -v wanted="$slot" '$1 == wanted {print $2; exit}' "$code_file")"
+rm -f -- "$code_file"
+
+if [[ ! "$code" =~ ^[0-9]{6,8}$ ]]; then
+  echo "bili-totp: the one-time code window expired; return to Mobile Relay and try again" >&2
+  exit 1
+fi
+printf '%s\n' "$code"

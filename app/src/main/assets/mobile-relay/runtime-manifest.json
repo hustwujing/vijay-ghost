@@ -3,7 +3,6 @@
   "requiredPackages": [
     "openssh",
     "autossh",
-    "tmux",
     "expect",
     "python",
     "coreutils",
@@ -13,12 +12,27 @@
   "files": [
     {
       "path": "bin/phone-tunnel",
-      "sha256": "e758099a85c7e291e41080f789965d8a5343df46d31e8a23b5d94913c35c5e97",
+      "sha256": "5fc77d0f7841b5654aed483064dde5a0a7dc858860d2d40c3f4c1c42a27dc68e",
       "executable": true
     },
     {
       "path": "bin/relay-proxy",
-      "sha256": "f07f4562fa845b552c7e835be89b8f61eff27b0478917f5e4755b9c3a0bd2fb2",
+      "sha256": "68212925bd82efbd7ce8f9a9ac3d50380565e0906565853bc49d1e64208ce110",
+      "executable": true
+    },
+    {
+      "path": "bin/connect-target",
+      "sha256": "09e07df2b62f707b0c56bf7b69ea0f72671e8f46d8978b681f1d6ec281c93bb9",
+      "executable": true
+    },
+    {
+      "path": "bin/bili-totp",
+      "sha256": "62dfd73f8e8a99058bf10a8b2da39daebea31a9137e81f66147920483822c273",
+      "executable": true
+    },
+    {
+      "path": "bin/relay",
+      "sha256": "d20273bfad8ab535273d332b011f675262759259d1e362eddf8a45d2472c6280",
       "executable": true
     }
   ]

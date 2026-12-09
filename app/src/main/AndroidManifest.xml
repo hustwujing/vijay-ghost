@@ -69,6 +69,12 @@
             android:theme="@style/Theme.TermuxApp.DayNight.DarkActionBar" />
 
         <activity
+            android:name=".app.mobile.phonekey.PhoneKeyManagerActivity"
+            android:exported="false"
+            android:label="@string/mobile_relay_phone_key_manager"
+            android:theme="@style/Theme.TermuxApp.DayNight.DarkActionBar" />
+
+        <activity
             android:name=".app.TermuxActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|smallestScreenSize|density|screenLayout|keyboard|keyboardHidden|navigation"

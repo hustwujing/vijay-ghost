@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.res.AssetManager;
 
 import com.termux.app.mobile.OnboardingStateRepository;
+import com.termux.app.mobile.shortcut.ConnectionShortcut;
 import com.termux.shared.termux.TermuxConstants;
 
 import java.io.ByteArrayOutputStream;
@@ -81,6 +82,36 @@ public final class RuntimeProvisioner {
             "PHONE_RELAY_PORT='" + relayPort + "'\n";
         files.writeAtomic("config/mobile-relay/config.env", configuration.getBytes(StandardCharsets.UTF_8));
         files.setExecutable("config/mobile-relay/config.env", false);
+    }
+
+    public void configureConnection(String relayAccount, ConnectionShortcut shortcut) {
+        if (relayAccount == null || !relayAccount.matches("[A-Za-z0-9._-]+")) {
+            throw new IllegalArgumentException("Invalid relay account");
+        }
+        String sshConfiguration = "Host relay\n" +
+            "  HostName relay.bilibili.co\n" +
+            "  User " + relayAccount + "\n" +
+            "  ControlMaster auto\n" +
+            "  ControlPersist 8h\n" +
+            "  ControlPath ~/.ssh/sockets/%r@%h:%p\n" +
+            "  IdentityFile ~/.ssh/id_ed25519\n" +
+            "  StrictHostKeyChecking accept-new\n\n" +
+            "Host target\n" +
+            "  HostName " + shortcut.getHost() + "\n" +
+            "  User " + shortcut.getUser() + "\n" +
+            "  IdentityFile ~/.ssh/id_ed25519\n" +
+            "  ProxyCommand ~/.local/bin/relay-proxy %h %p\n" +
+            "  StrictHostKeyChecking accept-new\n";
+        files.writeAtomic("config/mobile-relay/ssh_config", sshConfiguration.getBytes(StandardCharsets.UTF_8));
+        files.setExecutable("config/mobile-relay/ssh_config", false);
+    }
+
+    public void writeEphemeralTotpCodes(String codeWindow) {
+        if (codeWindow == null || !codeWindow.matches("(?:[0-9]+=[0-9]{6,8}\\n){1,4}")) {
+            throw new IllegalArgumentException("Invalid TOTP code window");
+        }
+        files.writeAtomic("state/mobile-relay/totp-codes", codeWindow.getBytes(StandardCharsets.US_ASCII));
+        files.setExecutable("state/mobile-relay/totp-codes", false);
     }
 
     public boolean start() {

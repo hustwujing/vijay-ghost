@@ -34,7 +34,7 @@ git -C "$build_root/termux-packages" checkout --detach FETCH_HEAD
 cd "$build_root/termux-packages"
 ./scripts/generate-bootstraps.sh \
   --architectures aarch64 \
-  --add openssh,autossh,tmux,expect,python,coreutils,util-linux,procps \
+  --add openssh,autossh,expect,python,coreutils,util-linux,procps \
   --pm apt \
   --repository "$termux_mirror"
 

@@ -1,5 +1,7 @@
 package com.termux.app.mobile.runtime;
 
+import com.termux.app.mobile.shortcut.ConnectionShortcut;
+
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -74,6 +76,23 @@ public class RuntimeProvisionerTest {
 
         String configuration = new String(files.values.get("config/mobile-relay/config.env"), StandardCharsets.UTF_8);
         Assert.assertEquals("AD_ACCOUNT='wujing03'\nPHONE_RELAY_PORT='22022'\n", configuration);
+    }
+
+    @Test
+    public void connectionConfigUsesRelayAndSelectedTarget() {
+        MemoryFiles files = new MemoryFiles();
+        RuntimeProvisioner provisioner = provisioner(manifest("bin/phone-tunnel", sha256(new byte[]{1})),
+            new byte[]{1}, files, true, new FakeRunner());
+
+        provisioner.configureConnection("wujing03",
+            new ConnectionShortcut("gpu", "GPU", "gpu.internal", "deploy"));
+
+        String ssh = new String(files.values.get("config/mobile-relay/ssh_config"), StandardCharsets.UTF_8);
+        Assert.assertTrue(ssh.contains("HostName relay.bilibili.co"));
+        Assert.assertTrue(ssh.contains("User wujing03"));
+        Assert.assertTrue(ssh.contains("HostName gpu.internal"));
+        Assert.assertTrue(ssh.contains("User deploy"));
+        Assert.assertTrue(ssh.contains("ProxyCommand ~/.local/bin/relay-proxy"));
     }
 
     @Test(expected = IllegalArgumentException.class)

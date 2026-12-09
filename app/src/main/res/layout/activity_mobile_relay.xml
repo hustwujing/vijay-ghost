@@ -27,11 +27,48 @@
         android:layout_marginTop="24dp"
         android:text="@string/mobile_relay_begin_setup" />
 
+    <Spinner
+        android:id="@+id/mobile_relay_shortcut_spinner"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="20dp" />
+
+    <Button
+        android:id="@+id/mobile_relay_connect_button"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:enabled="false"
+        android:text="@string/mobile_relay_connect" />
+
+    <Button
+        android:id="@+id/mobile_relay_add_shortcut_button"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:text="@string/mobile_relay_add_shortcut" />
+
+    <Button
+        android:id="@+id/mobile_relay_edit_shortcut_button"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:enabled="false"
+        android:text="@string/mobile_relay_edit_shortcut" />
+
     <Button
         android:id="@+id/mobile_relay_terminal_button"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
         android:text="@string/mobile_relay_advanced_terminal" />
+
+    <Button
+        android:id="@+id/mobile_relay_authorize_key_button"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:enabled="false"
+        android:text="@string/mobile_relay_authorize_key" />
 
 </LinearLayout>

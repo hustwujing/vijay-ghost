@@ -32,12 +32,22 @@ public class DashboardResponseParserTest {
     }
 
     @Test
+    public void requestsResetWhenExistingTokenIsRequired() {
+        EnrollmentResult result = DashboardResponseParser.parseLogin(
+            "{\"code\":-602,\"message\":\"token required\"}", "wujing03");
+
+        Assert.assertEquals(EnrollmentResult.Status.RESET_REQUIRED, result.getStatus());
+        Assert.assertNull(result.getOtpauth());
+    }
+
+    @Test
     public void returnsSafeErrorWithoutEchoingSensitiveResponse() {
         String sensitive = "{\"code\":-1,\"message\":\"bad password SECRET_VALUE\"}";
 
         EnrollmentResult result = DashboardResponseParser.parseLogin(sensitive, "wujing03");
 
         Assert.assertEquals(EnrollmentResult.Status.ERROR, result.getStatus());
+        Assert.assertTrue(result.getMessage().contains("-1"));
         Assert.assertFalse(result.getMessage().contains("SECRET_VALUE"));
     }
 

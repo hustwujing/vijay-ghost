@@ -1,0 +1,53 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ssh_config="${HOME}/.local/config/mobile-relay/ssh_config"
+ssh_args=("$@")
+if [[ "${ssh_args[0]:-}" == "--" ]]; then
+  ssh_args=("${ssh_args[@]:1}")
+fi
+if [[ ${#ssh_args[@]} -eq 0 ]]; then
+  ssh_args=(relay)
+fi
+
+mkdir -p "${HOME}/.ssh/sockets"
+printf 'Relay password: '
+IFS= read -rs relay_password
+printf '\n'
+totp_code="$($script_dir/bili-totp code --raw)"
+export MOBILE_RELAY_PASSWORD="$relay_password"
+export MOBILE_RELAY_TOTP="$totp_code"
+
+exec expect -f - -- "$ssh_config" "${ssh_args[@]}" <<'EXPECT'
+set timeout 60
+set ssh_config [lindex $argv 0]
+set ssh_args [lrange $argv 1 end]
+set relay_password $env(MOBILE_RELAY_PASSWORD)
+set totp_code $env(MOBILE_RELAY_TOTP)
+unset env(MOBILE_RELAY_PASSWORD)
+unset env(MOBILE_RELAY_TOTP)
+spawn ssh -F $ssh_config {*}$ssh_args
+expect {
+    -re "(?i)are you sure you want to continue connecting" {
+        send -- "yes\r"
+        exp_continue
+    }
+    -re "(?i)password.*(:|：) *$" {
+        send -- "$relay_password\r"
+        exp_continue
+    }
+    -re "(?i)(dynamic|totp|otp|token|code|口令|验证码|动态密码).*(:|：) *$" {
+        send -- "$totp_code\r"
+        exp_continue
+    }
+    eof {
+        catch wait result
+        exit [lindex $result 3]
+    }
+    timeout {
+        send_user "\nrelay: authentication timed out\n"
+        exit 1
+    }
+}
+EXPECT

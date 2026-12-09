@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
 import android.webkit.WebResourceRequest;
+import android.webkit.CookieManager;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
@@ -23,11 +24,15 @@ import com.termux.app.mobile.totp.TotpConfiguration;
 import com.termux.app.mobile.totp.TotpParser;
 import com.termux.app.mobile.totp.TotpSecretStore;
 
+import org.json.JSONArray;
+
 import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class TotpEnrollmentActivity extends AppCompatActivity {
+
+    private static final String DASHBOARD_LOGIN_URL = "https://dashboard-mng.bilibili.co/login.html";
 
     private static final String RESET_CALLBACK =
         "https://dashboard-mng.biliapi.net/api/v4/user/wechat_reset_token?redirect_uri=" +
@@ -46,6 +51,7 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
     private Button actionButton;
     private WebView webView;
     private char[] pendingPassword;
+    private EnrollmentWebFlow webFlow;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -62,6 +68,8 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
         webView = findViewById(R.id.enrollment_webview);
         webView.getSettings().setJavaScriptEnabled(true);
         webView.getSettings().setDomStorageEnabled(true);
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
         webView.setWebViewClient(new EnrollmentWebViewClient());
         actionButton.setOnClickListener(view -> beginEnrollment());
     }
@@ -88,12 +96,14 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
         if (result.getStatus() == EnrollmentResult.Status.SUCCESS) {
             saveEnrollment(account, result.getOtpauth());
         } else if (result.getStatus() == EnrollmentResult.Status.RESET_REQUIRED) {
-            status.setText(R.string.enrollment_reset_required);
+            webFlow = new EnrollmentWebFlow();
+            status.setText(R.string.enrollment_dashboard_login_required);
             webView.setVisibility(View.VISIBLE);
-            webView.loadUrl(WECOM_RESET_URL);
-            actionButton.setText(R.string.enrollment_retry_after_confirmation);
+            webView.loadUrl(DASHBOARD_LOGIN_URL);
+            actionButton.setEnabled(false);
+            actionButton.setText(R.string.enrollment_waiting_for_confirmation);
         } else {
-            status.setText(R.string.enrollment_failed);
+            status.setText(result.getMessage());
         }
     }
 
@@ -126,6 +136,52 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
         });
     }
 
+    private void inspectEnrollmentPage(String url) {
+        webView.evaluateJavascript("(function(){return document.body?document.body.innerText:'';})()", value -> {
+            if (webFlow == null) return;
+            String bodyText = decodeJavascriptString(value);
+            EnrollmentWebFlow.Action action = webFlow.onPage(url, bodyText);
+            if (action == EnrollmentWebFlow.Action.OPEN_RESET) {
+                status.setText(R.string.enrollment_opening_wecom);
+                webView.loadUrl(WECOM_RESET_URL);
+            } else if (action == EnrollmentWebFlow.Action.READY_TO_RETRY) {
+                status.setText(R.string.enrollment_confirmation_complete);
+                actionButton.setText(R.string.enrollment_retry_after_confirmation);
+                actionButton.setEnabled(true);
+            }
+        });
+    }
+
+    private void presentDashboardQrOnly() {
+        String script = "(function(){" +
+            "if(location.pathname.indexOf('login')<0)return;" +
+            "var id='mobile-relay-qr-style',s=document.getElementById(id);" +
+            "if(!s){s=document.createElement('style');s.id=id;" +
+            "s.textContent='html,body{margin:0!important;padding:0!important;width:100%!important;min-width:0!important;min-height:0!important;overflow:hidden!important;background:#fff!important}' +" +
+            "'.loading-wrapper,.login-title,.btns,.bulletin-board,#account-content{display:none!important}' +" +
+            "'.login-content{position:static!important;margin:0!important;width:100%!important;height:430px!important;min-height:0!important;background:none!important;z-index:0!important}' +" +
+            "'#qrcode-content{display:block!important;position:static!important;width:100%!important;height:430px!important;margin:0!important;padding:0!important}' +" +
+            "'#qrcode-content>div{position:relative!important;height:430px!important}' +" +
+            "'#qrcode{position:relative!important;width:320px!important;height:420px!important;margin:0 auto!important;overflow:hidden!important}' +" +
+            "'#qrcode iframe{position:absolute!important;top:0!important;max-width:none!important}' +" +
+            "'#qrcode-timeout{left:50%!important;margin-left:-140px!important;top:60px!important}';" +
+            "document.head.appendChild(s);}" +
+            "var q=document.getElementById('qrcode'),f=q&&q.querySelector('iframe');" +
+            "if(f){var w=Math.max(f.offsetWidth,parseFloat(f.getAttribute('width'))||0,parseFloat(getComputedStyle(f).width)||0);" +
+            "f.style.left=(w>340?-(w-320):0)+'px';}" +
+            "})()";
+        webView.evaluateJavascript(script, null);
+    }
+
+    private static String decodeJavascriptString(String value) {
+        if (value == null || "null".equals(value)) return "";
+        try {
+            return new JSONArray("[" + value + "]").getString(0);
+        } catch (Exception invalid) {
+            return "";
+        }
+    }
+
     private void clearPendingPassword() {
         if (pendingPassword != null) Arrays.fill(pendingPassword, '\0');
         pendingPassword = null;
@@ -151,7 +207,13 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
         @Override
         public void onPageFinished(WebView view, String url) {
             super.onPageFinished(view, url);
-            if (EnrollmentUrlPolicy.isAllowed(url)) inspectPageForOtpauth();
+            if (EnrollmentUrlPolicy.isAllowed(url)) {
+                presentDashboardQrOnly();
+                view.postDelayed(TotpEnrollmentActivity.this::presentDashboardQrOnly, 400);
+                view.postDelayed(TotpEnrollmentActivity.this::presentDashboardQrOnly, 1200);
+                inspectPageForOtpauth();
+                inspectEnrollmentPage(url);
+            }
         }
     }
 }
