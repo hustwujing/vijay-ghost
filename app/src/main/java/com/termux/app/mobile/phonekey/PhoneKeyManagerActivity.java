@@ -23,6 +23,7 @@ import com.termux.R;
 import com.termux.app.mobile.OnboardingState;
 import com.termux.app.mobile.OnboardingStateRepository;
 import com.termux.app.mobile.runtime.PhoneSshAuthorizer;
+import com.termux.app.mobile.runtime.RuntimeProvisioner;
 import com.termux.shared.android.UserUtils;
 
 import java.util.List;
@@ -141,8 +142,14 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
             int appId = uid % 100000;
             phoneUser = appId >= 10000 ? "u0_a" + (appId - 10000) : String.valueOf(uid);
         }
-        String command = "ssh -J " + state.getAccount() + "@relay.bilibili.co -p " +
-            state.getRelayPort() + " " + phoneUser + "@localhost";
+        int allocatedPort = new RuntimeProvisioner(this).getAllocatedPort();
+        final String command;
+        try {
+            command = PhoneLoginCommand.create(state.getAccount(), allocatedPort, phoneUser);
+        } catch (IllegalStateException unallocated) {
+            status.setText(R.string.mobile_relay_port_not_allocated);
+            return;
+        }
         ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         clipboard.setPrimaryClip(ClipData.newPlainText(selected.getName() + " → Mobile Relay", command));
         status.setText(R.string.mobile_relay_phone_command_copied);

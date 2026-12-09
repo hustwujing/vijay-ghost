@@ -53,7 +53,11 @@ public final class OnboardingState {
 
     public boolean isComplete() {
         return step == Step.COMPLETE && !account.trim().isEmpty() &&
-            relayPort > 0 && relayPort <= 65535 && totpConfigured && runtimeProvisioned;
+            relayPort >= 0 && relayPort <= 65535 && totpConfigured && runtimeProvisioned;
+    }
+
+    public boolean needsRuntimeProvisioning() {
+        return totpConfigured && !runtimeProvisioned && !account.trim().isEmpty();
     }
 
     @Override

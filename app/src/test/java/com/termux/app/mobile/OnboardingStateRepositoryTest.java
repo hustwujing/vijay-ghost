@@ -54,6 +54,25 @@ public class OnboardingStateRepositoryTest {
     }
 
     @Test
+    public void completedStateMayWaitForDynamicPortAllocation() {
+        OnboardingState state = new OnboardingState(
+            OnboardingState.Step.COMPLETE, "wujing03", 0, true, true);
+
+        Assert.assertTrue(state.isComplete());
+    }
+
+    @Test
+    public void requestsAutomaticRuntimeProvisioningAfterTotp() {
+        OnboardingState enrolled = new OnboardingState(
+            OnboardingState.Step.RELAY, "wujing03", 0, true, false);
+
+        Assert.assertTrue(enrolled.needsRuntimeProvisioning());
+        Assert.assertFalse(OnboardingState.welcome().needsRuntimeProvisioning());
+        Assert.assertFalse(new OnboardingState(
+            OnboardingState.Step.COMPLETE, "wujing03", 0, true, true).needsRuntimeProvisioning());
+    }
+
+    @Test
     public void corruptStorageFallsBackToSafeWelcomeState() {
         MemoryStorage storage = new MemoryStorage();
         storage.putString("step", "NOT_A_STEP");

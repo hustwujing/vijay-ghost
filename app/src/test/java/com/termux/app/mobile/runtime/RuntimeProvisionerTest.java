@@ -79,6 +79,28 @@ public class RuntimeProvisionerTest {
     }
 
     @Test
+    public void configureAcceptsUnallocatedDynamicPort() {
+        RuntimeProvisioner provisioner = provisioner(manifest("bin/phone-tunnel", sha256(new byte[]{1})),
+            new byte[]{1}, new MemoryFiles(), true, new FakeRunner());
+
+        provisioner.configure("wujing03", 0);
+    }
+
+    @Test
+    public void readsOnlyValidAllocatedPorts() {
+        MemoryFiles files = new MemoryFiles();
+        RuntimeProvisioner provisioner = provisioner(manifest("bin/phone-tunnel", sha256(new byte[]{1})),
+            new byte[]{1}, files, true, new FakeRunner());
+
+        files.values.put("state/mobile-relay/allocated-port", "43127\n".getBytes(StandardCharsets.US_ASCII));
+        Assert.assertEquals(43127, provisioner.getAllocatedPort());
+        files.values.put("state/mobile-relay/allocated-port", "0\n".getBytes(StandardCharsets.US_ASCII));
+        Assert.assertEquals(0, provisioner.getAllocatedPort());
+        files.values.put("state/mobile-relay/allocated-port", "not-a-port\n".getBytes(StandardCharsets.US_ASCII));
+        Assert.assertEquals(0, provisioner.getAllocatedPort());
+    }
+
+    @Test
     public void connectionConfigUsesRelayAndSelectedTarget() {
         MemoryFiles files = new MemoryFiles();
         RuntimeProvisioner provisioner = provisioner(manifest("bin/phone-tunnel", sha256(new byte[]{1})),

@@ -5,7 +5,6 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.text.InputType;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
@@ -44,6 +43,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
     private ConnectionShortcutRepository shortcutRepository;
     private TextView statusView;
     private Spinner shortcutSpinner;
+    private boolean provisioning;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -80,8 +80,10 @@ public final class MobileRelayActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        renderState(stateRepository.load());
+        OnboardingState state = stateRepository.load();
+        renderState(state);
         renderShortcuts();
+        if (state.needsRuntimeProvisioning() && !provisioning) configureRuntime(state);
     }
 
     private void renderState(OnboardingState state) {
@@ -91,9 +93,15 @@ public final class MobileRelayActivity extends AppCompatActivity {
             statusView.setText(R.string.mobile_relay_status_ready);
             setupButton.setText(R.string.mobile_relay_reconfigure);
             new Thread(() -> {
-                RuntimeProvisioner.Status runtimeStatus = new RuntimeProvisioner(this).status();
-                runOnUiThread(() -> statusView.setText(runtimeStatus == RuntimeProvisioner.Status.RUNNING ?
-                    R.string.mobile_relay_status_running : R.string.mobile_relay_status_stopped));
+                RuntimeProvisioner provisioner = new RuntimeProvisioner(this);
+                int allocatedPort = provisioner.getAllocatedPort();
+                RuntimeProvisioner.Status runtimeStatus = allocatedPort == 0 ?
+                    RuntimeProvisioner.Status.STOPPED : provisioner.status();
+                runOnUiThread(() -> {
+                    if (allocatedPort == 0) statusView.setText(R.string.mobile_relay_status_waiting_connection);
+                    else statusView.setText(runtimeStatus == RuntimeProvisioner.Status.RUNNING ?
+                        R.string.mobile_relay_status_running : R.string.mobile_relay_status_stopped);
+                });
             }, "mobile-relay-status").start();
         } else {
             statusView.setText(R.string.mobile_relay_status_setup_required);
@@ -201,37 +209,31 @@ public final class MobileRelayActivity extends AppCompatActivity {
             startActivity(new Intent(this, TotpEnrollmentActivity.class));
             return;
         }
-        EditText input = new EditText(this);
-        input.setInputType(InputType.TYPE_CLASS_NUMBER);
-        if (state.getRelayPort() > 0) input.setText(String.valueOf(state.getRelayPort()));
-        new AlertDialog.Builder(this)
-            .setTitle(R.string.mobile_relay_relay_port_title)
-            .setView(input)
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.mobile_relay_apply, (dialog, which) -> {
-                try {
-                    int relayPort = Integer.parseInt(input.getText().toString());
-                    configureRuntime(state, relayPort);
-                } catch (NumberFormatException invalid) {
-                    statusView.setText(R.string.mobile_relay_invalid_port);
-                }
-            }).show();
+        configureRuntime(state);
     }
 
-    private void configureRuntime(OnboardingState state, int relayPort) {
+    private void configureRuntime(OnboardingState state) {
+        if (provisioning) return;
+        provisioning = true;
         statusView.setText(R.string.mobile_relay_provisioning);
         new Thread(() -> {
             try {
                 RuntimeProvisioner provisioner = new RuntimeProvisioner(this);
                 provisioner.provision();
                 new PhoneSshAuthorizer().ensurePolicy();
-                provisioner.configure(state.getAccount(), relayPort);
+                provisioner.configure(state.getAccount(), 0);
                 stateRepository.save(new OnboardingState(OnboardingState.Step.COMPLETE,
-                    state.getAccount(), relayPort, true, true));
-                provisioner.start();
-                runOnUiThread(() -> renderState(stateRepository.load()));
+                    state.getAccount(), 0, true, true));
+                runOnUiThread(() -> {
+                    provisioning = false;
+                    renderState(stateRepository.load());
+                    renderShortcuts();
+                });
             } catch (RuntimeException error) {
-                runOnUiThread(() -> statusView.setText(R.string.mobile_relay_provision_failed));
+                runOnUiThread(() -> {
+                    provisioning = false;
+                    statusView.setText(R.string.mobile_relay_provision_failed);
+                });
             }
         }, "mobile-relay-provision").start();
     }

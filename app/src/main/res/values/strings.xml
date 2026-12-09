@@ -21,6 +21,7 @@
     <string name="mobile_relay_status_ready">手机通道已就绪</string>
     <string name="mobile_relay_status_running">手机通道正在运行</string>
     <string name="mobile_relay_status_stopped">手机通道已配置，但当前未运行</string>
+    <string name="mobile_relay_status_waiting_connection">配置已完成，首次连接目标机器时自动分配 Relay 端口</string>
     <string name="mobile_relay_begin_setup">开始配置</string>
     <string name="mobile_relay_reconfigure">重新配置</string>
     <string name="mobile_relay_advanced_terminal">高级终端</string>
@@ -48,8 +49,9 @@
     <string name="mobile_relay_key_invalid">SSH 公钥格式不合法</string>
     <string name="mobile_relay_copy_phone_command">复制登录手机命令</string>
     <string name="mobile_relay_phone_command_copied">登录命令已复制</string>
+    <string name="mobile_relay_port_not_allocated">请先连接一次目标机器，系统将自动分配 Relay 端口</string>
     <string name="mobile_relay_setup_next_step">下一步将接入公司 TOTP 注册</string>
-    <string name="mobile_relay_configure_relay">配置 Relay 端口</string>
+    <string name="mobile_relay_configure_relay">完成自动配置</string>
     <string name="mobile_relay_relay_port_title">Relay 为手机分配的端口</string>
     <string name="mobile_relay_apply">应用</string>
     <string name="mobile_relay_invalid_port">端口必须是 1–65535</string>

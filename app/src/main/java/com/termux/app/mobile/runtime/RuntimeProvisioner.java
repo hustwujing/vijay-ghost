@@ -75,7 +75,7 @@ public final class RuntimeProvisioner {
         if (account == null || !account.matches("[A-Za-z0-9._-]+")) {
             throw new IllegalArgumentException("Invalid account");
         }
-        if (relayPort <= 0 || relayPort > 65535) {
+        if (relayPort < 0 || relayPort > 65535) {
             throw new IllegalArgumentException("Invalid relay port");
         }
         String configuration = "AD_ACCOUNT='" + account + "'\n" +
@@ -112,6 +112,19 @@ public final class RuntimeProvisioner {
         }
         files.writeAtomic("state/mobile-relay/totp-codes", codeWindow.getBytes(StandardCharsets.US_ASCII));
         files.setExecutable("state/mobile-relay/totp-codes", false);
+    }
+
+    public int getAllocatedPort() {
+        byte[] value = files.read("state/mobile-relay/allocated-port");
+        if (value == null) return 0;
+        try {
+            String text = new String(value, StandardCharsets.US_ASCII).trim();
+            if (!text.matches("[0-9]+")) return 0;
+            int port = Integer.parseInt(text);
+            return port >= 1 && port <= 65535 ? port : 0;
+        } catch (RuntimeException invalid) {
+            return 0;
+        }
     }
 
     public boolean start() {
