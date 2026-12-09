@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "requiredPackages": [
+    "openssh",
+    "autossh",
+    "tmux",
+    "expect",
+    "python",
+    "coreutils",
+    "util-linux",
+    "procps"
+  ],
+  "files": [
+    {
+      "path": "bin/phone-tunnel",
+      "sha256": "e758099a85c7e291e41080f789965d8a5343df46d31e8a23b5d94913c35c5e97",
+      "executable": true
+    },
+    {
+      "path": "bin/relay-proxy",
+      "sha256": "f07f4562fa845b552c7e835be89b8f61eff27b0478917f5e4755b9c3a0bd2fb2",
+      "executable": true
+    }
+  ]
+}

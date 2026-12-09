@@ -1,0 +1,217 @@
+package com.termux.app.mobile.runtime;
+
+import android.content.Context;
+import android.content.res.AssetManager;
+
+import com.termux.app.mobile.OnboardingStateRepository;
+import com.termux.shared.termux.TermuxConstants;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Arrays;
+
+public final class RuntimeProvisioner {
+
+    private static final String ASSET_ROOT = "mobile-relay/";
+    private static final String MANIFEST_PATH = ASSET_ROOT + "runtime-manifest.json";
+
+    public enum Status { NOT_PROVISIONED, STOPPED, RUNNING }
+
+    public interface AssetSource { byte[] read(String path); }
+    public interface RuntimeFiles {
+        byte[] read(String path);
+        void writeAtomic(String path, byte[] value);
+        void setExecutable(String path, boolean executable);
+    }
+    public interface CompletionGate { boolean isComplete(); }
+    public interface CommandRunner {
+        boolean start();
+        void stop();
+        Status status();
+    }
+
+    private final AssetSource assets;
+    private final RuntimeFiles files;
+    private final CompletionGate completionGate;
+    private final CommandRunner commandRunner;
+
+    public RuntimeProvisioner(Context context) {
+        this(new AndroidAssetSource(context.getAssets()),
+            new HomeRuntimeFiles(new File(TermuxConstants.TERMUX_HOME_DIR, ".local")),
+            new OnboardingStateRepository(context)::isComplete,
+            new ProcessCommandRunner(new File(TermuxConstants.TERMUX_HOME_DIR, ".local/bin/phone-tunnel")));
+    }
+
+    public RuntimeProvisioner(AssetSource assets, RuntimeFiles files,
+                              CompletionGate completionGate, CommandRunner commandRunner) {
+        this.assets = assets;
+        this.files = files;
+        this.completionGate = completionGate;
+        this.commandRunner = commandRunner;
+    }
+
+    public void provision() {
+        RuntimeManifest manifest = RuntimeManifest.parse(new String(assets.read(MANIFEST_PATH), StandardCharsets.UTF_8));
+        for (RuntimeManifest.RuntimeFile file : manifest.getFiles()) {
+            byte[] bundled = assets.read(ASSET_ROOT + file.getPath());
+            if (!file.getSha256().equals(sha256(bundled))) {
+                throw new IllegalStateException("Runtime asset checksum mismatch: " + file.getPath());
+            }
+            byte[] installed = files.read(file.getPath());
+            if (installed == null || !Arrays.equals(installed, bundled)) {
+                files.writeAtomic(file.getPath(), bundled);
+            }
+            files.setExecutable(file.getPath(), file.isExecutable());
+        }
+    }
+
+    public void configure(String account, int relayPort) {
+        if (account == null || !account.matches("[A-Za-z0-9._-]+")) {
+            throw new IllegalArgumentException("Invalid account");
+        }
+        if (relayPort <= 0 || relayPort > 65535) {
+            throw new IllegalArgumentException("Invalid relay port");
+        }
+        String configuration = "AD_ACCOUNT='" + account + "'\n" +
+            "PHONE_RELAY_PORT='" + relayPort + "'\n";
+        files.writeAtomic("config/mobile-relay/config.env", configuration.getBytes(StandardCharsets.UTF_8));
+        files.setExecutable("config/mobile-relay/config.env", false);
+    }
+
+    public boolean start() {
+        return completionGate.isComplete() && commandRunner.start();
+    }
+
+    public void stop() {
+        commandRunner.stop();
+    }
+
+    public Status status() {
+        return commandRunner.status();
+    }
+
+    private static String sha256(byte[] bytes) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
+            StringBuilder result = new StringBuilder(64);
+            for (byte value : digest) result.append(String.format(java.util.Locale.ROOT, "%02x", value & 0xff));
+            return result.toString();
+        } catch (Exception error) {
+            throw new IllegalStateException("Unable to calculate runtime checksum", error);
+        }
+    }
+
+    private static final class AndroidAssetSource implements AssetSource {
+        private final AssetManager assetManager;
+
+        private AndroidAssetSource(AssetManager assetManager) { this.assetManager = assetManager; }
+
+        @Override
+        public byte[] read(String path) {
+            try (InputStream input = assetManager.open(path);
+                 ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = input.read(buffer)) >= 0) output.write(buffer, 0, count);
+                return output.toByteArray();
+            } catch (Exception error) {
+                throw new IllegalStateException("Unable to read runtime asset: " + path, error);
+            }
+        }
+    }
+
+    private static final class HomeRuntimeFiles implements RuntimeFiles {
+        private final File root;
+
+        private HomeRuntimeFiles(File root) { this.root = root; }
+
+        @Override
+        public byte[] read(String path) {
+            File file = resolve(path);
+            if (!file.isFile()) return null;
+            try (FileInputStream input = new FileInputStream(file);
+                 ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = input.read(buffer)) >= 0) output.write(buffer, 0, count);
+                return output.toByteArray();
+            } catch (Exception error) {
+                throw new IllegalStateException("Unable to read installed runtime file", error);
+            }
+        }
+
+        @Override
+        public void writeAtomic(String path, byte[] value) {
+            File target = resolve(path);
+            File parent = target.getParentFile();
+            if (parent == null || !parent.isDirectory() && !parent.mkdirs()) {
+                throw new IllegalStateException("Unable to create runtime directory");
+            }
+            File temporary = new File(parent, target.getName() + ".new");
+            try (FileOutputStream output = new FileOutputStream(temporary)) {
+                output.write(value);
+                output.getFD().sync();
+            } catch (Exception error) {
+                throw new IllegalStateException("Unable to stage runtime file", error);
+            }
+            if (!temporary.renameTo(target)) {
+                temporary.delete();
+                throw new IllegalStateException("Unable to atomically install runtime file");
+            }
+        }
+
+        @Override
+        public void setExecutable(String path, boolean executable) {
+            if (executable && !resolve(path).setExecutable(true, true)) {
+                throw new IllegalStateException("Unable to mark runtime file executable");
+            }
+        }
+
+        private File resolve(String path) {
+            try {
+                File resolved = new File(root, path).getCanonicalFile();
+                String rootPath = root.getCanonicalPath() + File.separator;
+                if (!resolved.getPath().startsWith(rootPath)) throw new IllegalArgumentException("Unsafe runtime path");
+                return resolved;
+            } catch (Exception error) {
+                throw new IllegalStateException("Unable to resolve runtime path", error);
+            }
+        }
+    }
+
+    private static final class ProcessCommandRunner implements CommandRunner {
+        private final File command;
+
+        private ProcessCommandRunner(File command) { this.command = command; }
+
+        @Override
+        public boolean start() { return run("start") == 0; }
+        @Override
+        public void stop() { run("stop"); }
+        @Override
+        public Status status() {
+            if (!command.isFile()) return Status.NOT_PROVISIONED;
+            return run("status") == 0 ? Status.RUNNING : Status.STOPPED;
+        }
+
+        private int run(String action) {
+            if (!command.isFile()) return 127;
+            try {
+                Process process = new ProcessBuilder(command.getAbsolutePath(), action)
+                    .redirectErrorStream(true).start();
+                try (InputStream input = process.getInputStream()) {
+                    byte[] buffer = new byte[512];
+                    while (input.read(buffer) >= 0) { /* Drain without logging secrets. */ }
+                }
+                return process.waitFor();
+            } catch (Exception error) {
+                return 1;
+            }
+        }
+    }
+}

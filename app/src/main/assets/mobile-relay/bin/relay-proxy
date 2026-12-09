@@ -1,0 +1,12 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -euo pipefail
+
+destination_host="${1:?destination host is required}"
+destination_port="${2:?destination port is required}"
+
+if ! ssh -O check relay >/dev/null 2>&1; then
+  echo "mobile-relay: relay control connection is unavailable" >&2
+  exit 69
+fi
+
+exec ssh -W "${destination_host}:${destination_port}" relay

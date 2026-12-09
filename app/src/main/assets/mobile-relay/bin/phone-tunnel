@@ -1,0 +1,58 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -euo pipefail
+
+config_file="${HOME}/.local/config/mobile-relay/config.env"
+pid_file="${HOME}/.local/state/mobile-relay/tunnel.pid"
+log_file="${HOME}/.local/state/mobile-relay/tunnel.log"
+
+load_config() {
+  if [[ ! -r "$config_file" ]]; then
+    echo "mobile-relay: missing $config_file" >&2
+    exit 2
+  fi
+  # The app writes this file using shell-quoted values and mode 600.
+  source "$config_file"
+  : "${PHONE_RELAY_PORT:?PHONE_RELAY_PORT is required}"
+}
+
+is_running() {
+  [[ -r "$pid_file" ]] || return 1
+  local pid
+  pid="$(<"$pid_file")"
+  [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null
+}
+
+start_tunnel() {
+  load_config
+  if is_running; then
+    echo "running"
+    return
+  fi
+  mkdir -p "$(dirname "$pid_file")"
+  command -v sshd >/dev/null 2>&1 && (pgrep -x sshd >/dev/null 2>&1 || sshd)
+  AUTOSSH_GATETIME=0 nohup autossh -M 0 -NT \
+    -o ExitOnForwardFailure=yes \
+    -o ServerAliveInterval=30 \
+    -o ServerAliveCountMax=3 \
+    -R "${PHONE_RELAY_PORT}:127.0.0.1:8022" relay \
+    >>"$log_file" 2>&1 &
+  echo "$!" >"$pid_file"
+  chmod 600 "$pid_file"
+  echo "started"
+}
+
+stop_tunnel() {
+  if is_running; then
+    kill "$(<"$pid_file")" 2>/dev/null || true
+  fi
+  rm -f "$pid_file"
+  echo "stopped"
+}
+
+case "${1:-start}" in
+  start) start_tunnel ;;
+  stop) stop_tunnel ;;
+  restart) stop_tunnel; start_tunnel ;;
+  status) if is_running; then echo "running"; else echo "stopped"; exit 1; fi ;;
+  *) echo "usage: phone-tunnel {start|stop|restart|status}" >&2; exit 2 ;;
+esac

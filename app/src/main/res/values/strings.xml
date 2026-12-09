@@ -19,10 +19,18 @@
     <string name="mobile_relay_title">Mobile Relay</string>
     <string name="mobile_relay_status_setup_required">尚未完成配置</string>
     <string name="mobile_relay_status_ready">手机通道已就绪</string>
+    <string name="mobile_relay_status_running">手机通道正在运行</string>
+    <string name="mobile_relay_status_stopped">手机通道已配置，但当前未运行</string>
     <string name="mobile_relay_begin_setup">开始配置</string>
     <string name="mobile_relay_reconfigure">重新配置</string>
     <string name="mobile_relay_advanced_terminal">高级终端</string>
     <string name="mobile_relay_setup_next_step">下一步将接入公司 TOTP 注册</string>
+    <string name="mobile_relay_configure_relay">配置 Relay 端口</string>
+    <string name="mobile_relay_relay_port_title">Relay 为手机分配的端口</string>
+    <string name="mobile_relay_apply">应用</string>
+    <string name="mobile_relay_invalid_port">端口必须是 1–65535</string>
+    <string name="mobile_relay_provisioning">正在安装并启动运行环境…</string>
+    <string name="mobile_relay_provision_failed">运行环境安装失败，请打开高级终端查看日志</string>
 
     <string name="enrollment_title">公司动态口令注册</string>
     <string name="enrollment_account_hint">AD 账号</string>
