@@ -20,4 +20,14 @@ public class EnrollmentUrlPolicyTest {
         Assert.assertFalse(EnrollmentUrlPolicy.isAllowed("not a url"));
         Assert.assertFalse(EnrollmentUrlPolicy.isAllowed(null));
     }
+
+    @Test
+    public void upgradesOnlyExactDashboardHttpRedirects() {
+        Assert.assertEquals("https://dashboard-mng.bilibili.co/list.html?from=wechat",
+            EnrollmentUrlPolicy.secureDashboardRedirect(
+                "http://dashboard-mng.bilibili.co/list.html?from=wechat"));
+        Assert.assertNull(EnrollmentUrlPolicy.secureDashboardRedirect(
+            "http://dashboard-mng.bilibili.co.evil.example/list.html"));
+        Assert.assertNull(EnrollmentUrlPolicy.secureDashboardRedirect("http://evil.example/"));
+    }
 }

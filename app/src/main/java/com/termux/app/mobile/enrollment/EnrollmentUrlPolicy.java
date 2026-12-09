@@ -27,4 +27,17 @@ public final class EnrollmentUrlPolicy {
             return false;
         }
     }
+
+    public static String secureDashboardRedirect(String value) {
+        if (value == null) return null;
+        try {
+            URI uri = URI.create(value);
+            if (!"http".equalsIgnoreCase(uri.getScheme()) ||
+                !"dashboard-mng.bilibili.co".equalsIgnoreCase(uri.getHost())) return null;
+            return new URI("https", uri.getUserInfo(), uri.getHost(), uri.getPort(),
+                uri.getPath(), uri.getQuery(), uri.getFragment()).toString();
+        } catch (Exception invalid) {
+            return null;
+        }
+    }
 }

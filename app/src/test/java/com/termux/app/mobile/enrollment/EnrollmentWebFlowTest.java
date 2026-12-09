@@ -50,4 +50,31 @@ public class EnrollmentWebFlowTest {
         Assert.assertEquals(EnrollmentWebFlow.Action.READY_TO_RETRY,
             flow.onPage("https://dashboard-mng.bilibili.co/", "动态口令重置成功"));
     }
+
+    @Test
+    public void acceptsCompanyDashboardAliasAfterResetWithoutOpeningBrowser() {
+        EnrollmentWebFlow flow = new EnrollmentWebFlow();
+        flow.markResetOpened();
+
+        Assert.assertEquals(EnrollmentWebFlow.Action.READY_TO_RETRY,
+            flow.onPage("https://dashboard-mng.biligame.com/list.html", ""));
+    }
+
+    @Test
+    public void companyDashboardAliasFirstCompletesLoginThenCompletesReset() {
+        EnrollmentWebFlow flow = new EnrollmentWebFlow();
+        String callback = "https://dashboard-mng.biligame.com/sso/login?code=abc&caller=&path=";
+
+        Assert.assertEquals(EnrollmentWebFlow.Action.OPEN_RESET, flow.onPage(callback, ""));
+        Assert.assertEquals(EnrollmentWebFlow.Action.READY_TO_RETRY, flow.onPage(callback, ""));
+    }
+
+    @Test
+    public void rejectsLookalikeCompanyDashboardAlias() {
+        EnrollmentWebFlow flow = new EnrollmentWebFlow();
+        flow.markResetOpened();
+
+        Assert.assertEquals(EnrollmentWebFlow.Action.WAIT,
+            flow.onPage("https://dashboard-mng.biligame.com.evil.example/list.html", ""));
+    }
 }

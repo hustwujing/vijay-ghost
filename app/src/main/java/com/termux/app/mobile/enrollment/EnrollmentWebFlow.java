@@ -19,6 +19,15 @@ public final class EnrollmentWebFlow {
             return Action.READY_TO_RETRY;
         }
 
+        if (isCompanyDashboardCallback(url)) {
+            if (resetOpened) {
+                confirmationReceived = true;
+                return Action.READY_TO_RETRY;
+            }
+            resetOpened = true;
+            return Action.OPEN_RESET;
+        }
+
         if (!resetOpened && isAuthenticatedDashboardPage(url)) {
             resetOpened = true;
             return Action.OPEN_RESET;
@@ -51,6 +60,16 @@ public final class EnrollmentWebFlow {
             String query = uri.getRawQuery();
             return query != null && hasParameter(query, "wechat_reset_token") &&
                 hasParameter(query, "code") && hasParameter(query, "appid");
+        } catch (RuntimeException invalid) {
+            return false;
+        }
+    }
+
+    private static boolean isCompanyDashboardCallback(String value) {
+        try {
+            URI uri = URI.create(value);
+            return "https".equalsIgnoreCase(uri.getScheme()) &&
+                "dashboard-mng.biligame.com".equalsIgnoreCase(uri.getHost());
         } catch (RuntimeException invalid) {
             return false;
         }
