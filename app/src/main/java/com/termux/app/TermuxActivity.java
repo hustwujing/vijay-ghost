@@ -80,6 +80,7 @@ import java.util.Arrays;
 public final class TermuxActivity extends AppCompatActivity implements ServiceConnection {
 
     public static final String EXTRA_MOBILE_RELAY_COMMAND = "com.termux.mobile_relay.command";
+    public static final String EXTRA_MOBILE_RELAY_ARGUMENTS = "com.termux.mobile_relay.arguments";
     public static final String EXTRA_MOBILE_RELAY_SESSION_NAME = "com.termux.mobile_relay.session_name";
 
     /**
@@ -403,10 +404,11 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (mobileRelayCommand != null) {
             if (mIsVisible) {
                 String sessionName = intent.getStringExtra(EXTRA_MOBILE_RELAY_SESSION_NAME);
+                String[] commandArguments = intent.getStringArrayExtra(EXTRA_MOBILE_RELAY_ARGUMENTS);
                 TermuxInstaller.setupBootstrapIfNeeded(TermuxActivity.this, () -> {
                     if (mTermuxService == null) return;
                     com.termux.shared.termux.shell.command.runner.terminal.TermuxSession session =
-                        mTermuxService.createTermuxSession(mobileRelayCommand, null, null,
+                        mTermuxService.createTermuxSession(mobileRelayCommand, commandArguments, null,
                             TermuxConstants.TERMUX_HOME_DIR_PATH, false, sessionName);
                     if (session != null)
                         mTermuxTerminalSessionActivityClient.setCurrentSession(session.getTerminalSession());

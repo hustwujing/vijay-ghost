@@ -116,10 +116,19 @@ public final class RuntimeProvisioner {
     }
 
     public String getConnectionCommand(ConnectionShortcut shortcut) {
-        String targetPath = targetConfigPath(shortcut);
-        if (files.read(targetPath) == null) throw new IllegalStateException("Target shortcut is not configured");
-        return new File(TermuxConstants.TERMUX_HOME_DIR, ".local/bin/connect-target").getAbsolutePath() +
-            " " + shortcut.getId();
+        requireConfiguredShortcut(shortcut);
+        return new File(TermuxConstants.TERMUX_HOME_DIR, ".local/bin/connect-target").getAbsolutePath();
+    }
+
+    public String[] getConnectionArguments(ConnectionShortcut shortcut) {
+        requireConfiguredShortcut(shortcut);
+        return new String[]{shortcut.getId()};
+    }
+
+    private void requireConfiguredShortcut(ConnectionShortcut shortcut) {
+        if (files.read(targetConfigPath(shortcut)) == null) {
+            throw new IllegalStateException("Target shortcut is not configured");
+        }
     }
 
     private static String targetConfigPath(ConnectionShortcut shortcut) {

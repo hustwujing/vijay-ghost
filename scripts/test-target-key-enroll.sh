@@ -48,15 +48,18 @@ case "$args" in
     exit 0 ;;
   *" -O check target "*) [[ -f "$FAKE_STATE/master" ]]; exit ;;
   *" -O exit target "*) rm -f "$FAKE_STATE/master"; exit 0 ;;
-  *" relay getent ahosts "*)
+  *" relay getent ahosts "*) echo "Relay command execution must not be used" >&2; exit 99 ;;
+  *" target hostname -I "*)
     [[ "${FAKE_RESOLVE:-normal}" != unresolved ]] || exit 2
     if [[ "${FAKE_RESOLVE:-normal}" == alias ]]; then
-      printf '%s\n' '10.0.0.1 STREAM'
-    elif [[ "$*" == *" relay.bilibili.co" ]]; then
       printf '%s\n' '10.0.0.1 STREAM'
     else
       printf '%s\n' '10.0.0.2 STREAM'
     fi
+    exit 0 ;;
+  *" target getent ahosts relay.bilibili.co "*)
+    [[ "${FAKE_RESOLVE:-normal}" != unresolved ]] || exit 2
+    printf '%s\n' '10.0.0.1 STREAM'
     exit 0 ;;
   *" -MNf target "*)
     [[ "${FAKE_AUTH_FAIL:-0}" != 1 ]] || exit 1

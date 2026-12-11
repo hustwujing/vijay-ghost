@@ -68,17 +68,6 @@ if [[ "$target_host_lower" == relay.bilibili.co ]]; then
   exit $?
 fi
 
-target_addresses="$(ssh -F "$ssh_config" relay getent ahosts "$target_host" 2>/dev/null |
-  awk 'NF { print $1 }' | sort -u)" || true
-relay_addresses="$(ssh -F "$ssh_config" relay getent ahosts relay.bilibili.co 2>/dev/null |
-  awk 'NF { print $1 }' | sort -u)" || true
-if [[ -z "$target_addresses" || -z "$relay_addresses" ]] ||
-   comm -12 <(printf '%s\n' "$target_addresses") <(printf '%s\n' "$relay_addresses") | grep -q .; then
-  echo "mobile-relay: target identity could not be safely distinguished from Relay; using password login" >&2
-  finish_with_shell 66
-  exit $?
-fi
-
 if key_works; then
   master_ready || start_master
   if ! master_ready; then
@@ -101,6 +90,17 @@ target_os="$(ssh -F "$ssh_config" target uname -s 2>/dev/null || true)"
 if [[ "$target_os" != Linux ]]; then
   echo "mobile-relay: automatic key enrollment supports Linux only; using password login" >&2
   finish_with_shell 65
+  exit $?
+fi
+
+target_addresses="$(ssh -F "$ssh_config" target hostname -I 2>/dev/null |
+  tr ' ' '\n' | awk 'NF { print $1 }' | sort -u)" || true
+relay_addresses="$(ssh -F "$ssh_config" target getent ahosts relay.bilibili.co 2>/dev/null |
+  awk 'NF { print $1 }' | sort -u)" || true
+if [[ -z "$target_addresses" || -z "$relay_addresses" ]] ||
+   comm -12 <(printf '%s\n' "$target_addresses") <(printf '%s\n' "$relay_addresses") | grep -q .; then
+  echo "mobile-relay: target identity could not be safely distinguished from Relay; using password login" >&2
+  finish_with_shell 66
   exit $?
 fi
 

@@ -186,6 +186,8 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 Intent terminal = new Intent(this, TermuxActivity.class);
                 terminal.putExtra(TermuxActivity.EXTRA_MOBILE_RELAY_COMMAND,
                     provisioner.getConnectionCommand(shortcut));
+                terminal.putExtra(TermuxActivity.EXTRA_MOBILE_RELAY_ARGUMENTS,
+                    provisioner.getConnectionArguments(shortcut));
                 terminal.putExtra(TermuxActivity.EXTRA_MOBILE_RELAY_SESSION_NAME,
                     "relay-" + shortcut.getId());
                 runOnUiThread(() -> startActivity(terminal));

@@ -149,8 +149,9 @@ public class RuntimeProvisionerTest {
         Assert.assertTrue(dbConfig.contains("HostName db.internal"));
         Assert.assertTrue(dbConfig.contains("User reader"));
         Assert.assertTrue(dbConfig.contains("ControlPath ~/.ssh/sockets/target-db-2"));
-        Assert.assertEquals("/data/data/com.termux/files/home/.local/bin/connect-target gpu-1",
+        Assert.assertEquals("/data/data/com.termux/files/home/.local/bin/connect-target",
             provisioner.getConnectionCommand(gpu));
+        Assert.assertArrayEquals(new String[]{"gpu-1"}, provisioner.getConnectionArguments(gpu));
     }
 
     @Test(expected = IllegalStateException.class)
