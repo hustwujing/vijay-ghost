@@ -40,4 +40,5 @@ fi
 
 MOBILE_RELAY_ROOT="$runtime_root" "$script_dir/phone-tunnel" start >/dev/null
 
-ssh -F "$ssh_config" -t target
+MOBILE_RELAY_ROOT="$runtime_root" "$script_dir/target-key-enroll" \
+  "$shortcut_id" "$ssh_config" "${runtime_root}/state/mobile-relay/device-id_ed25519.pub"

@@ -1,0 +1,141 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+runtime_root="${MOBILE_RELAY_ROOT:-${HOME}/.local}"
+shortcut_id="${1:-}"
+ssh_config="${2:-}"
+public_key_file="${3:-}"
+
+if [[ ! "$shortcut_id" =~ ^[A-Za-z0-9._-]{1,64}$ || ! -r "$ssh_config" ||
+      "$public_key_file" != "${runtime_root}/state/mobile-relay/device-id_ed25519.pub" ||
+      ! -r "$public_key_file" ]]; then
+  echo "mobile-relay: invalid target enrollment request" >&2
+  exit 2
+fi
+
+private_key="${public_key_file%.pub}"
+phone_key="$(<"$public_key_file")"
+if [[ ! "$phone_key" =~ ^ssh-ed25519\ [A-Za-z0-9+/]+={0,2}\ mobile-relay-device$ ]]; then
+  echo "mobile-relay: invalid staged device public key" >&2
+  exit 2
+fi
+
+cleanup() { rm -f -- "$private_key"; }
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+lock_file="${runtime_root}/state/mobile-relay/enroll-${shortcut_id}.lock"
+mkdir -p "$(dirname "$lock_file")"
+exec 9>"$lock_file"
+if ! flock -n 9; then
+  echo "mobile-relay: this target is already being enrolled" >&2
+  exit 75
+fi
+
+master_ready() { ssh -F "$ssh_config" -O check target >/dev/null 2>&1; }
+key_works() {
+  ssh -F "$ssh_config" -S none -o ControlMaster=no -o ControlPath=none \
+    -o BatchMode=yes target true >/dev/null 2>&1
+}
+start_master() { ssh -F "$ssh_config" -MNf target; }
+
+finish_with_shell() {
+  local result="$1" shell_result=0
+  cleanup
+  flock -u 9 || true
+  ssh -F "$ssh_config" -t target || shell_result=$?
+  if ((result != 0)); then return "$result"; fi
+  return "$shell_result"
+}
+
+ssh_details="$(ssh -F "$ssh_config" -G target 2>/dev/null)" || {
+  echo "mobile-relay: unable to inspect target configuration" >&2
+  exit 2
+}
+target_host="$(awk '$1 == "hostname" { print $2; exit }' <<<"$ssh_details")"
+control_path="$(awk '$1 == "controlpath" { print $2; exit }' <<<"$ssh_details")"
+if [[ -n "$control_path" && -S "$control_path" ]] && ! master_ready; then
+  rm -f -- "$control_path"
+fi
+
+target_host_lower="$(printf '%s' "$target_host" | tr '[:upper:]' '[:lower:]')"
+if [[ "$target_host_lower" == relay.bilibili.co ]]; then
+  echo "mobile-relay: Relay targets do not receive device keys" >&2
+  finish_with_shell 66
+  exit $?
+fi
+
+target_addresses="$(ssh -F "$ssh_config" relay getent ahosts "$target_host" 2>/dev/null |
+  awk 'NF { print $1 }' | sort -u)" || true
+relay_addresses="$(ssh -F "$ssh_config" relay getent ahosts relay.bilibili.co 2>/dev/null |
+  awk 'NF { print $1 }' | sort -u)" || true
+if [[ -z "$target_addresses" || -z "$relay_addresses" ]] ||
+   comm -12 <(printf '%s\n' "$target_addresses") <(printf '%s\n' "$relay_addresses") | grep -q .; then
+  echo "mobile-relay: target identity could not be safely distinguished from Relay; using password login" >&2
+  finish_with_shell 66
+  exit $?
+fi
+
+if key_works; then
+  master_ready || start_master
+  if ! master_ready; then
+    echo "mobile-relay: key works but target master could not start" >&2
+    exit 74
+  fi
+  finish_with_shell 0
+  exit $?
+fi
+
+if ! master_ready; then
+  echo "首次连接，请输入目标机器账号密码。"
+  if ! start_master || ! master_ready; then
+    echo "mobile-relay: target password authentication failed" >&2
+    exit 67
+  fi
+fi
+
+target_os="$(ssh -F "$ssh_config" target uname -s 2>/dev/null || true)"
+if [[ "$target_os" != Linux ]]; then
+  echo "mobile-relay: automatic key enrollment supports Linux only; using password login" >&2
+  finish_with_shell 65
+  exit $?
+fi
+
+printf '是否为本手机启用免密登录？[Y/n] '
+IFS= read -r consent || consent=""
+if [[ "$consent" =~ ^[Nn] ]]; then
+  finish_with_shell 0
+  exit $?
+fi
+
+printf -v quoted_key '%q' "$phone_key"
+install_result=""
+if ! install_result="$(ssh -F "$ssh_config" target \
+    "sh -s -- install ${quoted_key}" <"$script_dir/target-key-authorize")"; then
+  echo "mobile-relay: unable to authorize the device key; using password login" >&2
+  finish_with_shell 73
+  exit $?
+fi
+added=false
+[[ "$install_result" == added ]] && added=true
+
+if ! key_works; then
+  if $added; then
+    ssh -F "$ssh_config" target "sh -s -- remove ${quoted_key}" \
+      <"$script_dir/target-key-authorize" >/dev/null 2>&1 || true
+  fi
+  echo "mobile-relay: key verification failed; authorization was rolled back" >&2
+  finish_with_shell 74
+  exit $?
+fi
+
+ssh -F "$ssh_config" -O exit target >/dev/null 2>&1 || true
+if ! start_master || ! master_ready; then
+  echo "mobile-relay: verified key could not create a target master" >&2
+  exit 74
+fi
+echo "已为本手机启用免密登录。"
+finish_with_shell 0

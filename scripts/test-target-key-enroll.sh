@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+test_root="$(mktemp -d)"
+trap 'rm -rf -- "$test_root"' EXIT
+
+script_dir="$test_root/scripts"
+fake_bin="$test_root/bin"
+state="$test_root/state"
+runtime_root="$test_root/runtime"
+mkdir -p "$script_dir" "$fake_bin" "$state" \
+  "$runtime_root/config/mobile-relay/targets" "$runtime_root/state/mobile-relay"
+cp "$repo_root/app/src/main/assets/mobile-relay/bin/target-key-enroll" "$script_dir/target-key-enroll"
+cp "$repo_root/app/src/main/assets/mobile-relay/bin/target-key-authorize" "$script_dir/target-key-authorize"
+chmod +x "$script_dir"/*
+
+key='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJUX7VqzN8nZ0xQ2kYH7cX0mQn7eQw2m5p6r8s9t0u1 mobile-relay-device'
+public_key="$runtime_root/state/mobile-relay/device-id_ed25519.pub"
+private_key="${public_key%.pub}"
+printf '%s\n' "$key" >"$public_key"
+printf '%s\n' private >"$private_key"
+printf '%s\n' 'Host relay' >"$runtime_root/config/mobile-relay/ssh_config"
+printf '%s\n' 'Include base' 'Host target' >"$runtime_root/config/mobile-relay/targets/gpu-1.conf"
+
+cat >"$fake_bin/flock" <<'FAKE_FLOCK'
+#!/usr/bin/env bash
+[[ "${FAKE_LOCKED:-0}" != 1 ]]
+FAKE_FLOCK
+cat >"$fake_bin/uname" <<'FAKE_UNAME'
+#!/usr/bin/env bash
+printf '%s\n' "${FAKE_UNAME:-Linux}"
+FAKE_UNAME
+cat >"$fake_bin/ssh" <<'FAKE_SSH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"$FAKE_STATE/ssh.log"
+args=" $* "
+if [[ "$args" == *" -o BatchMode=yes "* && "$args" == *" target true "* ]]; then
+  printf '%s\n' verify >>"$FAKE_STATE/events"
+  [[ "${FAKE_VERIFY_FAIL:-0}" != 1 ]] || exit 1
+  [[ -f "$FAKE_STATE/key-authorized" || -f "$FAKE_STATE/remote-key" ]]
+  exit
+fi
+case "$args" in
+  *" -G target "*)
+    printf 'hostname %s\ncontrolpath %s\n' "${FAKE_TARGET_HOST:-gpu.internal}" "$FAKE_CONTROL_PATH"
+    exit 0 ;;
+  *" -O check target "*) [[ -f "$FAKE_STATE/master" ]]; exit ;;
+  *" -O exit target "*) rm -f "$FAKE_STATE/master"; exit 0 ;;
+  *" relay getent ahosts "*)
+    [[ "${FAKE_RESOLVE:-normal}" != unresolved ]] || exit 2
+    if [[ "${FAKE_RESOLVE:-normal}" == alias ]]; then
+      printf '%s\n' '10.0.0.1 STREAM'
+    elif [[ "$*" == *" relay.bilibili.co" ]]; then
+      printf '%s\n' '10.0.0.1 STREAM'
+    else
+      printf '%s\n' '10.0.0.2 STREAM'
+    fi
+    exit 0 ;;
+  *" -MNf target "*)
+    [[ "${FAKE_AUTH_FAIL:-0}" != 1 ]] || exit 1
+    touch "$FAKE_STATE/master"
+    printf '%s\n' master >>"$FAKE_STATE/events"
+    exit 0 ;;
+  *" target uname -s "*) printf '%s\n' "${FAKE_UNAME:-Linux}"; exit 0 ;;
+  *" target sh -s -- install "*)
+    while IFS= read -r _; do :; done
+    [[ "${FAKE_UNSAFE_AUTH:-0}" != 1 ]] || exit 73
+    if [[ -f "$FAKE_STATE/remote-key" ]]; then printf '%s\n' existing; else touch "$FAKE_STATE/remote-key"; printf '%s\n' added; fi
+    printf '%s\n' install >>"$FAKE_STATE/events"
+    exit 0 ;;
+  *" target sh -s -- remove "*)
+    while IFS= read -r _; do :; done
+    rm -f "$FAKE_STATE/remote-key"
+    printf '%s\n' remove >>"$FAKE_STATE/events"
+    exit 0 ;;
+  *" -t target "*) touch "$FAKE_STATE/shell-opened"; exit "${FAKE_SHELL_EXIT:-0}" ;;
+esac
+echo "unexpected fake ssh call: $*" >&2
+exit 64
+FAKE_SSH
+chmod +x "$fake_bin"/*
+
+export MOBILE_RELAY_ROOT="$runtime_root"
+export FAKE_STATE="$state"
+export FAKE_CONTROL_PATH="$test_root/target-control.sock"
+export PATH="$fake_bin:/usr/bin:/bin"
+config="$runtime_root/config/mobile-relay/targets/gpu-1.conf"
+
+reset_case() {
+  rm -f "$state"/* "$FAKE_CONTROL_PATH"
+  printf '%s\n' private >"$private_key"
+}
+
+# Exercise the real remote authorizer against a temporary HOME.
+authorizer_home="$test_root/authorizer-home"
+mkdir -p "$authorizer_home"
+test "$(HOME="$authorizer_home" FAKE_UNAME=Linux PATH="$fake_bin:/usr/bin:/bin" sh "$script_dir/target-key-authorize" install "$key")" = added
+test "$(HOME="$authorizer_home" FAKE_UNAME=Linux PATH="$fake_bin:/usr/bin:/bin" sh "$script_dir/target-key-authorize" install "$key")" = existing
+test "$(grep -cF -- "$key" "$authorizer_home/.ssh/authorized_keys")" = 1
+test "$(stat -f '%Lp' "$authorizer_home/.ssh")" = 700
+test "$(stat -f '%Lp' "$authorizer_home/.ssh/authorized_keys")" = 600
+printf '%s\n' 'ssh-ed25519 AAAAunrelated keep' >>"$authorizer_home/.ssh/authorized_keys"
+HOME="$authorizer_home" FAKE_UNAME=Linux PATH="$fake_bin:/usr/bin:/bin" sh "$script_dir/target-key-authorize" remove "$key"
+grep -qF 'AAAAunrelated keep' "$authorizer_home/.ssh/authorized_keys"
+! grep -qF -- "$key" "$authorizer_home/.ssh/authorized_keys"
+rm -f "$authorizer_home/.ssh/authorized_keys"
+ln -s "$test_root/elsewhere" "$authorizer_home/.ssh/authorized_keys"
+if HOME="$authorizer_home" FAKE_UNAME=Linux PATH="$fake_bin:/usr/bin:/bin" sh "$script_dir/target-key-authorize" install "$key" >/dev/null 2>&1; then
+  echo "unsafe authorized_keys symlink was accepted" >&2
+  exit 1
+fi
+if HOME="$authorizer_home" FAKE_UNAME=Darwin PATH="$fake_bin:/usr/bin:/bin" sh "$script_dir/target-key-authorize" install "$key" >/dev/null 2>&1; then
+  echo "unsupported OS was accepted" >&2
+  exit 1
+fi
+
+reset_case
+touch "$state/key-authorized"
+printf '\n' | bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key"
+test -e "$state/shell-opened"
+test ! -e "$private_key"
+! grep -q '^install$' "$state/events"
+
+reset_case
+printf 'n\n' | bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key"
+test -e "$state/master" && test -e "$state/shell-opened"
+test ! -e "$state/remote-key" && test ! -e "$private_key"
+
+reset_case
+printf 'y\n' | bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key"
+test -e "$state/remote-key" && test -e "$state/shell-opened"
+test "$(grep -c '^install$' "$state/events")" = 1
+grep -q -- '-S none -o ControlMaster=no -o ControlPath=none -o BatchMode=yes target true' "$state/ssh.log"
+test ! -e "$private_key"
+
+# A repeat run sees key auth and does not reinstall.
+printf '%s\n' private >"$private_key"
+rm -f "$state/events" "$state/shell-opened"
+bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key"
+test -e "$state/shell-opened"
+! grep -q '^install$' "$state/events"
+
+reset_case
+if FAKE_UNAME=Darwin bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" </dev/null; then exit 1; else test "$?" = 65; fi
+test -e "$state/shell-opened" && test ! -e "$state/remote-key"
+
+reset_case
+if FAKE_TARGET_HOST=relay.bilibili.co bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" </dev/null; then exit 1; else test "$?" = 66; fi
+test -e "$state/shell-opened" && test ! -e "$state/remote-key"
+
+reset_case
+if FAKE_RESOLVE=alias bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" </dev/null; then exit 1; else test "$?" = 66; fi
+test -e "$state/shell-opened"
+
+reset_case
+if FAKE_RESOLVE=unresolved bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" </dev/null; then exit 1; else test "$?" = 66; fi
+test -e "$state/shell-opened"
+
+reset_case
+if FAKE_VERIFY_FAIL=1 bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" <<<'y'; then exit 1; else test "$?" = 74; fi
+test ! -e "$state/remote-key"
+grep -q '^remove$' "$state/events"
+test -e "$state/shell-opened"
+
+reset_case
+if FAKE_UNSAFE_AUTH=1 bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" <<<'y'; then exit 1; else test "$?" = 73; fi
+test -e "$state/shell-opened" && test ! -e "$state/remote-key"
+
+reset_case
+if FAKE_AUTH_FAIL=1 bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" </dev/null; then exit 1; else test "$?" = 67; fi
+test ! -e "$state/shell-opened" && test ! -e "$private_key"
+
+reset_case
+touch "$state/master"
+printf 'n\n' | bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key"
+test "$(grep -c '^master$' "$state/events" 2>/dev/null || true)" = 0
+
+reset_case
+python3 - "$FAKE_CONTROL_PATH" <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.bind(sys.argv[1])
+s.close()
+PY
+printf 'n\n' | bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key"
+test ! -S "$FAKE_CONTROL_PATH"
+
+reset_case
+if FAKE_LOCKED=1 bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" >/dev/null 2>&1; then
+  echo "lock contention was ignored" >&2
+  exit 1
+else
+  test "$?" = 75
+fi
+
+echo "target key enrollment tests passed"

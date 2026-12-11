@@ -22,7 +22,17 @@
     },
     {
       "path": "bin/connect-target",
-      "sha256": "b6f715c8a07c83e53991edd8406cfafa55aed2fd0e047f9b78077b2366e201f8",
+      "sha256": "f43d66d0e8b32e840a8266abbd790a36c267e44e50646b7841876dc35b1cc19d",
+      "executable": true
+    },
+    {
+      "path": "bin/target-key-enroll",
+      "sha256": "90e3ce65a742f41ad00ad107fbaf3587af664ac8c6f7f54dae177af205062587",
+      "executable": true
+    },
+    {
+      "path": "bin/target-key-authorize",
+      "sha256": "3055ce9207954cd4183a96f4a098e962aab750e2243663101e5b2614d2938470",
       "executable": true
     },
     {

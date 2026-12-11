@@ -1,0 +1,58 @@
+#!/data/data/com.termux/files/usr/bin/sh
+set -eu
+
+action="${1:-}"
+phone_key="${2:-}"
+if ! printf '%s\n' "$phone_key" | grep -Eq '^ssh-ed25519 [A-Za-z0-9+/]+={0,2} mobile-relay-device$'; then
+  echo "mobile-relay: invalid device public key" >&2
+  exit 2
+fi
+if [ "$(uname -s)" != Linux ]; then
+  echo "mobile-relay: automatic key enrollment supports Linux only" >&2
+  exit 65
+fi
+
+ssh_dir="${HOME:?}/.ssh"
+authorized_keys="$ssh_dir/authorized_keys"
+if [ -L "$ssh_dir" ] || { [ -e "$ssh_dir" ] && [ ! -d "$ssh_dir" ]; }; then
+  echo "mobile-relay: unsafe .ssh path" >&2
+  exit 73
+fi
+if [ -L "$authorized_keys" ] || { [ -e "$authorized_keys" ] && [ ! -f "$authorized_keys" ]; }; then
+  echo "mobile-relay: unsafe authorized_keys path" >&2
+  exit 73
+fi
+
+umask 077
+mkdir -p "$ssh_dir"
+chmod 700 "$ssh_dir"
+
+case "$action" in
+  install)
+    touch "$authorized_keys"
+    chmod 600 "$authorized_keys"
+    if grep -qxF -- "$phone_key" "$authorized_keys"; then
+      echo existing
+    else
+      printf '%s\n' "$phone_key" >>"$authorized_keys"
+      echo added
+    fi
+    ;;
+  remove)
+    if [ ! -e "$authorized_keys" ]; then
+      echo absent
+      exit 0
+    fi
+    temporary="${authorized_keys}.mobile-relay.$$"
+    trap 'rm -f -- "$temporary"' EXIT HUP INT TERM
+    grep -vxF -- "$phone_key" "$authorized_keys" >"$temporary" || true
+    chmod 600 "$temporary"
+    mv -f "$temporary" "$authorized_keys"
+    trap - EXIT HUP INT TERM
+    echo removed
+    ;;
+  *)
+    echo "usage: target-key-authorize {install|remove} PUBLIC_KEY" >&2
+    exit 2
+    ;;
+esac
