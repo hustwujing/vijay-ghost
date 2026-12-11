@@ -23,6 +23,8 @@ import com.termux.app.mobile.runtime.RuntimeProvisioner;
 import com.termux.app.mobile.runtime.PhoneSshAuthorizer;
 import com.termux.app.mobile.shortcut.ConnectionShortcut;
 import com.termux.app.mobile.shortcut.ConnectionShortcutRepository;
+import com.termux.app.mobile.sshkey.DeviceKeyRecoveryRequiredException;
+import com.termux.app.mobile.sshkey.DeviceSshKeyManager;
 import com.termux.app.mobile.totp.AndroidKeystoreTotpSecretStore;
 import com.termux.app.mobile.totp.TotpCodeWindow;
 import com.termux.app.mobile.totp.TotpConfiguration;
@@ -44,6 +46,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
         setContentView(R.layout.activity_mobile_relay);
         stateRepository = new OnboardingStateRepository(this);
         shortcutRepository = new ConnectionShortcutRepository(this);
+        new DeviceSshKeyManager(this).clearStagedPrivateKey();
         statusView = findViewById(R.id.mobile_relay_status);
         shortcutSpinner = findViewById(R.id.mobile_relay_shortcut_spinner);
 
@@ -174,6 +177,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 OnboardingState state = stateRepository.load();
                 RuntimeProvisioner provisioner = new RuntimeProvisioner(this);
                 provisioner.provision();
+                new DeviceSshKeyManager(this).prepareForConnection();
                 provisioner.configureConnection(state.getAccount(), shortcut);
                 TotpConfiguration totp = new AndroidKeystoreTotpSecretStore(this).get(state.getAccount());
                 if (totp == null) throw new IllegalStateException("Missing TOTP configuration");
@@ -185,10 +189,24 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 terminal.putExtra(TermuxActivity.EXTRA_MOBILE_RELAY_SESSION_NAME,
                     "relay-" + shortcut.getId());
                 runOnUiThread(() -> startActivity(terminal));
+            } catch (DeviceKeyRecoveryRequiredException recoveryRequired) {
+                runOnUiThread(this::showDeviceKeyRecoveryDialog);
             } catch (RuntimeException error) {
                 runOnUiThread(() -> statusView.setText(R.string.mobile_relay_connect_failed));
             }
         }, "mobile-relay-connect").start();
+    }
+
+    private void showDeviceKeyRecoveryDialog() {
+        new AlertDialog.Builder(this)
+            .setTitle(R.string.mobile_relay_device_key_recovery_title)
+            .setMessage(R.string.mobile_relay_device_key_recovery_message)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.mobile_relay_device_key_reset, (dialog, which) -> {
+                new DeviceSshKeyManager(this).resetAfterConfirmation();
+                statusView.setText(R.string.mobile_relay_device_key_reset_done);
+            })
+            .show();
     }
 
     private void continueSetup() {
