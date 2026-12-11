@@ -79,6 +79,9 @@ import java.util.Arrays;
  */
 public final class TermuxActivity extends AppCompatActivity implements ServiceConnection {
 
+    public static final String EXTRA_MOBILE_RELAY_COMMAND = "com.termux.mobile_relay.command";
+    public static final String EXTRA_MOBILE_RELAY_SESSION_NAME = "com.termux.mobile_relay.session_name";
+
     /**
      * The connection to the {@link TermuxService}. Requested in {@link #onCreate(Bundle)} with a call to
      * {@link #bindService(Intent, ServiceConnection, int)}, and obtained and stored in
@@ -390,9 +393,29 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         mTermuxService = ((TermuxService.LocalBinder) service).service;
 
         setTermuxSessionsListView();
+        mTermuxService.setTermuxTerminalSessionClient(mTermuxTerminalSessionActivityClient);
 
         final Intent intent = getIntent();
         setIntent(null);
+
+        String mobileRelayCommand = intent == null ? null :
+            intent.getStringExtra(EXTRA_MOBILE_RELAY_COMMAND);
+        if (mobileRelayCommand != null) {
+            if (mIsVisible) {
+                String sessionName = intent.getStringExtra(EXTRA_MOBILE_RELAY_SESSION_NAME);
+                TermuxInstaller.setupBootstrapIfNeeded(TermuxActivity.this, () -> {
+                    if (mTermuxService == null) return;
+                    com.termux.shared.termux.shell.command.runner.terminal.TermuxSession session =
+                        mTermuxService.createTermuxSession(mobileRelayCommand, null, null,
+                            TermuxConstants.TERMUX_HOME_DIR_PATH, false, sessionName);
+                    if (session != null)
+                        mTermuxTerminalSessionActivityClient.setCurrentSession(session.getTerminalSession());
+                });
+            } else {
+                finishActivityIfNotFinishing();
+            }
+            return;
+        }
 
         if (mTermuxService.isTermuxSessionsEmpty()) {
             if (mIsVisible) {
@@ -426,7 +449,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         }
 
         // Update the {@link TerminalSession} and {@link TerminalEmulator} clients.
-        mTermuxService.setTermuxTerminalSessionClient(mTermuxTerminalSessionActivityClient);
     }
 
     @Override

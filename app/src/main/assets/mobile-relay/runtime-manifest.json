@@ -32,7 +32,7 @@
     },
     {
       "path": "bin/relay",
-      "sha256": "fc4a6854e93609edb63804e26a511fd10832227cd74e73a6a04a5af05ae3db4e",
+      "sha256": "ea93320027fa5e5a99819bd9fc2174e8ca47c76159f6c332036c5fa003686499",
       "executable": true
     }
   ]

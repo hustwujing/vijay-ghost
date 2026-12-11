@@ -2,8 +2,6 @@ package com.termux.app.mobile;
 
 import android.app.AlertDialog;
 import android.content.Intent;
-import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
@@ -19,7 +17,6 @@ import androidx.appcompat.app.AppCompatActivity;
 
 import com.termux.R;
 import com.termux.app.TermuxActivity;
-import com.termux.app.TermuxService;
 import com.termux.app.mobile.enrollment.TotpEnrollmentActivity;
 import com.termux.app.mobile.phonekey.PhoneKeyManagerActivity;
 import com.termux.app.mobile.runtime.RuntimeProvisioner;
@@ -29,13 +26,9 @@ import com.termux.app.mobile.shortcut.ConnectionShortcutRepository;
 import com.termux.app.mobile.totp.AndroidKeystoreTotpSecretStore;
 import com.termux.app.mobile.totp.TotpCodeWindow;
 import com.termux.app.mobile.totp.TotpConfiguration;
-import com.termux.shared.termux.TermuxConstants;
-
-import java.io.File;
 import java.util.List;
 import java.util.UUID;
 
-import static com.termux.shared.termux.TermuxConstants.TERMUX_APP.TERMUX_SERVICE;
 
 public final class MobileRelayActivity extends AppCompatActivity {
 
@@ -186,17 +179,12 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 if (totp == null) throw new IllegalStateException("Missing TOTP configuration");
                 provisioner.writeEphemeralTotpCodes(
                     TotpCodeWindow.create(totp, System.currentTimeMillis() / 1000L));
-                File command = new File(TermuxConstants.TERMUX_HOME_DIR, ".local/bin/connect-target");
-                Uri commandUri = new Uri.Builder()
-                    .scheme(TERMUX_SERVICE.URI_SCHEME_SERVICE_EXECUTE)
-                    .path(command.getAbsolutePath()).build();
-                Intent execute = new Intent(TERMUX_SERVICE.ACTION_SERVICE_EXECUTE, commandUri);
-                execute.setClass(this, TermuxService.class);
-                execute.putExtra(TERMUX_SERVICE.EXTRA_SHELL_NAME, "relay-" + shortcut.getId());
-                execute.putExtra(TERMUX_SERVICE.EXTRA_SHELL_CREATE_MODE, "no-shell-with-name");
-                execute.putExtra(TERMUX_SERVICE.EXTRA_COMMAND_LABEL, shortcut.getName());
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(execute);
-                else startService(execute);
+                Intent terminal = new Intent(this, TermuxActivity.class);
+                terminal.putExtra(TermuxActivity.EXTRA_MOBILE_RELAY_COMMAND,
+                    "/data/data/com.termux/files/home/.local/bin/connect-target");
+                terminal.putExtra(TermuxActivity.EXTRA_MOBILE_RELAY_SESSION_NAME,
+                    "relay-" + shortcut.getId());
+                runOnUiThread(() -> startActivity(terminal));
             } catch (RuntimeException error) {
                 runOnUiThread(() -> statusView.setText(R.string.mobile_relay_connect_failed));
             }

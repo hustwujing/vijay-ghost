@@ -15,6 +15,8 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 
 public final class RuntimeProvisioner {
 
@@ -127,6 +129,11 @@ public final class RuntimeProvisioner {
         }
     }
 
+    public int getActiveAllocatedPort() {
+        int port = getAllocatedPort();
+        return port != 0 && status() == Status.RUNNING ? port : 0;
+    }
+
     public boolean start() {
         return completionGate.isComplete() && commandRunner.start();
     }
@@ -137,6 +144,15 @@ public final class RuntimeProvisioner {
 
     public Status status() {
         return commandRunner.status();
+    }
+
+    static Map<String, String> termuxCommandEnvironment() {
+        Map<String, String> environment = new HashMap<>();
+        environment.put("HOME", TermuxConstants.TERMUX_HOME_DIR_PATH);
+        environment.put("PREFIX", TermuxConstants.TERMUX_PREFIX_DIR_PATH);
+        environment.put("PATH", TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH);
+        environment.put("TMPDIR", TermuxConstants.TERMUX_TMP_PREFIX_DIR_PATH);
+        return environment;
     }
 
     private static String sha256(byte[] bytes) {
@@ -246,8 +262,11 @@ public final class RuntimeProvisioner {
         private int run(String action) {
             if (!command.isFile()) return 127;
             try {
-                Process process = new ProcessBuilder(command.getAbsolutePath(), action)
-                    .redirectErrorStream(true).start();
+                ProcessBuilder builder = new ProcessBuilder(command.getAbsolutePath(), action)
+                    .directory(TermuxConstants.TERMUX_HOME_DIR)
+                    .redirectErrorStream(true);
+                builder.environment().putAll(termuxCommandEnvironment());
+                Process process = builder.start();
                 try (InputStream input = process.getInputStream()) {
                     byte[] buffer = new byte[512];
                     while (input.read(buffer) >= 0) { /* Drain without logging secrets. */ }

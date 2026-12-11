@@ -101,6 +101,29 @@ public class RuntimeProvisionerTest {
     }
 
     @Test
+    public void activePortRejectsStaleStateAndAcceptsLiveTunnel() {
+        MemoryFiles files = new MemoryFiles();
+        FakeRunner runner = new FakeRunner();
+        RuntimeProvisioner provisioner = provisioner(manifest("bin/phone-tunnel", sha256(new byte[]{1})),
+            new byte[]{1}, files, true, runner);
+        files.values.put("state/mobile-relay/allocated-port", "43127\n".getBytes(StandardCharsets.US_ASCII));
+
+        Assert.assertEquals(0, provisioner.getActiveAllocatedPort());
+        runner.start();
+        Assert.assertEquals(43127, provisioner.getActiveAllocatedPort());
+    }
+
+    @Test
+    public void backgroundCommandsReceiveTermuxEnvironment() {
+        Map<String, String> environment = RuntimeProvisioner.termuxCommandEnvironment();
+
+        Assert.assertEquals("/data/data/com.termux/files/home", environment.get("HOME"));
+        Assert.assertEquals("/data/data/com.termux/files/usr", environment.get("PREFIX"));
+        Assert.assertEquals("/data/data/com.termux/files/usr/bin", environment.get("PATH"));
+        Assert.assertEquals("/data/data/com.termux/files/usr/tmp", environment.get("TMPDIR"));
+    }
+
+    @Test
     public void connectionConfigUsesRelayAndSelectedTarget() {
         MemoryFiles files = new MemoryFiles();
         RuntimeProvisioner provisioner = provisioner(manifest("bin/phone-tunnel", sha256(new byte[]{1})),

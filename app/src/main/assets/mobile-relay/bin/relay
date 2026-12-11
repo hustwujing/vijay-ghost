@@ -14,6 +14,11 @@ fi
 
 mkdir -p "${HOME}/.ssh/sockets"
 rm -f "${runtime_root}/state/mobile-relay/allocated-port"
+control_path="$(ssh -F "$ssh_config" -G relay 2>/dev/null | awk '$1 == "controlpath" { print $2; exit }')"
+if [[ -n "$control_path" && -S "$control_path" ]] &&
+   ! ssh -F "$ssh_config" -O check relay >/dev/null 2>&1; then
+  rm -f -- "$control_path"
+fi
 printf 'Relay password: '
 IFS= read -rs relay_password
 printf '\n'

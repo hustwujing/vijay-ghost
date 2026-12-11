@@ -142,7 +142,7 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
             int appId = uid % 100000;
             phoneUser = appId >= 10000 ? "u0_a" + (appId - 10000) : String.valueOf(uid);
         }
-        int allocatedPort = new RuntimeProvisioner(this).getAllocatedPort();
+        int allocatedPort = new RuntimeProvisioner(this).getActiveAllocatedPort();
         final String command;
         try {
             command = PhoneLoginCommand.create(state.getAccount(), allocatedPort, phoneUser);
