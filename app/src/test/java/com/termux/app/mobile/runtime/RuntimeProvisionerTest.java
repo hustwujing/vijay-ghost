@@ -124,20 +124,41 @@ public class RuntimeProvisionerTest {
     }
 
     @Test
-    public void connectionConfigUsesRelayAndSelectedTarget() {
+    public void connectionConfigsAreIsolatedPerShortcut() {
         MemoryFiles files = new MemoryFiles();
         RuntimeProvisioner provisioner = provisioner(manifest("bin/phone-tunnel", sha256(new byte[]{1})),
             new byte[]{1}, files, true, new FakeRunner());
 
-        provisioner.configureConnection("wujing03",
-            new ConnectionShortcut("gpu", "GPU", "gpu.internal", "deploy"));
+        ConnectionShortcut gpu = new ConnectionShortcut("gpu-1", "GPU", "gpu.internal", "deploy");
+        ConnectionShortcut db = new ConnectionShortcut("db-2", "DB", "db.internal", "reader");
+        provisioner.configureConnection("wujing03", gpu);
+        provisioner.configureConnection("wujing03", db);
 
-        String ssh = new String(files.values.get("config/mobile-relay/ssh_config"), StandardCharsets.UTF_8);
-        Assert.assertTrue(ssh.contains("HostName relay.bilibili.co"));
-        Assert.assertTrue(ssh.contains("User wujing03"));
-        Assert.assertTrue(ssh.contains("HostName gpu.internal"));
-        Assert.assertTrue(ssh.contains("User deploy"));
-        Assert.assertTrue(ssh.contains("ProxyCommand ~/.local/bin/relay-proxy"));
+        String relay = text(files, "config/mobile-relay/ssh_config");
+        String gpuConfig = text(files, "config/mobile-relay/targets/gpu-1.conf");
+        String dbConfig = text(files, "config/mobile-relay/targets/db-2.conf");
+        Assert.assertTrue(relay.contains("HostName relay.bilibili.co"));
+        Assert.assertTrue(relay.contains("User wujing03"));
+        Assert.assertFalse(relay.contains("gpu.internal"));
+        Assert.assertTrue(gpuConfig.contains("Include ~/.local/config/mobile-relay/ssh_config"));
+        Assert.assertTrue(gpuConfig.contains("HostName gpu.internal"));
+        Assert.assertTrue(gpuConfig.contains("User deploy"));
+        Assert.assertTrue(gpuConfig.contains("IdentityFile ~/.local/state/mobile-relay/device-id_ed25519"));
+        Assert.assertTrue(gpuConfig.contains("ControlPath ~/.ssh/sockets/target-gpu-1"));
+        Assert.assertFalse(gpuConfig.contains("db.internal"));
+        Assert.assertTrue(dbConfig.contains("HostName db.internal"));
+        Assert.assertTrue(dbConfig.contains("User reader"));
+        Assert.assertTrue(dbConfig.contains("ControlPath ~/.ssh/sockets/target-db-2"));
+        Assert.assertEquals("/data/data/com.termux/files/home/.local/bin/connect-target gpu-1",
+            provisioner.getConnectionCommand(gpu));
+    }
+
+    @Test(expected = IllegalStateException.class)
+    public void connectionCommandRejectsUnconfiguredShortcut() {
+        RuntimeProvisioner provisioner = provisioner(manifest("bin/phone-tunnel", sha256(new byte[]{1})),
+            new byte[]{1}, new MemoryFiles(), true, new FakeRunner());
+
+        provisioner.getConnectionCommand(new ConnectionShortcut("missing", "Missing", "host", "user"));
     }
 
     @Test(expected = IllegalArgumentException.class)
@@ -159,6 +180,10 @@ public class RuntimeProvisionerTest {
     private static String manifest(String path, String checksum) {
         return "{\"version\":1,\"requiredPackages\":[\"openssh\"],\"files\":[{" +
             "\"path\":\"" + path + "\",\"sha256\":\"" + checksum + "\",\"executable\":true}]}";
+    }
+
+    private static String text(MemoryFiles files, String path) {
+        return new String(files.values.get(path), StandardCharsets.UTF_8);
     }
 
     private static String sha256(byte[] value) {

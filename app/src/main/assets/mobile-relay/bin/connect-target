@@ -2,20 +2,42 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ssh_config="${HOME}/.local/config/mobile-relay/ssh_config"
+runtime_root="${MOBILE_RELAY_ROOT:-${HOME}/.local}"
+relay_config="${runtime_root}/config/mobile-relay/ssh_config"
+private_key="${runtime_root}/state/mobile-relay/device-id_ed25519"
+
+cleanup() {
+  rm -f -- "$private_key"
+}
+
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+shortcut_id="${1:-}"
+if [[ ! "$shortcut_id" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+  echo "mobile-relay: invalid target shortcut" >&2
+  exit 2
+fi
+ssh_config="${runtime_root}/config/mobile-relay/targets/${shortcut_id}.conf"
+if [[ ! -r "$relay_config" || ! -r "$ssh_config" ]]; then
+  echo "mobile-relay: target shortcut is not configured" >&2
+  exit 2
+fi
 
 relay_is_ready() {
-  ssh -F "$ssh_config" -O check relay >/dev/null 2>&1
+  ssh -F "$relay_config" -O check relay >/dev/null 2>&1
 }
 
 if ! relay_is_ready; then
-  "$script_dir/relay" -- -MNf relay
+  MOBILE_RELAY_ROOT="$runtime_root" "$script_dir/relay" -- -MNf relay
 fi
 if ! relay_is_ready; then
   echo "mobile-relay: relay authentication did not create a reusable connection" >&2
   exit 1
 fi
 
-"$script_dir/phone-tunnel" start >/dev/null
+MOBILE_RELAY_ROOT="$runtime_root" "$script_dir/phone-tunnel" start >/dev/null
 
-exec ssh -F "$ssh_config" -t target
+ssh -F "$ssh_config" -t target

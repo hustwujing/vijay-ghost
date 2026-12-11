@@ -90,22 +90,40 @@ public final class RuntimeProvisioner {
         if (relayAccount == null || !relayAccount.matches("[A-Za-z0-9._-]+")) {
             throw new IllegalArgumentException("Invalid relay account");
         }
-        String sshConfiguration = "Host relay\n" +
+        String relayConfiguration = "Host relay\n" +
             "  HostName relay.bilibili.co\n" +
             "  User " + relayAccount + "\n" +
             "  ControlMaster auto\n" +
             "  ControlPersist 8h\n" +
             "  ControlPath ~/.ssh/sockets/%r@%h:%p\n" +
             "  IdentityFile ~/.ssh/id_ed25519\n" +
-            "  StrictHostKeyChecking accept-new\n\n" +
+            "  StrictHostKeyChecking accept-new\n";
+        String targetConfiguration = "Include ~/.local/config/mobile-relay/ssh_config\n\n" +
             "Host target\n" +
             "  HostName " + shortcut.getHost() + "\n" +
             "  User " + shortcut.getUser() + "\n" +
-            "  IdentityFile ~/.ssh/id_ed25519\n" +
+            "  IdentityFile ~/.local/state/mobile-relay/device-id_ed25519\n" +
+            "  ControlMaster auto\n" +
+            "  ControlPersist 10m\n" +
+            "  ControlPath ~/.ssh/sockets/target-" + shortcut.getId() + "\n" +
             "  ProxyCommand ~/.local/bin/relay-proxy %h %p\n" +
             "  StrictHostKeyChecking accept-new\n";
-        files.writeAtomic("config/mobile-relay/ssh_config", sshConfiguration.getBytes(StandardCharsets.UTF_8));
+        files.writeAtomic("config/mobile-relay/ssh_config", relayConfiguration.getBytes(StandardCharsets.UTF_8));
         files.setExecutable("config/mobile-relay/ssh_config", false);
+        String targetPath = targetConfigPath(shortcut);
+        files.writeAtomic(targetPath, targetConfiguration.getBytes(StandardCharsets.UTF_8));
+        files.setExecutable(targetPath, false);
+    }
+
+    public String getConnectionCommand(ConnectionShortcut shortcut) {
+        String targetPath = targetConfigPath(shortcut);
+        if (files.read(targetPath) == null) throw new IllegalStateException("Target shortcut is not configured");
+        return new File(TermuxConstants.TERMUX_HOME_DIR, ".local/bin/connect-target").getAbsolutePath() +
+            " " + shortcut.getId();
+    }
+
+    private static String targetConfigPath(ConnectionShortcut shortcut) {
+        return "config/mobile-relay/targets/" + shortcut.getId() + ".conf";
     }
 
     public void writeEphemeralTotpCodes(String codeWindow) {

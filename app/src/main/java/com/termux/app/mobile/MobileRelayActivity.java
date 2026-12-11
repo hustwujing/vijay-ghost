@@ -185,7 +185,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
                     TotpCodeWindow.create(totp, System.currentTimeMillis() / 1000L));
                 Intent terminal = new Intent(this, TermuxActivity.class);
                 terminal.putExtra(TermuxActivity.EXTRA_MOBILE_RELAY_COMMAND,
-                    "/data/data/com.termux/files/home/.local/bin/connect-target");
+                    provisioner.getConnectionCommand(shortcut));
                 terminal.putExtra(TermuxActivity.EXTRA_MOBILE_RELAY_SESSION_NAME,
                     "relay-" + shortcut.getId());
                 runOnUiThread(() -> startActivity(terminal));
