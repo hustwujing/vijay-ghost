@@ -143,7 +143,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
         new AlertDialog.Builder(this)
             .setTitle(existing == null ? R.string.mobile_relay_add_shortcut : R.string.mobile_relay_edit_shortcut)
             .setView(form)
-            .setNegativeButton(android.R.string.cancel, null)
+            .setNegativeButton(R.string.mobile_relay_cancel, null)
             .setPositiveButton(R.string.mobile_relay_shortcut_save, (dialog, which) -> {
                 try {
                     String id = existing == null ? UUID.randomUUID().toString() : existing.getId();

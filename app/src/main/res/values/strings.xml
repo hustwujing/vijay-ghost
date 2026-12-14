@@ -34,6 +34,7 @@
     <string name="mobile_relay_shortcut_host">目标域名或 IP</string>
     <string name="mobile_relay_shortcut_user">目标登录账号</string>
     <string name="mobile_relay_shortcut_save">保存</string>
+    <string name="mobile_relay_cancel">取消</string>
     <string name="mobile_relay_shortcut_invalid">快捷方式内容不合法</string>
     <string name="mobile_relay_authorize_key">管理登录手机的公钥</string>
     <string name="mobile_relay_phone_key_manager">登录手机的公钥</string>
