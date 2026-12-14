@@ -1,6 +1,12 @@
 apply plugin: 'com.android.library'
 apply plugin: 'maven-publish'
 
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+}
+
 android {
     namespace = "com.termux.shared"
 
