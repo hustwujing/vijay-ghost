@@ -154,8 +154,9 @@
 
 - [x] Run `:app:testDebugUnitTest` (101 tests), `:app:lintDebug`, `:app:assembleDebug`, shell syntax checks, all 10 manifest checksums and all shell/Expect suites.
 - [x] Install on the API 34 arm64 emulator with `adb install -r`, without clearing data.
-- [ ] Verify saved Relay credential automatically establishes the master; rejected credential prompts and can be saved again.
-- [ ] Verify a bastion shortcut reaches the Relay menu, sends `s <machine>`, opens the bastion and shows the keyboard without target password/key enrollment.
+- [x] Verify saved Relay credential automatically establishes the master on the API 34 emulator.
+- [ ] Verify rejected credentials and replacement saving against real Relay (covered by local tests; no intentional invalid AD login attempted).
+- [x] Verify a bastion shortcut reaches the Relay menu, sends `s <machine>`, opens the bastion and shows the keyboard without target password/key enrollment.
 - [ ] Verify an ordinary Linux target retains password bootstrap and second-connect key login; verify a disposable macOS target if available.
 - [x] Commit docs and final fixes with `docs: explain mobile relay connection modes`.
 
@@ -164,8 +165,8 @@
 - The shipped `bastion-session.exp` was run through the Mac's existing Relay master and automatically reached `ali-sh-updream-gpu-dev-01`, with no target password or key installation. Exiting the shell was detected as a return to Relay and closed only the test channel.
 - API 34: tmux was attached; IME `mInputShown` changed true → false → true through the persistent bottom button. A temporary, isolated tmux test session was used and cleaned up.
 - Review findings addressed: retained completion across screen rotation; explicit password rejection after OTP; returned-menu diagnostics. Live testing additionally covered ANSI-colored Relay prompts and corrected PTY resize handling. External HomeActivity alias command extras are rejected.
-- This emulator currently has no onboarding/TOTP preferences. Phone-to-Relay password/TOTP login needs user enrollment before the remaining live acceptance checks can run. No password was requested in chat or taken from the desktop.
-- The emulator enrollment screen reached “等待登录与企微确认”; UI automation was stopped to avoid interrupting credential entry/confirmation. Create a company-bastion shortcut for `ali-sh-updream-gpu-dev-01` after enrollment if one is not yet saved.
+- The user completed enrollment; encrypted TOTP and Relay credential entries persisted and onboarding reached COMPLETE. Duplicate enrollment screens were fixed in `2c11326`; 102 unit tests, lint and assembly passed.
+- API 34 live acceptance (2026-12-15 20:22): created and selected `Updream` as a company-bastion shortcut for `ali-sh-updream-gpu-dev-01`. One tap automatically authenticated Relay and entered the target shell without another password or OTP prompt. The expected remote shell prompt was visible, IME reported `mInputShown=true`, and the persistent keyboard button was present. The session was left open for the user. No password was requested in chat or taken from the desktop.
 - Ordinary Linux/macOS bootstrap, fresh key verification and rollback passed local fixtures; no new key was installed on a real target for testing.
 
 Implementation commit: `c16bae6`.
