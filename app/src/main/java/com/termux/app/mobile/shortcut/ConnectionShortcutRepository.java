@@ -35,8 +35,10 @@ public final class ConnectionShortcutRepository {
             List<ConnectionShortcut> result = new ArrayList<>();
             for (int index = 0; index < array.length(); index++) {
                 JSONObject item = array.getJSONObject(index);
-                result.add(new ConnectionShortcut(item.getString("id"), item.getString("name"),
-                    item.getString("host"), item.getString("user")));
+                ConnectionShortcut.Type type = ConnectionShortcut.Type.valueOf(
+                    item.optString("type", ConnectionShortcut.Type.SSH.name()));
+                result.add(new ConnectionShortcut(item.getString("id"), item.getString("name"), type,
+                    item.getString("host"), item.optString("user", "")));
             }
             return Collections.unmodifiableList(result);
         } catch (Exception invalid) {
@@ -84,6 +86,7 @@ public final class ConnectionShortcutRepository {
             try {
                 item.put("id", shortcut.getId());
                 item.put("name", shortcut.getName());
+                item.put("type", shortcut.getType().name());
                 item.put("host", shortcut.getHost());
                 item.put("user", shortcut.getUser());
             } catch (Exception impossible) {

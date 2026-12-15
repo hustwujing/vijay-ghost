@@ -37,6 +37,44 @@ public class ConnectionShortcutRepositoryTest {
         Assert.assertEquals("new.example", repository.list().get(0).getHost());
     }
 
+    @Test
+    public void storesBastionWithoutTargetAccount() {
+        ConnectionShortcutRepository repository = new ConnectionShortcutRepository(new MemoryStorage());
+        ConnectionShortcut bastion = new ConnectionShortcut("gpu", "GPU 堡垒机",
+            ConnectionShortcut.Type.BASTION, "ali-sh-updream-gpu-dev-01", "");
+
+        repository.save(bastion);
+
+        ConnectionShortcut restored = repository.list().get(0);
+        Assert.assertEquals(ConnectionShortcut.Type.BASTION, restored.getType());
+        Assert.assertEquals("ali-sh-updream-gpu-dev-01", restored.getHost());
+        Assert.assertEquals("", restored.getUser());
+    }
+
+    @Test
+    public void legacyShortcutDefaultsToSsh() {
+        MemoryStorage storage = new MemoryStorage();
+        storage.put("items", "[{\"id\":\"dev\",\"name\":\"开发机\"," +
+            "\"host\":\"dev.internal\",\"user\":\"deploy\"}]");
+
+        ConnectionShortcut restored = new ConnectionShortcutRepository(storage).list().get(0);
+
+        Assert.assertEquals(ConnectionShortcut.Type.SSH, restored.getType());
+        Assert.assertEquals("deploy", restored.getUser());
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void bastionRejectsMenuCommandInjection() {
+        new ConnectionShortcut("bad", "Bad", ConnectionShortcut.Type.BASTION,
+            "ali-sh; id", "");
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void sshShortcutRequiresTargetAccount() {
+        new ConnectionShortcut("bad", "Bad", ConnectionShortcut.Type.SSH,
+            "dev.internal", "");
+    }
+
     @Test(expected = IllegalArgumentException.class)
     public void rejectsSshOptionInjectionInHost() {
         new ConnectionShortcut("bad", "Bad", "-oProxyCommand=evil", "root");

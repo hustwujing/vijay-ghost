@@ -3,6 +3,7 @@ package com.termux.app.mobile;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.os.Bundle;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
@@ -133,13 +134,29 @@ public final class MobileRelayActivity extends AppCompatActivity {
         form.setPadding(padding, 0, padding, 0);
         EditText name = shortcutField(R.string.mobile_relay_shortcut_name,
             existing == null ? "" : existing.getName());
+        Spinner type = new Spinner(this);
+        type.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
+            new String[]{getString(R.string.mobile_relay_shortcut_type_bastion),
+                getString(R.string.mobile_relay_shortcut_type_ssh)}));
         EditText host = shortcutField(R.string.mobile_relay_shortcut_host,
             existing == null ? "" : existing.getHost());
         EditText user = shortcutField(R.string.mobile_relay_shortcut_user,
             existing == null ? "" : existing.getUser());
         form.addView(name);
+        form.addView(type);
         form.addView(host);
         form.addView(user);
+        type.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                boolean bastion = position == 0;
+                host.setHint(bastion ? R.string.mobile_relay_shortcut_bastion :
+                    R.string.mobile_relay_shortcut_host);
+                user.setVisibility(bastion ? View.GONE : View.VISIBLE);
+                if (bastion) user.setText("");
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) { }
+        });
+        type.setSelection(existing != null && existing.getType() == ConnectionShortcut.Type.SSH ? 1 : 0);
         new AlertDialog.Builder(this)
             .setTitle(existing == null ? R.string.mobile_relay_add_shortcut : R.string.mobile_relay_edit_shortcut)
             .setView(form)
@@ -147,8 +164,10 @@ public final class MobileRelayActivity extends AppCompatActivity {
             .setPositiveButton(R.string.mobile_relay_shortcut_save, (dialog, which) -> {
                 try {
                     String id = existing == null ? UUID.randomUUID().toString() : existing.getId();
+                    ConnectionShortcut.Type shortcutType = type.getSelectedItemPosition() == 0 ?
+                        ConnectionShortcut.Type.BASTION : ConnectionShortcut.Type.SSH;
                     ConnectionShortcut shortcut = new ConnectionShortcut(id, name.getText().toString(),
-                        host.getText().toString(), user.getText().toString());
+                        shortcutType, host.getText().toString(), user.getText().toString());
                     shortcutRepository.save(shortcut);
                     shortcutRepository.select(shortcut.getId());
                     renderShortcuts();

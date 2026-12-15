@@ -32,7 +32,10 @@
     <string name="mobile_relay_edit_shortcut">编辑当前快捷方式</string>
     <string name="mobile_relay_shortcut_name">快捷方式名称</string>
     <string name="mobile_relay_shortcut_host">目标域名或 IP</string>
+    <string name="mobile_relay_shortcut_bastion">堡垒机名称</string>
     <string name="mobile_relay_shortcut_user">目标登录账号</string>
+    <string name="mobile_relay_shortcut_type_bastion">公司堡垒机</string>
+    <string name="mobile_relay_shortcut_type_ssh">普通 Linux / Mac</string>
     <string name="mobile_relay_shortcut_save">保存</string>
     <string name="mobile_relay_cancel">取消</string>
     <string name="mobile_relay_shortcut_invalid">快捷方式内容不合法</string>
