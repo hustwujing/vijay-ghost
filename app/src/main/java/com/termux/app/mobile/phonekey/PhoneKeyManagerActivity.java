@@ -155,7 +155,7 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
             return;
         }
         ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        clipboard.setPrimaryClip(ClipData.newPlainText(selected.getName() + " → Mobile Relay", command));
+        clipboard.setPrimaryClip(ClipData.newPlainText(selected.getName() + " → " + getString(R.string.application_name), command));
         status.setText(R.string.mobile_relay_phone_command_copied);
     }
 }

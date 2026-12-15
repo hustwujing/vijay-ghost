@@ -43,6 +43,8 @@ import com.termux.app.mobile.ui.RelayUi;
 import com.termux.app.mobile.ui.RelayScreens;
 import com.termux.app.mobile.ui.RelayIconView;
 import com.termux.app.mobile.ui.TunnelStatusView;
+import com.termux.app.mobile.totp.TotpExport;
+import com.termux.app.mobile.totp.SensitiveClipboard;
 
 
 public final class MobileRelayActivity extends AppCompatActivity {
@@ -142,6 +144,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
         setupButton.setOnClickListener(view -> continueSetup());
         findViewById(R.id.mobile_relay_credentials_button).setOnClickListener(view ->
             showCredentialActions());
+        findViewById(R.id.mr_totp_export).setOnClickListener(view -> showTotpExport());
         authorizeKeyButton.setOnClickListener(view ->
             startActivity(new Intent(this, PhoneKeyManagerActivity.class)));
         terminalButton.setOnClickListener(view ->
@@ -151,6 +154,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        SensitiveClipboard.clearExpired(this);
         OnboardingState state = stateRepository.load();
         renderState(state);
         renderShortcuts();
@@ -179,6 +183,11 @@ public final class MobileRelayActivity extends AppCompatActivity {
 
     @Override public Object onRetainCustomNonConfigurationInstance() { return connectionOperation; }
 
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) SensitiveClipboard.clearExpired(this);
+    }
+
     @Override protected void onPause() {
         ((TunnelStatusView) findViewById(R.id.mr_tunnel)).stop();
         connectionOperation.detach();
@@ -202,6 +211,8 @@ public final class MobileRelayActivity extends AppCompatActivity {
         Button setupButton = findViewById(R.id.mobile_relay_setup_button);
         findViewById(R.id.mobile_relay_authorize_key_button).setEnabled(state.isComplete());
         findViewById(R.id.mobile_relay_credentials_button).setEnabled(state.isComplete());
+        findViewById(R.id.mr_totp_export).setEnabled(state.isTotpConfigured());
+        findViewById(R.id.mr_totp_export).setAlpha(state.isTotpConfigured() ? 1f : .4f);
         findViewById(R.id.mobile_relay_authorize_key_button).setAlpha(state.isComplete() ? 1f : .4f);
         boolean ready = state.isComplete();
         findViewById(R.id.mr_setup_card).setVisibility(ready ? View.GONE : View.VISIBLE);
@@ -402,6 +413,26 @@ public final class MobileRelayActivity extends AppCompatActivity {
                     statusView.setText(R.string.mobile_relay_credential_deleted);
                 } else startActivity(new Intent(this, TotpEnrollmentActivity.class));
             }).show();
+    }
+
+    private void showTotpExport() {
+        String account=stateRepository.load().getAccount();
+        new AlertDialog.Builder(this).setTitle("动态口令密钥")
+            .setMessage("账号："+account+"\n\n用于在电脑端配置 bili-totp。请只粘贴到你信任的终端或密码管理器。\n\n“完整配置”同时包含算法、位数和时间间隔，可直接用于 bili-totp 手动导入。")
+            .setNegativeButton("取消",null)
+            .setNeutralButton("复制完整配置",(dialog,which)->copyTotp(account,true))
+            .setPositiveButton("复制密钥",(dialog,which)->copyTotp(account,false)).show();
+    }
+
+    private void copyTotp(String account,boolean full) {
+        try {
+            TotpConfiguration configuration=new AndroidKeystoreTotpSecretStore(this).get(account);
+            if(configuration==null)throw new IllegalStateException("Missing TOTP configuration");
+            SensitiveClipboard.copy(this,full?TotpExport.uri(account,configuration):TotpExport.secret(configuration));
+            statusView.setText(full?"完整配置已复制，可粘贴到电脑端 bili-totp。":"密钥已复制，请妥善保管剪贴板内容。");
+        } catch(RuntimeException unavailable) {
+            statusView.setText("暂时无法读取动态口令密钥，请检查账号配置。");
+        }
     }
 
     private void showRelayCredentialDialog(@Nullable ConnectionShortcut shortcut) {

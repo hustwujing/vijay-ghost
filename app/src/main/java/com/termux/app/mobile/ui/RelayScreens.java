@@ -52,11 +52,13 @@ public final class RelayScreens {
         TextView profileName=text(a,"尚未配置",22,R.color.mr_text,true);profileName.setId(R.id.mr_settings_account);profile.addView(profileName);space(profile,8);
         TextView profileState=text(a,"",14,R.color.mr_secondary,false);profileState.setTag("account_configuration");profile.addView(profileState);prefs.addView(profile);space(prefs,24);
         prefs.addView(text(a,"账号",13,R.color.mr_secondary,true));space(prefs,10);LinearLayout login=card(a);login.setPadding(dp(a,16),dp(a,4),dp(a,16),dp(a,4));
-        login.addView(settingButton(a,"shield","登录凭证",R.id.mobile_relay_credentials_button));login.addView(settingButton(a,"settings","重新配置账号",R.id.mobile_relay_setup_button));prefs.addView(login);space(prefs,24);
+        login.addView(settingButton(a,"shield","登录凭证",R.id.mobile_relay_credentials_button));
+        login.addView(settingButton(a,"key","动态口令密钥",R.id.mr_totp_export));
+        login.addView(settingButton(a,"settings","重新配置账号",R.id.mobile_relay_setup_button));prefs.addView(login);space(prefs,24);
         prefs.addView(text(a,"工具",13,R.color.mr_secondary,true));space(prefs,10);LinearLayout tools=card(a);tools.setPadding(dp(a,16),dp(a,4),dp(a,16),dp(a,4));
         tools.addView(settingButton(a,"key","登录手机的公钥",R.id.mobile_relay_authorize_key_button));tools.addView(settingButton(a,"terminal","高级终端",R.id.mobile_relay_terminal_button));prefs.addView(tools);space(prefs,24);
         TextView feedback=text(a,"",14,R.color.mr_secondary,false);feedback.setTag("settings_feedback");prefs.addView(feedback);space(prefs,16);
-        TextView brand=text(a,"Mobile Relay",12,R.color.mr_secondary,false);brand.setGravity(Gravity.CENTER);prefs.addView(brand);
+        TextView brand=text(a,a.getString(R.string.application_name),12,R.color.mr_secondary,false);brand.setGravity(Gravity.CENTER);prefs.addView(brand);
         return root;
     }
     private static View settingButton(Activity a,String icon,String title,int id){

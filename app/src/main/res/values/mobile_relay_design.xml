@@ -36,6 +36,7 @@
     <item name="mr_home" type="id"/>
     <item name="mr_settings" type="id"/>
     <item name="mr_account" type="id"/>
+    <item name="mr_totp_export" type="id"/>
     <item name="mr_settings_account" type="id"/>
     <item name="mr_setup_card" type="id"/>
     <item name="mr_setup_primary" type="id"/>

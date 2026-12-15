@@ -21,6 +21,19 @@ import org.robolectric.shadows.ShadowAlertDialog;
 @Config(sdk = 28)
 public class MobileRelayActivityTest {
 
+    @Test public void expiredSecretClipboardIsRetriedWhenWindowRegainsFocus() {
+        MobileRelayActivity activity = Robolectric.buildActivity(MobileRelayActivity.class).setup().get();
+        android.content.ClipboardManager clipboard = (android.content.ClipboardManager)
+            activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+        com.termux.app.mobile.totp.SensitiveClipboard.copy(activity,"TEST-ONLY");
+        android.content.ClipData expired = clipboard.getPrimaryClip();
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(61,java.util.concurrent.TimeUnit.SECONDS);
+        // Simulate a background cleanup denied by Android's clipboard focus policy.
+        clipboard.setPrimaryClip(expired);
+        activity.onWindowFocusChanged(true);
+        Assert.assertFalse(clipboard.hasPrimaryClip());
+    }
+
     @Test public void credentialActionFeedbackIsVisibleOnSettings() {
         new OnboardingStateRepository(RuntimeEnvironment.getApplication()).save(
             new OnboardingState(OnboardingState.Step.COMPLETE, "tester", 0, true, true));

@@ -2,7 +2,7 @@
 
 <!DOCTYPE resources [
     <!ENTITY TERMUX_PACKAGE_NAME "com.termux">
-    <!ENTITY TERMUX_APP_NAME "Mobile Relay">
+    <!ENTITY TERMUX_APP_NAME "vijay ghost">
     <!ENTITY TERMUX_API_APP_NAME "Termux:API">
     <!ENTITY TERMUX_BOOT_APP_NAME "Termux:Boot">
     <!ENTITY TERMUX_FLOAT_APP_NAME "Termux:Float">
@@ -16,7 +16,7 @@
     <string name="application_name">&TERMUX_APP_NAME;</string>
     <string name="shared_user_label">&TERMUX_APP_NAME; user</string>
 
-    <string name="mobile_relay_title">Mobile Relay</string>
+    <string name="mobile_relay_title">vijay ghost</string>
     <string name="mobile_relay_status_setup_required">尚未完成配置</string>
     <string name="mobile_relay_status_ready">手机通道已就绪</string>
     <string name="mobile_relay_status_running">手机通道正在运行</string>
