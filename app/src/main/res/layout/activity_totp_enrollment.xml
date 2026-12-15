@@ -32,8 +32,10 @@
         android:paddingVertical="12dp"
         android:text="@string/enrollment_ready" />
 
-    <WebView
-        android:id="@+id/enrollment_webview"
+    <ViewStub
+        android:id="@+id/enrollment_webview_stub"
+        android:inflatedId="@+id/enrollment_webview"
+        android:layout="@layout/view_enrollment_webview"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"

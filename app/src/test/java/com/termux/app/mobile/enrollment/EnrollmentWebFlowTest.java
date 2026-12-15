@@ -52,6 +52,17 @@ public class EnrollmentWebFlowTest {
     }
 
     @Test
+    public void allowsApiRetryWhenResetReturnsToDashboardLogin() {
+        EnrollmentWebFlow flow = new EnrollmentWebFlow();
+        flow.markResetOpened();
+
+        Assert.assertEquals(EnrollmentWebFlow.Action.READY_TO_RETRY,
+            flow.onPage("https://dashboard-mng.bilibili.co/login.html", "扫码登录"));
+        Assert.assertEquals(EnrollmentWebFlow.Action.WAIT,
+            flow.onPage("https://dashboard-mng.bilibili.co/login.html", "扫码登录"));
+    }
+
+    @Test
     public void acceptsCompanyDashboardAliasAfterResetWithoutOpeningBrowser() {
         EnrollmentWebFlow flow = new EnrollmentWebFlow();
         flow.markResetOpened();

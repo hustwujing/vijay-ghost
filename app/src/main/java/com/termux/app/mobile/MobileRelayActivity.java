@@ -213,7 +213,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
 
     private void continueSetup() {
         OnboardingState state = stateRepository.load();
-        if (!state.isTotpConfigured()) {
+        if (!state.isTotpConfigured() || state.isComplete()) {
             startActivity(new Intent(this, TotpEnrollmentActivity.class));
             return;
         }

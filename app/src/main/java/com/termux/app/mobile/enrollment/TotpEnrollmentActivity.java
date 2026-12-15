@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
+import android.view.ViewStub;
 import android.view.WindowManager;
 import android.webkit.WebResourceRequest;
 import android.webkit.CookieManager;
@@ -62,7 +63,6 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
     private EnrollmentWebFlow webFlow;
     private boolean dashboardQrOpened;
 
-    @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -74,13 +74,20 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
         passwordInput = findViewById(R.id.enrollment_password);
         status = findViewById(R.id.enrollment_status);
         actionButton = findViewById(R.id.enrollment_action);
-        webView = findViewById(R.id.enrollment_webview);
+        actionButton.setOnClickListener(view -> beginEnrollment());
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private WebView ensureWebView() {
+        if (webView != null) return webView;
+        ViewStub stub = findViewById(R.id.enrollment_webview_stub);
+        webView = (WebView) stub.inflate();
         webView.getSettings().setJavaScriptEnabled(true);
         webView.getSettings().setDomStorageEnabled(true);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
         webView.setWebViewClient(new EnrollmentWebViewClient());
-        actionButton.setOnClickListener(view -> beginEnrollment());
+        return webView;
     }
 
     private void beginEnrollment() {
@@ -113,8 +120,9 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
             webFlow = new EnrollmentWebFlow();
             dashboardQrOpened = false;
             status.setText(R.string.enrollment_dashboard_login_required);
-            webView.setVisibility(View.VISIBLE);
-            webView.loadUrl(DASHBOARD_LOGIN_URL);
+            WebView enrollmentWebView = ensureWebView();
+            enrollmentWebView.setVisibility(View.VISIBLE);
+            enrollmentWebView.loadUrl(DASHBOARD_LOGIN_URL);
             actionButton.setEnabled(false);
             actionButton.setText(R.string.enrollment_waiting_for_confirmation);
         } else {
@@ -127,14 +135,14 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
             TotpConfiguration configuration = TotpParser.parse(otpauth);
             secretStore.put(account, configuration);
             OnboardingState previous = stateRepository.load();
-            stateRepository.save(new OnboardingState(OnboardingState.Step.RELAY, account,
+            OnboardingState.Step nextStep = previous.isComplete() ?
+                OnboardingState.Step.COMPLETE : OnboardingState.Step.RELAY;
+            stateRepository.save(new OnboardingState(nextStep, account,
                 previous.getRelayPort(), true, previous.isRuntimeProvisioned()));
             passwordInput.setText("");
             clearPendingPassword();
-            status.setText(R.string.enrollment_success);
             setResult(RESULT_OK);
-            actionButton.setText(R.string.enrollment_done);
-            actionButton.setOnClickListener(view -> finish());
+            finish();
         } catch (RuntimeException invalidSecret) {
             status.setText(R.string.enrollment_invalid_seed);
         }
@@ -189,7 +197,7 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
     protected void onDestroy() {
         clearPendingPassword();
         executor.shutdownNow();
-        webView.destroy();
+        if (webView != null) webView.destroy();
         super.onDestroy();
     }
 

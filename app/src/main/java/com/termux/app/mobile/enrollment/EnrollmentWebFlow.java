@@ -19,6 +19,11 @@ public final class EnrollmentWebFlow {
             return Action.READY_TO_RETRY;
         }
 
+        if (resetOpened && isDashboardLoginPage(url)) {
+            confirmationReceived = true;
+            return Action.READY_TO_RETRY;
+        }
+
         if (isCompanyDashboardCallback(url)) {
             if (resetOpened) {
                 confirmationReceived = true;
@@ -34,6 +39,17 @@ public final class EnrollmentWebFlow {
         }
 
         return Action.WAIT;
+    }
+
+    private static boolean isDashboardLoginPage(String value) {
+        try {
+            URI uri = URI.create(value);
+            return "https".equalsIgnoreCase(uri.getScheme()) &&
+                "dashboard-mng.bilibili.co".equalsIgnoreCase(uri.getHost()) &&
+                "/login.html".equalsIgnoreCase(uri.getPath());
+        } catch (RuntimeException invalid) {
+            return false;
+        }
     }
 
     public void markResetOpened() {
