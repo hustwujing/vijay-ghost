@@ -49,18 +49,18 @@ android {
     }
 
     defaultConfig {
-        applicationId "com.termux"
+        applicationId "com.vghost"
         minSdkVersion 24
         targetSdkVersion project.properties.targetSdkVersion.toInteger()
-        versionCode 2
-        versionName "0.1.1"
+        versionCode 3
+        versionName "0.1.2"
 
         if (appVersionName) versionName = appVersionName
         validateVersionName(versionName)
 
         buildConfigField "String", "TERMUX_PACKAGE_VARIANT", "\"" + project.ext.packageVariant + "\"" // Used by TermuxApplication class
 
-        manifestPlaceholders.TERMUX_PACKAGE_NAME = "com.termux"
+        manifestPlaceholders.TERMUX_PACKAGE_NAME = "com.vghost"
         manifestPlaceholders.TERMUX_APP_NAME = "vijay ghost"
         manifestPlaceholders.TERMUX_API_APP_NAME = "Termux:API"
         manifestPlaceholders.TERMUX_BOOT_APP_NAME = "Termux:Boot"
@@ -197,8 +197,16 @@ def downloadBootstrap(String arch, String expectedChecksum, String version) {
         def customActualChecksum = new BigInteger(1, digest.digest()).toString(16).padLeft(64, "0")
         if (customActualChecksum != customExpectedChecksum)
             throw new GradleException("Custom bootstrap checksum mismatch for " + file)
+        def archive = new java.util.zip.ZipFile(file)
+        try {
+            def marker = archive.getEntry("etc/vijay-ghost-runtime.json")
+            if (marker == null || new groovy.json.JsonSlurper().parse(archive.getInputStream(marker)).package != "com.vghost")
+                throw new GradleException("Bootstrap is not prepared for com.vghost; run scripts/build-mobile-relay-bootstrap.sh")
+        } finally { archive.close() }
         return
     }
+    throw new GradleException("Independent runtime is missing; run scripts/build-mobile-relay-bootstrap.sh")
+    /* Upstream download path retained for reference; this fork requires its managed runtime.
     if (file.exists()) {
         def buffer = new byte[8192]
         def input = new FileInputStream(file)
@@ -235,6 +243,7 @@ def downloadBootstrap(String arch, String expectedChecksum, String version) {
         file.delete()
         throw new GradleException("Wrong checksum for " + remoteUrl + ": expected: " + expectedChecksum + ", actual: " + checksum)
     }
+    */
 }
 
 clean {
@@ -248,6 +257,8 @@ clean {
 task downloadBootstraps() {
     doLast {
         def packageVariant = project.ext.packageVariant
+        if (!mobileRelayArm64Only || packageVariant != "apt-android-7")
+            throw new GradleException("vijay ghost currently ships the ARM64 Android 7+ runtime only")
         if (packageVariant == "apt-android-7") {
             def version = "2026.02.12-r1" + "%2B" + "apt.android-7"
             downloadBootstrap("aarch64", "ea2aeba8819e517db711f8c32369e89e7c52cee73e07930ff91185e1ab93f4f3", version)

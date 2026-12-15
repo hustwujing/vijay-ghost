@@ -24,6 +24,7 @@ set -euo pipefail
 case " $* " in
   *" -O check "*) [[ -f "$FAKE_STATE/relay-live" ]] ;;
   *" -O forward "*)
+    [[ " $* " == *" -R 0:127.0.0.1:8023 "* ]] || exit 65
     count=0
     [[ -r "$FAKE_STATE/forward-count" ]] && count="$(<"$FAKE_STATE/forward-count")"
     printf '%s\n' "$((count + 1))" >"$FAKE_STATE/forward-count"
@@ -37,11 +38,13 @@ esac
 FAKE_SSH
 cat >"$fake_bin/sshd" <<'FAKE_SSHD'
 #!/usr/bin/env bash
+printf '%s\n' "$*" >"$FAKE_STATE/sshd-args"
 exit 0
 FAKE_SSHD
 cat >"$fake_bin/pgrep" <<'FAKE_PGREP'
 #!/usr/bin/env bash
-exit 0
+[[ " $* " == *" -u "* ]] || exit 64
+exit 1
 FAKE_PGREP
 chmod +x "$fake_bin/ssh" "$fake_bin/sshd" "$fake_bin/pgrep"
 
@@ -53,6 +56,7 @@ touch "$test_root/relay-live"
 bash "$script" start >/dev/null
 test "$(<"$runtime_root/state/mobile-relay/allocated-port")" = "43127"
 test "$(<"$test_root/forward-count")" = "1"
+test "$(<"$test_root/sshd-args")" = "-p 8023 -o ListenAddress=127.0.0.1"
 
 bash "$script" start >/dev/null
 test "$(<"$test_root/forward-count")" = "1"

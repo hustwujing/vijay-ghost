@@ -20,7 +20,7 @@ if command -v brew >/dev/null 2>&1; then
   export PATH="${coreutils_prefix:+$coreutils_prefix/libexec/gnubin:}${gnu_sed_prefix:+$gnu_sed_prefix/libexec/gnubin:}${gnu_tar_prefix:+$gnu_tar_prefix/libexec/gnubin:}${binutils_prefix:+$binutils_prefix/bin:}$PATH"
 fi
 
-for command_name in git curl jq zip unzip xz md5sum; do
+for command_name in git curl jq zip unzip xz md5sum python3; do
   command -v "$command_name" >/dev/null 2>&1 || {
     echo "missing build command: $command_name" >&2
     exit 2
@@ -34,15 +34,17 @@ git -C "$build_root/termux-packages" checkout --detach FETCH_HEAD
 cd "$build_root/termux-packages"
 ./scripts/generate-bootstraps.sh \
   --architectures aarch64 \
-  --add openssh,autossh,expect,python,coreutils,util-linux,procps \
+  --add openssh,autossh,expect,python,coreutils,util-linux,procps,tmux \
   --pm apt \
   --repository "$termux_mirror"
 
 bootstrap="$build_root/termux-packages/bootstrap-aarch64.zip"
 candidate="$repo_root/app/src/main/cpp/bootstrap-aarch64.candidate.zip"
-install -m 0644 "$bootstrap" "$candidate"
+source_checksum="$(shasum -a 256 "$bootstrap" | awk '{print $1}')"
+python3 "$repo_root/scripts/relocate-bootstrap.py" --source "$bootstrap" --output "$candidate" \
+  --source-sha256 "$source_checksum" --package com.vghost
 bash "$repo_root/scripts/test-bootstrap.sh" "$candidate"
 mv -f "$candidate" "$repo_root/app/src/main/cpp/bootstrap-aarch64.zip"
-checksum="$(shasum -a 256 "$bootstrap" | awk '{print $1}')"
+checksum="$(shasum -a 256 "$repo_root/app/src/main/cpp/bootstrap-aarch64.zip" | awk '{print $1}')"
 printf '%s\n' "$checksum" > "$repo_root/app/src/main/cpp/bootstrap-aarch64.sha256"
 echo "installed custom bootstrap: $checksum"

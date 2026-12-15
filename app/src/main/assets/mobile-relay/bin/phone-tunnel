@@ -1,4 +1,4 @@
-#!/data/data/com.termux/files/usr/bin/bash
+#!/data/data/com.vghost/files/usr/bin/bash
 set -euo pipefail
 
 runtime_root="${MOBILE_RELAY_ROOT:-${HOME}/.local}"
@@ -42,9 +42,11 @@ start_tunnel() {
     echo "mobile-relay: relay control connection is unavailable" >&2
     exit 69
   fi
-  command -v sshd >/dev/null 2>&1 && (pgrep -x sshd >/dev/null 2>&1 || sshd)
+  # A separate Termux app may already own port 8022. Only reuse our UID's daemon.
+  command -v sshd >/dev/null 2>&1
+  pgrep -u "$(id -u)" -x sshd >/dev/null 2>&1 || sshd -p 8023 -o ListenAddress=127.0.0.1
   local allocated temporary
-  allocated="$(ssh -F "$ssh_config" -O forward -R 0:127.0.0.1:8022 relay)"
+  allocated="$(ssh -F "$ssh_config" -O forward -R 0:127.0.0.1:8023 relay)"
   allocated="${allocated//[[:space:]]/}"
   if [[ ! "$allocated" =~ ^[0-9]+$ ]] || ((allocated < 1 || allocated > 65535)); then
     echo "mobile-relay: relay returned an invalid allocated port" >&2
@@ -64,7 +66,7 @@ stop_tunnel() {
   local allocated=""
   allocated="$(read_port 2>/dev/null || true)"
   if [[ -n "$allocated" ]] && relay_is_ready; then
-    ssh -F "$ssh_config" -O cancel -R "${allocated}:127.0.0.1:8022" relay >/dev/null 2>&1 || true
+    ssh -F "$ssh_config" -O cancel -R "${allocated}:127.0.0.1:8023" relay >/dev/null 2>&1 || true
   fi
   rm -f "$port_file" "${port_file}.new"
   echo "stopped"

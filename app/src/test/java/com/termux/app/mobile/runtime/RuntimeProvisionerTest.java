@@ -148,10 +148,10 @@ public class RuntimeProvisionerTest {
     public void backgroundCommandsReceiveTermuxEnvironment() {
         Map<String, String> environment = RuntimeProvisioner.termuxCommandEnvironment();
 
-        Assert.assertEquals("/data/data/com.termux/files/home", environment.get("HOME"));
-        Assert.assertEquals("/data/data/com.termux/files/usr", environment.get("PREFIX"));
-        Assert.assertEquals("/data/data/com.termux/files/usr/bin", environment.get("PATH"));
-        Assert.assertEquals("/data/data/com.termux/files/usr/tmp", environment.get("TMPDIR"));
+        Assert.assertEquals("/data/data/com.vghost/files/home", environment.get("HOME"));
+        Assert.assertEquals("/data/data/com.vghost/files/usr", environment.get("PREFIX"));
+        Assert.assertEquals("/data/data/com.vghost/files/usr/bin", environment.get("PATH"));
+        Assert.assertEquals("/data/data/com.vghost/files/usr/tmp", environment.get("TMPDIR"));
     }
 
     @Test
@@ -180,7 +180,7 @@ public class RuntimeProvisionerTest {
         Assert.assertTrue(dbConfig.contains("HostName db.internal"));
         Assert.assertTrue(dbConfig.contains("User reader"));
         Assert.assertNotEquals(socketPath(gpuConfig), socketPath(dbConfig));
-        Assert.assertEquals("/data/data/com.termux/files/home/.local/bin/connect-target",
+        Assert.assertEquals("/data/data/com.vghost/files/home/.local/bin/connect-target",
             provisioner.getConnectionCommand(gpu));
         Assert.assertArrayEquals(new String[]{"gpu-1"}, provisioner.getConnectionArguments(gpu));
     }

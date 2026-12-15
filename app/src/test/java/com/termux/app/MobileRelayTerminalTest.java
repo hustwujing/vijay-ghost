@@ -15,7 +15,7 @@ import org.robolectric.annotation.Config;
 @Config(sdk = 28)
 public class MobileRelayTerminalTest {
     @Test public void externalHomeAliasCannotSupplyConnectionCommands() {
-        Intent external = new Intent().setClassName("com.termux", "com.termux.HomeActivity")
+        Intent external = new Intent().setClassName(RuntimeEnvironment.getApplication().getPackageName(), "com.termux.HomeActivity")
             .putExtra(TermuxActivity.EXTRA_MOBILE_RELAY_COMMAND, "/unexpected/command");
         Assert.assertFalse(TermuxActivity.isMobileRelayCommand(external));
         Intent internal = new Intent(RuntimeEnvironment.getApplication(), TermuxActivity.class)

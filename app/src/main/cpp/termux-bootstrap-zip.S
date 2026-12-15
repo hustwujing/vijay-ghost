@@ -1,3 +1,4 @@
+     // Archive inputs are tracked explicitly by Android.mk.
      .global blob
      .global blob_size
      .section .rodata

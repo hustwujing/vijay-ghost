@@ -80,11 +80,11 @@ import java.util.Arrays;
  */
 public final class TermuxActivity extends AppCompatActivity implements ServiceConnection {
 
-    public static final String EXTRA_MOBILE_RELAY_COMMAND = "com.termux.mobile_relay.command";
-    public static final String EXTRA_MOBILE_RELAY_ARGUMENTS = "com.termux.mobile_relay.arguments";
-    public static final String EXTRA_MOBILE_RELAY_SESSION_NAME = "com.termux.mobile_relay.session_name";
-    public static final String EXTRA_MOBILE_RELAY_SHOW_KEYBOARD = "com.termux.mobile_relay.show_keyboard";
-    public static final String EXTRA_MOBILE_RELAY_CONNECTION_ID = "com.termux.mobile_relay.connection_id";
+    public static final String EXTRA_MOBILE_RELAY_COMMAND = TermuxConstants.TERMUX_PACKAGE_NAME + ".mobile_relay.command";
+    public static final String EXTRA_MOBILE_RELAY_ARGUMENTS = TermuxConstants.TERMUX_PACKAGE_NAME + ".mobile_relay.arguments";
+    public static final String EXTRA_MOBILE_RELAY_SESSION_NAME = TermuxConstants.TERMUX_PACKAGE_NAME + ".mobile_relay.session_name";
+    public static final String EXTRA_MOBILE_RELAY_SHOW_KEYBOARD = TermuxConstants.TERMUX_PACKAGE_NAME + ".mobile_relay.show_keyboard";
+    public static final String EXTRA_MOBILE_RELAY_CONNECTION_ID = TermuxConstants.TERMUX_PACKAGE_NAME + ".mobile_relay.connection_id";
     private boolean mMobileRelayKeyboard;
     private boolean mKeyboardPending;
 

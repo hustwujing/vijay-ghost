@@ -24,7 +24,9 @@ jobs:
           TERMUX_APT_MIRROR: https://mirrors.aliyun.com/termux/termux-main
         run: bash scripts/build-mobile-relay-bootstrap.sh
       - name: Verify bootstrap
-        run: bash scripts/test-bootstrap.sh
+        run: |
+          python3 scripts/test-relocate-bootstrap.py
+          bash scripts/test-bootstrap.sh
       - name: Run Mobile Relay unit tests
         run: >-
           ./gradlew :app:testDebugUnitTest
@@ -32,8 +34,12 @@ jobs:
           --tests '*Totp*Test'
           --tests '*enrollment*Test'
           --tests '*runtime*Test'
+          --tests '*IndependentPackageTest'
+          --tests '*MobileRelayTerminalTest'
       - name: Lint and build APK
         run: ./gradlew :app:lintDebug :app:assembleDebug
+      - name: Verify packaged native runtime
+        run: python3 scripts/verify-apk-runtime.py app/build/outputs/apk/debug/vijay-ghost_apt-android-7-debug_arm64-v8a.apk
       - uses: actions/upload-artifact@v4
         with:
           name: mobile-relay-arm64-debug

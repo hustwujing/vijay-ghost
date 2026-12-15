@@ -7,47 +7,48 @@
     "python",
     "coreutils",
     "util-linux",
-    "procps"
+    "procps",
+    "tmux"
   ],
   "files": [
     {
       "path": "bin/relay-health",
-      "sha256": "f87b0f310d40ce0ce538fb762317b1952f7c7b9cbf33b17c4991d69f3b89787b",
+      "sha256": "476df1fccb93f08dc694a95ffacdbf228e6961179c9a6899fd66592e59a7903e",
       "executable": true
     },
     {
       "path": "bin/phone-tunnel",
-      "sha256": "f01b01d9dbef2c56c2e4041e4b81be2199987be5a68dd2700c72e2e1d734c047",
+      "sha256": "9c09388d1a2115608c9e841fa5e482f0b4930c63990f4ebfe8f1921dff0cc25b",
       "executable": true
     },
     {
       "path": "bin/relay-proxy",
-      "sha256": "68212925bd82efbd7ce8f9a9ac3d50380565e0906565853bc49d1e64208ce110",
+      "sha256": "ae91331a988d97f965048c7b82496540ba0c4f7111f458f80a996dc68ec2dd7f",
       "executable": true
     },
     {
       "path": "bin/connect-target",
-      "sha256": "61d8ce34f119b001e2de0904fa83d1fed85d25ba9dfc8b503879ada0fed35dfc",
+      "sha256": "2a708b4d587a42c9aa3c9358d30b79e4da489d0216a576bcc87ee077ec3a96ab",
       "executable": true
     },
     {
       "path": "bin/target-key-enroll",
-      "sha256": "a744beebbfc7a2c060456fc22d1e96463948309c26c8683eba53bc84dc92199a",
+      "sha256": "b72dc70c25f107e67b299b5ac0366e3eedd1b395325de9ff9bc2fde39c04a6f4",
       "executable": true
     },
     {
       "path": "bin/target-key-authorize",
-      "sha256": "8474d083c0a7ea97d0b9b7b64aef308eea280e9b06d2f335293d6767c1112d06",
+      "sha256": "529fbca804dade8d2fdd4f0088d50dd1b5831de7b7ca5adbe34e831b04d0014e",
       "executable": true
     },
     {
       "path": "bin/bili-totp",
-      "sha256": "62dfd73f8e8a99058bf10a8b2da39daebea31a9137e81f66147920483822c273",
+      "sha256": "f60b7f92f3fc86951876ae19b15d6c8cf417691db5e2be7a123ff5b6ba9c91ce",
       "executable": true
     },
     {
       "path": "bin/relay",
-      "sha256": "969de20c2d307214bd1cb04a4bde65f5a51f5b8295bcfe870c324629ac5929fd",
+      "sha256": "81bc2f7e8e17cb396c8f77f30a5650d9e66401ff6818c0146b5ace584ac69ebe",
       "executable": true
     },
     {
@@ -57,7 +58,7 @@
     },
     {
       "path": "bin/connect-bastion",
-      "sha256": "5c8d8163ea34265967c882d046f171f437e16229fd64d0326cce965ddb446513",
+      "sha256": "9b8ad17a15b55a8304ec155c72da1bc3b99129d607d4e642ab3b4182a1c392e9",
       "executable": true
     },
     {

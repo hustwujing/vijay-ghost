@@ -2,7 +2,7 @@
 
 vijay ghost（原 Mobile Relay）是基于官方 Termux 的内部 Android fork，用单个 APK 完成公司动态口令注册、Relay 反向 SSH 隧道配置、开机恢复和高级终端访问。
 
-> 当前 MVP 保留上游包名 `com.termux`，并使用独立签名。因此不能与官方 Termux 共存，也不能直接覆盖官方 Termux。安装前请备份并卸载设备上已有的 Termux 及插件。
+> vijay ghost 使用独立包名 `com.vghost`，可与现有 Termux 共存，不需要卸载或清除 Termux。首次安装独立版需要重新配置，两个 App 的账号、密钥和文件互不共享。内置 SSH、Python、tmux 运行时随 APK 更新；请在原 Termux 中使用 `pkg`/`apt` 安装其他软件，独立版不兼容官方 Termux 软件包及插件。手机回连服务使用本机 8023 端口，避免占用 Termux 默认的 8022。
 
 ## 构建
 
