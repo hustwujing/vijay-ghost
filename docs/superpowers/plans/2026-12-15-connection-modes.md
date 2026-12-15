@@ -61,13 +61,13 @@
 **Interfaces:**
 - Produces: `put(String account, char[] password)`, `get(String account): char[]`, and `delete(String account)` backed by a dedicated Keystore alias.
 
-- [ ] Write failing store tests for encrypted round-trip, deletion, corrupt ciphertext and input-array isolation.
-- [ ] Run the store tests and verify RED.
-- [ ] Implement the credential store with AES-GCM and explicit byte/char buffer clearing.
-- [ ] Add failing enrollment tests for opt-in save, unchecked deletion during reconfiguration and no save after failed enrollment.
-- [ ] Implement the enrollment checkbox and persist/delete only after successful TOTP enrollment.
-- [ ] Run focused and full unit tests.
-- [ ] Commit with `feat: save relay credentials securely`.
+- [x] Write failing store tests for encrypted round-trip, deletion, corrupt ciphertext and input-array isolation.
+- [x] Run the store tests and verify RED.
+- [x] Implement the credential store with AES-GCM and explicit byte/char buffer clearing.
+- [x] Add failing enrollment tests for opt-in save, unchecked deletion during reconfiguration and no save after failed enrollment.
+- [x] Implement the enrollment checkbox and persist/delete only after successful TOTP enrollment.
+- [x] Run focused and full unit tests.
+- [x] Commit with `feat: save relay credentials securely`.
 
 ### Task 3: Relay Authentication Before Terminal Launch
 

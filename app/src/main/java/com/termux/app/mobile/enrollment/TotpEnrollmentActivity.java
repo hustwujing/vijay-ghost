@@ -12,6 +12,7 @@ import android.webkit.CookieManager;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.TextView;
 import android.view.inputmethod.InputMethodManager;
@@ -23,6 +24,8 @@ import androidx.appcompat.app.AppCompatActivity;
 import com.termux.R;
 import com.termux.app.mobile.OnboardingState;
 import com.termux.app.mobile.OnboardingStateRepository;
+import com.termux.app.mobile.credential.AndroidKeystoreRelayCredentialStore;
+import com.termux.app.mobile.credential.RelayCredentialStore;
 import com.termux.app.mobile.totp.AndroidKeystoreTotpSecretStore;
 import com.termux.app.mobile.totp.TotpConfiguration;
 import com.termux.app.mobile.totp.TotpParser;
@@ -53,9 +56,11 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private DashboardApi dashboardApi;
     private TotpSecretStore secretStore;
+    private RelayCredentialStore credentialStore;
     private OnboardingStateRepository stateRepository;
     private EditText accountInput;
     private EditText passwordInput;
+    private CheckBox savePassword;
     private TextView status;
     private Button actionButton;
     private WebView webView;
@@ -69,12 +74,21 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
         setContentView(R.layout.activity_totp_enrollment);
         dashboardApi = new DashboardApi();
         secretStore = new AndroidKeystoreTotpSecretStore(this);
+        credentialStore = new AndroidKeystoreRelayCredentialStore(this);
         stateRepository = new OnboardingStateRepository(this);
         accountInput = findViewById(R.id.enrollment_account);
         passwordInput = findViewById(R.id.enrollment_password);
+        savePassword = findViewById(R.id.enrollment_save_password);
         status = findViewById(R.id.enrollment_status);
         actionButton = findViewById(R.id.enrollment_action);
         actionButton.setOnClickListener(view -> beginEnrollment());
+        OnboardingState existing = stateRepository.load();
+        if (!existing.getAccount().isEmpty()) {
+            accountInput.setText(existing.getAccount());
+            char[] saved = credentialStore.get(existing.getAccount());
+            savePassword.setChecked(saved != null);
+            if (saved != null) Arrays.fill(saved, '\0');
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -139,6 +153,8 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
                 OnboardingState.Step.COMPLETE : OnboardingState.Step.RELAY;
             stateRepository.save(new OnboardingState(nextStep, account,
                 previous.getRelayPort(), true, previous.isRuntimeProvisioned()));
+            if (savePassword.isChecked()) credentialStore.put(account, pendingPassword);
+            else credentialStore.delete(account);
             passwordInput.setText("");
             clearPendingPassword();
             setResult(RESULT_OK);

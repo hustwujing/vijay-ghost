@@ -69,6 +69,7 @@
     <string name="enrollment_title">公司动态口令注册</string>
     <string name="enrollment_account_hint">AD 账号</string>
     <string name="enrollment_password_hint">AD 密码（仅本次使用）</string>
+    <string name="enrollment_save_password">在本机安全保存登录密码，用于后续自动连接 Relay</string>
     <string name="enrollment_start">开始注册</string>
     <string name="enrollment_ready">请输入账号密码。密码不会保存。</string>
     <string name="enrollment_missing_credentials">请输入账号和密码</string>

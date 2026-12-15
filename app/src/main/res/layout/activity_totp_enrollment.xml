@@ -19,6 +19,12 @@
         android:hint="@string/enrollment_password_hint"
         android:inputType="textPassword" />
 
+    <CheckBox
+        android:id="@+id/enrollment_save_password"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/enrollment_save_password" />
+
     <Button
         android:id="@+id/enrollment_action"
         android:layout_width="match_parent"
