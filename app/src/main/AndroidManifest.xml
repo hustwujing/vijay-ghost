@@ -65,6 +65,7 @@
         <activity
             android:name=".app.mobile.enrollment.TotpEnrollmentActivity"
             android:exported="false"
+            android:launchMode="singleTop"
             android:label="@string/enrollment_title"
             android:theme="@style/Theme.TermuxApp.DayNight.DarkActionBar" />
 

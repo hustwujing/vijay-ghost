@@ -1,6 +1,9 @@
 package com.termux.app.mobile.enrollment;
 
 import android.content.Context;
+import android.content.Intent;
+import android.content.ComponentName;
+import android.content.pm.ActivityInfo;
 import android.webkit.WebView;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -8,6 +11,7 @@ import android.widget.EditText;
 import com.termux.R;
 import com.termux.app.mobile.OnboardingState;
 import com.termux.app.mobile.OnboardingStateRepository;
+import com.termux.app.mobile.MobileRelayActivity;
 import com.termux.app.mobile.credential.RelayCredentialStore;
 import com.termux.app.mobile.totp.TotpConfiguration;
 import com.termux.app.mobile.totp.TotpSecretStore;
@@ -19,6 +23,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 
 import java.lang.reflect.Field;
@@ -49,6 +54,7 @@ public class TotpEnrollmentActivityTest {
         Assert.assertEquals(OnboardingState.Step.RELAY, state.getStep());
         Assert.assertTrue(state.isTotpConfigured());
         Assert.assertFalse(state.isRuntimeProvisioned());
+        assertReturnsToHomeWithoutOldEnrollmentScreens(activity);
     }
 
     @Test
@@ -63,6 +69,23 @@ public class TotpEnrollmentActivityTest {
         Assert.assertTrue(activity.isFinishing());
         Assert.assertEquals(OnboardingState.Step.COMPLETE, state.getStep());
         Assert.assertTrue(state.isComplete());
+        assertReturnsToHomeWithoutOldEnrollmentScreens(activity);
+    }
+
+    @Test
+    public void enrollmentLaunchReusesTheExistingTopScreen() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        ActivityInfo info = context.getPackageManager().getActivityInfo(
+            new ComponentName(context, TotpEnrollmentActivity.class), 0);
+        Assert.assertEquals(ActivityInfo.LAUNCH_SINGLE_TOP, info.launchMode);
+    }
+
+    private static void assertReturnsToHomeWithoutOldEnrollmentScreens(TotpEnrollmentActivity activity) {
+        Intent destination = Shadows.shadowOf(activity).getNextStartedActivity();
+        Assert.assertNotNull("Success must return to the home screen, not expose an older form", destination);
+        Assert.assertEquals(MobileRelayActivity.class.getName(), destination.getComponent().getClassName());
+        Assert.assertTrue((destination.getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0);
+        Assert.assertTrue((destination.getFlags() & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0);
     }
 
     @Test

@@ -24,6 +24,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import com.termux.R;
 import com.termux.app.mobile.OnboardingState;
 import com.termux.app.mobile.OnboardingStateRepository;
+import com.termux.app.mobile.MobileRelayActivity;
 import com.termux.app.mobile.credential.AndroidKeystoreRelayCredentialStore;
 import com.termux.app.mobile.credential.RelayCredentialStore;
 import com.termux.app.mobile.totp.AndroidKeystoreTotpSecretStore;
@@ -158,6 +159,10 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
             passwordInput.setText("");
             clearPendingPassword();
             setResult(RESULT_OK);
+            // Older builds or rapid taps may have stacked enrollment screens.
+            // Return to the existing home screen and remove all stale forms.
+            startActivity(new Intent(this, MobileRelayActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
             finish();
         } catch (RuntimeException invalidSecret) {
             status.setText(R.string.enrollment_invalid_seed);
