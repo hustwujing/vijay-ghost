@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="mr_background">#10141D</color>
+    <color name="mr_surface">#1C2230</color>
+    <color name="mr_text">#F1F4FC</color>
+    <color name="mr_secondary">#9BA7BB</color>
+    <color name="mr_border">#2C3545</color>
+    <color name="mr_blue">#80A9FF</color>
+    <color name="mr_blue_soft">#273754</color>
+    <color name="mr_green">#62D3A1</color>
+    <color name="mr_orange">#F1BA67</color>
+    <color name="mr_danger">#FF8490</color>
+    <style name="Theme.MobileRelay" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/mr_blue</item>
+        <item name="colorPrimaryVariant">@color/mr_blue</item>
+        <item name="colorSecondary">@color/mr_blue</item>
+        <item name="colorOnPrimary">#102044</item>
+        <item name="colorSurface">@color/mr_surface</item>
+        <item name="android:colorAccent">@color/mr_blue</item>
+        <item name="android:windowBackground">@color/mr_background</item>
+        <item name="android:statusBarColor">@color/mr_background</item>
+        <item name="android:navigationBarColor">@color/mr_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowSoftInputMode">adjustResize</item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.MobileRelay.Dialog</item>
+    </style>
+</resources>

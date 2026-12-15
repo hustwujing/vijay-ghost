@@ -39,6 +39,10 @@ import java.util.UUID;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import com.termux.app.mobile.ui.RelayUi;
+import com.termux.app.mobile.ui.RelayScreens;
+import com.termux.app.mobile.ui.RelayIconView;
+import com.termux.app.mobile.ui.TunnelStatusView;
 
 
 public final class MobileRelayActivity extends AppCompatActivity {
@@ -46,7 +50,9 @@ public final class MobileRelayActivity extends AppCompatActivity {
     private OnboardingStateRepository stateRepository;
     private ConnectionShortcutRepository shortcutRepository;
     private TextView statusView;
-    private Spinner shortcutSpinner;
+    private LinearLayout machineList;
+    private boolean showingSettings;
+    private String activeShortcutId;
     private boolean provisioning;
     private RelayCredentialStore credentialStore;
     private static final AtomicBoolean CONNECTING = new AtomicBoolean();
@@ -101,35 +107,43 @@ public final class MobileRelayActivity extends AppCompatActivity {
         connectionOperation = (ConnectionOperation) getLastCustomNonConfigurationInstance();
         boolean fresh = connectionOperation == null;
         if (fresh) connectionOperation = new ConnectionOperation();
-        setContentView(R.layout.activity_mobile_relay);
+        RelayUi.prepare(this);
+        setContentView(RelayScreens.home(this, () -> showShortcutDialog(null),
+            () -> showSettings(true), () -> showSettings(false), this::continueSetup));
         stateRepository = new OnboardingStateRepository(this);
         shortcutRepository = new ConnectionShortcutRepository(this);
         credentialStore = new AndroidKeystoreRelayCredentialStore(this);
         if (fresh && !CONNECTING.get()) new DeviceSshKeyManager(this).clearStagedPrivateKey();
         statusView = findViewById(R.id.mobile_relay_status);
-        shortcutSpinner = findViewById(R.id.mobile_relay_shortcut_spinner);
+        statusView.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s,int start,int count,int after) { }
+            @Override public void onTextChanged(CharSequence s,int start,int before,int count) {
+                TextView feedback = getWindow().getDecorView().findViewWithTag("settings_feedback");
+                if (feedback != null) feedback.setText(s);
+                TextView cardFeedback = activeShortcutId == null ? null :
+                    getWindow().getDecorView().findViewWithTag("connection_feedback_" + activeShortcutId);
+                if (cardFeedback != null) {
+                    cardFeedback.setText(s);
+                    cardFeedback.setVisibility(s.length() == 0 ? View.GONE : View.VISIBLE);
+                }
+                statusView.setVisibility(cardFeedback == null ? View.VISIBLE : View.GONE);
+            }
+            @Override public void afterTextChanged(android.text.Editable s) { }
+        });
+        machineList = findViewById(R.id.mr_machine_list);
+        if (savedInstanceState != null) {
+            showSettings(savedInstanceState.getBoolean("relay_settings", false));
+            activeShortcutId = savedInstanceState.getString("relay_active_shortcut");
+        }
 
         Button setupButton = findViewById(R.id.mobile_relay_setup_button);
-        Button connectButton = findViewById(R.id.mobile_relay_connect_button);
-        Button addShortcutButton = findViewById(R.id.mobile_relay_add_shortcut_button);
-        Button editShortcutButton = findViewById(R.id.mobile_relay_edit_shortcut_button);
         Button authorizeKeyButton = findViewById(R.id.mobile_relay_authorize_key_button);
         Button terminalButton = findViewById(R.id.mobile_relay_terminal_button);
         setupButton.setOnClickListener(view -> continueSetup());
-        connectButton.setOnClickListener(view -> launchConnection());
         findViewById(R.id.mobile_relay_credentials_button).setOnClickListener(view ->
             showCredentialActions());
-        addShortcutButton.setOnClickListener(view -> showShortcutDialog(null));
-        editShortcutButton.setOnClickListener(view -> showShortcutDialog(shortcutRepository.selected()));
         authorizeKeyButton.setOnClickListener(view ->
             startActivity(new Intent(this, PhoneKeyManagerActivity.class)));
-        shortcutSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> parent, android.view.View view, int position, long id) {
-                Object selected = parent.getItemAtPosition(position);
-                if (selected instanceof ConnectionShortcut) shortcutRepository.select(((ConnectionShortcut) selected).getId());
-            }
-            @Override public void onNothingSelected(AdapterView<?> parent) { }
-        });
         terminalButton.setOnClickListener(view ->
             startActivity(new Intent(this, TermuxActivity.class)));
     }
@@ -144,11 +158,29 @@ public final class MobileRelayActivity extends AppCompatActivity {
         if (CONNECTING.get()) statusView.setText(R.string.mobile_relay_connecting);
         connectionOperation.attach(this);
         if (state.needsRuntimeProvisioning() && !provisioning) configureRuntime(state);
+        ((TunnelStatusView) findViewById(R.id.mr_tunnel)).start();
+    }
+
+    private void showSettings(boolean show) {
+        showingSettings = show;
+        findViewById(R.id.mr_home).setVisibility(show ? View.GONE : View.VISIBLE);
+        findViewById(R.id.mr_settings).setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
+    @Override public void onBackPressed() {
+        if (showingSettings) showSettings(false); else super.onBackPressed();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putBoolean("relay_settings", showingSettings);
+        state.putString("relay_active_shortcut", activeShortcutId);
+        super.onSaveInstanceState(state);
     }
 
     @Override public Object onRetainCustomNonConfigurationInstance() { return connectionOperation; }
 
     @Override protected void onPause() {
+        ((TunnelStatusView) findViewById(R.id.mr_tunnel)).stop();
         connectionOperation.detach();
         super.onPause();
     }
@@ -161,52 +193,69 @@ public final class MobileRelayActivity extends AppCompatActivity {
     private void setConnectionControlsEnabled(boolean enabled) {
         findViewById(R.id.mobile_relay_credentials_button).setEnabled(enabled && stateRepository.isComplete());
         findViewById(R.id.mobile_relay_setup_button).setEnabled(enabled);
+        findViewById(R.id.mr_setup_primary).setEnabled(enabled);
+        findViewById(R.id.mobile_relay_setup_button).setAlpha(enabled ? 1f : .4f);
+        findViewById(R.id.mobile_relay_credentials_button).setAlpha(enabled && stateRepository.isComplete() ? 1f : .4f);
     }
 
     private void renderState(OnboardingState state) {
         Button setupButton = findViewById(R.id.mobile_relay_setup_button);
         findViewById(R.id.mobile_relay_authorize_key_button).setEnabled(state.isComplete());
         findViewById(R.id.mobile_relay_credentials_button).setEnabled(state.isComplete());
-        if (state.isComplete()) {
-            statusView.setText(R.string.mobile_relay_status_ready);
-            setupButton.setText(R.string.mobile_relay_reconfigure);
-            new Thread(() -> {
-                RuntimeProvisioner provisioner = new RuntimeProvisioner(this);
-                int allocatedPort = provisioner.getAllocatedPort();
-                RuntimeProvisioner.Status runtimeStatus = allocatedPort == 0 ?
-                    RuntimeProvisioner.Status.STOPPED : provisioner.status();
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed() || CONNECTING.get()) return;
-                    if (allocatedPort == 0) statusView.setText(R.string.mobile_relay_status_waiting_connection);
-                    else statusView.setText(runtimeStatus == RuntimeProvisioner.Status.RUNNING ?
-                        R.string.mobile_relay_status_running : R.string.mobile_relay_status_stopped);
-                });
-            }, "mobile-relay-status").start();
-        } else {
-            statusView.setText(R.string.mobile_relay_status_setup_required);
-            setupButton.setText(state.isTotpConfigured() ?
-                R.string.mobile_relay_configure_relay : R.string.mobile_relay_begin_setup);
-        }
+        findViewById(R.id.mobile_relay_authorize_key_button).setAlpha(state.isComplete() ? 1f : .4f);
+        boolean ready = state.isComplete();
+        findViewById(R.id.mr_setup_card).setVisibility(ready ? View.GONE : View.VISIBLE);
+        ((TextView) findViewById(R.id.mr_account)).setText(ready ?
+            state.getAccount() + "  ·  ✓ 已配置" : "完成账号设置，开始远程连接");
+        ((TextView) findViewById(R.id.mr_settings_account)).setText(ready ?
+            state.getAccount() : "账号尚未配置");
+        ((TextView) getWindow().getDecorView().findViewWithTag("account_configuration")).setText(
+            ready ? "已配置 · 动态口令已绑定" : "完成设置后即可连接你的机器");
+        setupButton.setText(ready ? "重新配置账号" : "连接公司账号");
+        statusView.setText("");
     }
 
     private void renderShortcuts() {
         List<ConnectionShortcut> shortcuts = shortcutRepository.list();
-        ArrayAdapter<ConnectionShortcut> adapter = new ArrayAdapter<>(this,
-            android.R.layout.simple_spinner_item, shortcuts);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        shortcutSpinner.setAdapter(adapter);
-        ConnectionShortcut selected = shortcutRepository.selected();
-        if (selected != null) {
-            for (int index = 0; index < shortcuts.size(); index++) {
-                if (shortcuts.get(index).getId().equals(selected.getId())) {
-                    shortcutSpinner.setSelection(index, false);
-                    break;
-                }
+        machineList.removeAllViews();
+        findViewById(R.id.mr_empty).setVisibility(shortcuts.isEmpty() ? View.VISIBLE : View.GONE);
+        ((TextView) findViewById(R.id.mr_count)).setText(shortcuts.size() + " 台");
+        for (ConnectionShortcut shortcut : shortcuts) {
+            LinearLayout card = RelayUi.card(this);
+            card.setTag("machine_" + shortcut.getId());
+            LinearLayout heading = RelayUi.row(this);
+            RelayIconView icon = new RelayIconView(this, "server", RelayUi.color(this, R.color.mr_blue));
+            icon.setBackground(RelayUi.surface(this, R.color.mr_blue_soft, 14, false));
+            heading.addView(icon, new LinearLayout.LayoutParams(RelayUi.dp(this, 44), RelayUi.dp(this, 44)));
+            TextView name = RelayUi.text(this, shortcut.getName(), 21, R.color.mr_text, true);
+            name.setPadding(RelayUi.dp(this, 14), 0, RelayUi.dp(this, 8), 0);
+            heading.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+            View edit = RelayUi.iconButton(this, "more", "编辑 " + shortcut.getName());
+            edit.setOnClickListener(v -> showShortcutDialog(shortcut));heading.addView(edit);card.addView(heading);
+            RelayUi.space(card, 18);
+            card.addView(RelayUi.text(this, shortcut.getType() == ConnectionShortcut.Type.BASTION ?
+                "公司堡垒机" : "Linux / Mac", 12, R.color.mr_secondary, true));
+            RelayUi.space(card, 6);
+            TextView host = RelayUi.text(this, shortcut.getHost(), 14, R.color.mr_text, false);
+            host.setTextIsSelectable(true);card.addView(host);
+            if (shortcut.getType() == ConnectionShortcut.Type.SSH) {
+                RelayUi.space(card, 5);card.addView(RelayUi.text(this, shortcut.getUser(), 13, R.color.mr_secondary, false));
             }
+            RelayUi.space(card, 20);
+            Button connect = RelayUi.button(this, CONNECTING.get() && shortcut.getId().equals(activeShortcutId) ? "正在连接…" : "连接", true);
+            connect.setId(R.id.mobile_relay_connect_button);
+            connect.setEnabled(stateRepository.isComplete() && !CONNECTING.get());
+            connect.setAlpha(connect.isEnabled() ? 1f : .5f);
+            connect.setOnClickListener(v -> { shortcutRepository.select(shortcut.getId()); connect(shortcut, null, false); });
+            card.addView(connect);
+            TextView feedback = RelayUi.text(this, shortcut.getId().equals(activeShortcutId) ?
+                statusView.getText().toString() : "", 13, R.color.mr_secondary, false);
+            feedback.setTag("connection_feedback_" + shortcut.getId());
+            feedback.setVisibility(feedback.length() == 0 ? View.GONE : View.VISIBLE);
+            feedback.setPadding(0, RelayUi.dp(this,12),0,0);card.addView(feedback);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);params.bottomMargin = RelayUi.dp(this, 16);
+            machineList.addView(card, params);
         }
-        boolean canConnect = stateRepository.isComplete() && selected != null && !CONNECTING.get();
-        findViewById(R.id.mobile_relay_connect_button).setEnabled(canConnect);
-        findViewById(R.id.mobile_relay_edit_shortcut_button).setEnabled(selected != null);
     }
 
     private void showShortcutDialog(ConnectionShortcut existing) {
@@ -224,26 +273,30 @@ public final class MobileRelayActivity extends AppCompatActivity {
             existing == null ? "" : existing.getHost());
         EditText user = shortcutField(R.string.mobile_relay_shortcut_user,
             existing == null ? "" : existing.getUser());
-        form.addView(name);
-        form.addView(type);
-        form.addView(host);
-        form.addView(user);
+        RelayUi.label(form, "名称", name);
+        RelayUi.label(form, "连接方式", type);
+        RelayUi.label(form, "地址", host);
+        TextView userLabel = RelayUi.text(this, "登录账号", 13, R.color.mr_secondary, true);
+        RelayUi.space(form, 16);form.addView(userLabel);form.addView(user);
         type.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
                 boolean bastion = position == 0;
                 host.setHint(bastion ? R.string.mobile_relay_shortcut_bastion :
                     R.string.mobile_relay_shortcut_host);
                 user.setVisibility(bastion ? View.GONE : View.VISIBLE);
+                userLabel.setVisibility(bastion ? View.GONE : View.VISIBLE);
                 if (bastion) user.setText("");
             }
             @Override public void onNothingSelected(AdapterView<?> parent) { }
         });
         type.setSelection(existing != null && existing.getType() == ConnectionShortcut.Type.SSH ? 1 : 0);
-        new AlertDialog.Builder(this)
-            .setTitle(existing == null ? R.string.mobile_relay_add_shortcut : R.string.mobile_relay_edit_shortcut)
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle(existing == null ? "添加机器" : "编辑机器")
             .setView(form)
             .setNegativeButton(R.string.mobile_relay_cancel, null)
-            .setPositiveButton(R.string.mobile_relay_shortcut_save, (dialog, which) -> {
+            .setPositiveButton(R.string.mobile_relay_shortcut_save, null).create();
+        RelayUi.sheet(dialog);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
                 try {
                     String id = existing == null ? UUID.randomUUID().toString() : existing.getId();
                     ConnectionShortcut.Type shortcutType = type.getSelectedItemPosition() == 0 ?
@@ -253,20 +306,15 @@ public final class MobileRelayActivity extends AppCompatActivity {
                     shortcutRepository.save(shortcut);
                     shortcutRepository.select(shortcut.getId());
                     renderShortcuts();
+                    dialog.dismiss();
                 } catch (IllegalArgumentException invalid) {
-                    statusView.setText(R.string.mobile_relay_shortcut_invalid);
+                    host.setError("请检查名称、地址和登录账号");
                 }
-            }).show();
+            });
     }
 
     private EditText shortcutField(int hint, String value) {
-        EditText input = new EditText(this);
-        input.setHint(hint);
-        input.setSingleLine(true);
-        input.setText(value);
-        input.setLayoutParams(new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        return input;
+        return RelayUi.field(this, getString(hint), value);
     }
 
     private void launchConnection() {
@@ -280,7 +328,8 @@ public final class MobileRelayActivity extends AppCompatActivity {
             if (password != null) Arrays.fill(password, '\0');
             return;
         }
-        findViewById(R.id.mobile_relay_connect_button).setEnabled(false);
+        activeShortcutId = shortcut == null ? null : shortcut.getId();
+        renderShortcuts();
         setConnectionControlsEnabled(false);
         statusView.setText(R.string.mobile_relay_connecting);
         new Thread(() -> {
@@ -323,6 +372,9 @@ public final class MobileRelayActivity extends AppCompatActivity {
                     provisioner.getConnectionArguments(shortcut));
                 terminal.putExtra(TermuxActivity.EXTRA_MOBILE_RELAY_SESSION_NAME,
                     "relay-" + shortcut.getId());
+                terminal.putExtra(TermuxActivity.EXTRA_MOBILE_RELAY_CONNECTION_ID,
+                    state.getAccount() + "|" + shortcut.getId() + "|" + shortcut.getType() +
+                        "|" + shortcut.getHost() + "|" + shortcut.getUser());
                 result = activity -> activity.startActivity(terminal);
             } catch (DeviceKeyRecoveryRequiredException recoveryRequired) {
                 result = MobileRelayActivity::showDeviceKeyRecoveryDialog;
@@ -375,7 +427,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
             .setNegativeButton(R.string.mobile_relay_cancel, null)
             .setPositiveButton(R.string.mobile_relay_credential_continue, null).create();
         dialog.setOnDismissListener(ignored -> password.setText(""));
-        dialog.show();
+        RelayUi.sheet(dialog);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             if (password.length() == 0) { password.setError(getString(R.string.enrollment_missing_credentials)); return; }
             char[] value = new char[password.length()];

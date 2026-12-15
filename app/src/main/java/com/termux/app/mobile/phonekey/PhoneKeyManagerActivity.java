@@ -25,6 +25,8 @@ import com.termux.app.mobile.OnboardingStateRepository;
 import com.termux.app.mobile.runtime.PhoneSshAuthorizer;
 import com.termux.app.mobile.runtime.RuntimeProvisioner;
 import com.termux.shared.android.UserUtils;
+import com.termux.app.mobile.ui.RelayUi;
+import com.termux.app.mobile.ui.RelayScreens;
 
 import java.util.List;
 import java.util.UUID;
@@ -39,7 +41,8 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        setContentView(R.layout.activity_phone_key_manager);
+        RelayUi.prepare(this);
+        setContentView(RelayScreens.phoneKeys(this));
         repository = new ManagedPhoneKeyRepository(this);
         authorizer = new PhoneSshAuthorizer();
         spinner = findViewById(R.id.phone_key_spinner);
@@ -74,6 +77,7 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
             }
         }
         boolean hasKey = selected != null;
+        if (!hasKey) status.setText("尚未授权任何设备。添加电脑的公钥后，即可通过 Relay 登录此手机。");
         findViewById(R.id.phone_key_edit).setEnabled(hasKey);
         findViewById(R.id.phone_key_delete).setEnabled(hasKey);
         findViewById(R.id.phone_key_copy_command).setEnabled(hasKey);
@@ -84,12 +88,9 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
         form.setOrientation(LinearLayout.VERTICAL);
         int padding = (int) (20 * getResources().getDisplayMetrics().density);
         form.setPadding(padding, 0, padding, 0);
-        EditText name = new EditText(this);
-        name.setHint(R.string.mobile_relay_phone_key_name);
-        name.setSingleLine(true);
-        name.setText(existing == null ? "" : existing.getName());
-        EditText publicKey = new EditText(this);
-        publicKey.setHint(R.string.mobile_relay_public_key_hint);
+        EditText name = RelayUi.field(this, "例如 工作电脑", existing == null ? "" : existing.getName());
+        EditText publicKey = RelayUi.field(this, getString(R.string.mobile_relay_public_key_hint), existing == null ? "" : existing.getPublicKey());
+        publicKey.setSingleLine(false);
         publicKey.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         publicKey.setMinLines(4);
         publicKey.setText(existing == null ? "" : existing.getPublicKey());
@@ -97,13 +98,15 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         publicKey.setLayoutParams(new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        form.addView(name);
-        form.addView(publicKey);
-        new AlertDialog.Builder(this)
+        RelayUi.label(form, "设备名称", name);
+        RelayUi.label(form, "SSH 公钥", publicKey);
+        AlertDialog dialog = new AlertDialog.Builder(this)
             .setTitle(existing == null ? R.string.mobile_relay_phone_key_add : R.string.mobile_relay_phone_key_edit)
             .setView(form)
             .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.mobile_relay_shortcut_save, (dialog, which) -> {
+            .setPositiveButton(R.string.mobile_relay_shortcut_save, null).create();
+        RelayUi.sheet(dialog);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
                 try {
                     String id = existing == null ? UUID.randomUUID().toString() : existing.getId();
                     ManagedPhoneKey key = new ManagedPhoneKey(id, name.getText().toString(), publicKey.getText().toString());
@@ -112,10 +115,11 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
                     authorizer.sync(repository.list());
                     status.setText(R.string.mobile_relay_key_authorized);
                     render();
+                    dialog.dismiss();
                 } catch (RuntimeException invalid) {
-                    status.setText(R.string.mobile_relay_key_invalid);
+                    publicKey.setError(getString(R.string.mobile_relay_key_invalid));
                 }
-            }).show();
+            });
     }
 
     private void confirmDelete() {

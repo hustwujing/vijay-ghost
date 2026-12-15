@@ -1,0 +1,79 @@
+#!/data/data/com.termux/files/usr/bin/python3
+"""Verify the Relay reverse path against this phone's public SSH host key."""
+import json
+import os
+import pathlib
+import re
+import shlex
+import signal
+import subprocess
+import tempfile
+
+
+def run(command, timeout):
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env=dict(os.environ, LC_ALL='C'), start_new_session=True)
+    try:
+        out, err = process.communicate(timeout=timeout)
+        return process.returncode, err.decode('utf-8', errors='replace')
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.communicate()
+        raise
+
+
+def probe():
+    root = pathlib.Path(os.environ.get('MOBILE_RELAY_ROOT', str(pathlib.Path.home()/'.local')))
+    config = root/'config/mobile-relay/ssh_config'
+    result = {'state': 'offline', 'reason': 'relay_unavailable', 'port': 0}
+    if not config.is_file():
+        return result
+    try:
+        code, _ = run(['ssh', '-F', str(config), '-O', 'check', 'relay'], 3)
+        if code != 0:
+            return result
+        result.update(state='partial', reason='forward_unavailable')
+        value = (root/'state/mobile-relay/allocated-port').read_text().strip()
+        if not re.fullmatch(r'[0-9]{1,5}', value) or not 1 <= int(value) <= 65535:
+            return result
+        result['port'] = int(value)
+        prefix = os.environ.get('PREFIX', '/data/data/com.termux/files/usr')
+        key_file = pathlib.Path(os.environ.get('MOBILE_RELAY_PHONE_HOST_KEY',
+                                              prefix+'/etc/ssh/ssh_host_ed25519_key.pub'))
+        key = key_file.read_text().split()
+        if len(key) < 2 or key[0] != 'ssh-ed25519' or not re.fullmatch(r'[A-Za-z0-9+/=]+', key[1]):
+            return result
+        # Only public identity material enters this temporary file. It is never TOFU.
+        with tempfile.NamedTemporaryFile(mode='w', prefix='relay-health-') as known:
+            known.write('mobile-relay-phone '+key[0]+' '+key[1]+'\n'); known.flush()
+            proxy = shlex.join(['ssh', '-F', str(config), '-o', 'BatchMode=yes',
+                '-o', 'ConnectTimeout=3', '-o', 'PubkeyAuthentication=no',
+                '-o', 'PasswordAuthentication=no', '-o', 'KbdInteractiveAuthentication=no',
+                '-o', 'StrictHostKeyChecking=yes', '-W', '127.0.0.1:'+value, 'relay'])
+            options = ['BatchMode=yes', 'ConnectTimeout=3', 'ControlMaster=no', 'ControlPath=none',
+                'StrictHostKeyChecking=yes', 'HostKeyAlias=mobile-relay-phone',
+                'UserKnownHostsFile='+known.name, 'GlobalKnownHostsFile=/dev/null',
+                'HostKeyAlgorithms=ssh-ed25519', 'PubkeyAuthentication=no',
+                'PasswordAuthentication=no', 'KbdInteractiveAuthentication=no',
+                'PreferredAuthentications=none', 'LogLevel=DEBUG1', 'ProxyCommand='+proxy]
+            command = ['ssh', '-F', '/dev/null']
+            for option in options:
+                command.extend(['-o', option])
+            command.extend(['-l', 'mobile-relay-probe', '127.0.0.1', 'true'])
+            code, diagnostic = run(command, 5)
+            verified = "Host 'mobile-relay-phone' is known and matches the ED25519 host key." in diagnostic
+            # No password or private key is offered. Expected authentication denial
+            # occurs only after the pinned phone host identity has been verified.
+            if verified and (code == 0 or 'Permission denied' in diagnostic):
+                result.update(state='healthy', reason='verified')
+            else:
+                result['reason'] = 'verification_failed'
+    except subprocess.TimeoutExpired:
+        result['reason'] = 'timeout'
+    except (OSError, ValueError):
+        pass
+    return result
+
+
+if __name__ == '__main__':
+    print(json.dumps(probe()))

@@ -21,6 +21,52 @@ import org.robolectric.shadows.ShadowAlertDialog;
 @Config(sdk = 28)
 public class MobileRelayActivityTest {
 
+    @Test public void credentialActionFeedbackIsVisibleOnSettings() {
+        new OnboardingStateRepository(RuntimeEnvironment.getApplication()).save(
+            new OnboardingState(OnboardingState.Step.COMPLETE, "tester", 0, true, true));
+        MobileRelayActivity activity = Robolectric.buildActivity(MobileRelayActivity.class).setup().get();
+        activity.getWindow().getDecorView().findViewWithTag("open_settings").performClick();
+        activity.findViewById(R.id.mobile_relay_credentials_button).performClick();
+        Shadows.shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(1);
+        android.widget.TextView feedback = activity.getWindow().getDecorView().findViewWithTag("settings_feedback");
+        Assert.assertNotNull(feedback);
+        Assert.assertTrue(feedback.isShown());
+        Assert.assertTrue(feedback.getText().toString().contains("已删除"));
+    }
+
+    @Test public void disabledSettingsActionCannotBeTriggeredThroughItsRow() {
+        MobileRelayActivity activity = Robolectric.buildActivity(MobileRelayActivity.class).setup().get();
+        activity.getWindow().getDecorView().findViewWithTag("open_settings").performClick();
+        android.view.View button = activity.findViewById(R.id.mobile_relay_credentials_button);
+        Assert.assertFalse(button.isEnabled());
+        ((android.view.View) button.getParent()).performClick();
+        Assert.assertNull(ShadowAlertDialog.getLatestAlertDialog());
+    }
+
+    @Test public void configuredEmptyHomeGuidesUserToAddFirstMachine() {
+        new OnboardingStateRepository(RuntimeEnvironment.getApplication()).save(
+            new OnboardingState(OnboardingState.Step.COMPLETE, "tester", 0, true, true));
+        MobileRelayActivity activity = Robolectric.buildActivity(MobileRelayActivity.class).setup().get();
+        android.view.View empty = activity.getWindow().getDecorView().findViewWithTag("empty_machines");
+        Assert.assertNotNull(empty);
+        Assert.assertEquals(android.view.View.VISIBLE, empty.getVisibility());
+        android.view.View setup = activity.getWindow().getDecorView().findViewWithTag("setup_card");
+        Assert.assertEquals(android.view.View.GONE, setup.getVisibility());
+        empty.findViewWithTag("add_first_machine").performClick();
+        Assert.assertTrue(ShadowAlertDialog.getLatestAlertDialog().isShowing());
+    }
+
+    @Test public void setupRequiredHomeShowsSetupActionAndSettingsReturnsHome() {
+        MobileRelayActivity activity = Robolectric.buildActivity(MobileRelayActivity.class).setup().get();
+        android.view.View setup = activity.getWindow().getDecorView().findViewWithTag("setup_card");
+        Assert.assertNotNull(setup);
+        Assert.assertEquals(android.view.View.VISIBLE, setup.getVisibility());
+        activity.getWindow().getDecorView().findViewWithTag("open_settings").performClick();
+        Assert.assertTrue(activity.getWindow().getDecorView().findViewWithTag("settings_page").isShown());
+        activity.onBackPressed();
+        Assert.assertTrue(activity.getWindow().getDecorView().findViewWithTag("home_page").isShown());
+    }
+
     @Test
     public void connectionResultSurvivesRotationAndDeliversOnlyOnce() {
         new OnboardingStateRepository(RuntimeEnvironment.getApplication()).save(

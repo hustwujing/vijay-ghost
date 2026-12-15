@@ -104,13 +104,39 @@
 
     </RelativeLayout>
 
-    <Button
-        android:id="@+id/mobile_relay_keyboard"
+    <LinearLayout
+        android:id="@id/mr_terminal_controls"
         android:layout_width="match_parent"
-        android:layout_height="48dp"
-        android:focusable="false"
+        android:layout_height="52dp"
+        android:paddingHorizontal="12dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
         android:visibility="gone"
-        android:text="@string/mobile_relay_keyboard" />
+        android:background="#111821">
+        <com.termux.app.mobile.ui.TunnelStatusView
+            android:id="@id/mr_terminal_tunnel"
+            android:layout_width="76dp"
+            android:layout_height="48dp" />
+        <TextView
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="wrap_content"
+            android:paddingStart="8dp"
+            android:text="Relay"
+            android:textSize="12sp"
+            android:textColor="#A9B8CE" />
+        <Button
+            android:id="@+id/mobile_relay_keyboard"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:paddingHorizontal="16dp"
+            android:focusable="false"
+            android:backgroundTint="#243248"
+            android:textColor="#C8D9F6"
+            android:textSize="13sp"
+            android:textAllCaps="false"
+            android:text="@string/mobile_relay_keyboard" />
+    </LinearLayout>
 
     <View
         android:id="@+id/activity_termux_bottom_space_view"

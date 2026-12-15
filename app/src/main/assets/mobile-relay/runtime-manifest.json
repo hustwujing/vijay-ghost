@@ -11,6 +11,11 @@
   ],
   "files": [
     {
+      "path": "bin/relay-health",
+      "sha256": "f87b0f310d40ce0ce538fb762317b1952f7c7b9cbf33b17c4991d69f3b89787b",
+      "executable": true
+    },
+    {
       "path": "bin/phone-tunnel",
       "sha256": "f01b01d9dbef2c56c2e4041e4b81be2199987be5a68dd2700c72e2e1d734c047",
       "executable": true

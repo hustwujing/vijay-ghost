@@ -25,6 +25,8 @@ import com.termux.R;
 import com.termux.app.mobile.OnboardingState;
 import com.termux.app.mobile.OnboardingStateRepository;
 import com.termux.app.mobile.MobileRelayActivity;
+import com.termux.app.mobile.ui.RelayUi;
+import com.termux.app.mobile.ui.RelayScreens;
 import com.termux.app.mobile.credential.AndroidKeystoreRelayCredentialStore;
 import com.termux.app.mobile.credential.RelayCredentialStore;
 import com.termux.app.mobile.totp.AndroidKeystoreTotpSecretStore;
@@ -72,7 +74,8 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        setContentView(R.layout.activity_totp_enrollment);
+        RelayUi.prepare(this);
+        setContentView(RelayScreens.enrollment(this));
         dashboardApi = new DashboardApi();
         secretStore = new AndroidKeystoreTotpSecretStore(this);
         credentialStore = new AndroidKeystoreRelayCredentialStore(this);
@@ -132,6 +135,8 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
         if (result.getStatus() == EnrollmentResult.Status.SUCCESS) {
             saveEnrollment(account, result.getOtpauth());
         } else if (result.getStatus() == EnrollmentResult.Status.RESET_REQUIRED) {
+            findViewById(R.id.mr_form).setVisibility(View.GONE);
+            findViewById(R.id.mr_enrollment_body).setLayoutParams(new android.widget.LinearLayout.LayoutParams(-1,-2));
             webFlow = new EnrollmentWebFlow();
             dashboardQrOpened = false;
             status.setText(R.string.enrollment_dashboard_login_required);
@@ -141,6 +146,8 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
             actionButton.setEnabled(false);
             actionButton.setText(R.string.enrollment_waiting_for_confirmation);
         } else {
+            findViewById(R.id.mr_form).setVisibility(View.VISIBLE);
+            findViewById(R.id.mr_enrollment_body).setLayoutParams(new android.widget.LinearLayout.LayoutParams(-1,0,1));
             status.setText(result.getMessage());
         }
     }

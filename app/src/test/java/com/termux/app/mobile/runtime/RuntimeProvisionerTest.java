@@ -12,6 +12,23 @@ import java.util.Map;
 
 public class RuntimeProvisionerTest {
 
+    @Test public void editedTargetAndAccountNeverReuseTheOldControlSocket() {
+        MemoryFiles files = new MemoryFiles();
+        RuntimeProvisioner provisioner = new RuntimeProvisioner(path -> new byte[0], files, () -> true, new FakeRunner());
+        ConnectionShortcut first = new ConnectionShortcut("same-id", "server", "host-a", "alice");
+        provisioner.configureConnection("account-a", first);
+        String original = socketPath(text(files, "config/mobile-relay/targets/same-id.conf"));
+        provisioner.configureConnection("account-a", new ConnectionShortcut("same-id", "server", "host-b", "alice"));
+        Assert.assertNotEquals(original, socketPath(text(files, "config/mobile-relay/targets/same-id.conf")));
+        provisioner.configureConnection("account-b", first);
+        Assert.assertNotEquals(original, socketPath(text(files, "config/mobile-relay/targets/same-id.conf")));
+    }
+
+    private static String socketPath(String config) {
+        for(String line:config.split("\n")) if(line.trim().startsWith("ControlPath ")) return line.trim();
+        throw new AssertionError("Missing control path");
+    }
+
     @Test
     public void bastionUsesMenuCommandWithoutTargetSshConfig() {
         MemoryFiles files = new MemoryFiles();
@@ -158,11 +175,11 @@ public class RuntimeProvisionerTest {
         Assert.assertTrue(gpuConfig.contains("HostName gpu.internal"));
         Assert.assertTrue(gpuConfig.contains("User deploy"));
         Assert.assertTrue(gpuConfig.contains("IdentityFile ~/.local/state/mobile-relay/device-id_ed25519"));
-        Assert.assertTrue(gpuConfig.contains("ControlPath ~/.ssh/sockets/target-gpu-1"));
+        Assert.assertTrue(gpuConfig.contains("ControlPath ~/.ssh/sockets/t-"));
         Assert.assertFalse(gpuConfig.contains("db.internal"));
         Assert.assertTrue(dbConfig.contains("HostName db.internal"));
         Assert.assertTrue(dbConfig.contains("User reader"));
-        Assert.assertTrue(dbConfig.contains("ControlPath ~/.ssh/sockets/target-db-2"));
+        Assert.assertNotEquals(socketPath(gpuConfig), socketPath(dbConfig));
         Assert.assertEquals("/data/data/com.termux/files/home/.local/bin/connect-target",
             provisioner.getConnectionCommand(gpu));
         Assert.assertArrayEquals(new String[]{"gpu-1"}, provisioner.getConnectionArguments(gpu));

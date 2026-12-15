@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="mr_background">#F3F4F8</color>
+    <color name="mr_surface">#FFFFFF</color>
+    <color name="mr_text">#172033</color>
+    <color name="mr_secondary">#6C7585</color>
+    <color name="mr_border">#E5E8F0</color>
+    <color name="mr_blue">#2563EB</color>
+    <color name="mr_blue_soft">#EAF0FF</color>
+    <color name="mr_green">#16865D</color>
+    <color name="mr_orange">#B96D0B</color>
+    <color name="mr_danger">#C63642</color>
+    <style name="Theme.MobileRelay" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/mr_blue</item>
+        <item name="colorPrimaryVariant">@color/mr_blue</item>
+        <item name="colorSecondary">@color/mr_blue</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSurface">@color/mr_surface</item>
+        <item name="android:colorAccent">@color/mr_blue</item>
+        <item name="android:windowBackground">@color/mr_background</item>
+        <item name="android:statusBarColor">@color/mr_background</item>
+        <item name="android:navigationBarColor">@color/mr_background</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowSoftInputMode">adjustResize</item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.MobileRelay.Dialog</item>
+    </style>
+    <style name="ThemeOverlay.MobileRelay.Dialog" parent="ThemeOverlay.MaterialComponents.MaterialAlertDialog">
+        <item name="colorPrimary">@color/mr_blue</item>
+        <item name="colorSecondary">@color/mr_blue</item>
+        <item name="android:colorAccent">@color/mr_blue</item>
+        <item name="android:windowMinWidthMajor">92%</item>
+        <item name="android:windowMinWidthMinor">92%</item>
+    </style>
+    <item name="mr_home" type="id"/>
+    <item name="mr_settings" type="id"/>
+    <item name="mr_account" type="id"/>
+    <item name="mr_settings_account" type="id"/>
+    <item name="mr_setup_card" type="id"/>
+    <item name="mr_setup_primary" type="id"/>
+    <item name="mr_machine_list" type="id"/>
+    <item name="mr_empty" type="id"/>
+    <item name="mr_count" type="id"/>
+    <item name="mr_tunnel" type="id"/>
+    <item name="mr_form" type="id"/>
+    <item name="mr_enrollment_body" type="id"/>
+    <item name="mr_terminal_tunnel" type="id"/>
+    <item name="mr_terminal_controls" type="id"/>
+</resources>

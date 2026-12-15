@@ -84,6 +84,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     public static final String EXTRA_MOBILE_RELAY_ARGUMENTS = "com.termux.mobile_relay.arguments";
     public static final String EXTRA_MOBILE_RELAY_SESSION_NAME = "com.termux.mobile_relay.session_name";
     public static final String EXTRA_MOBILE_RELAY_SHOW_KEYBOARD = "com.termux.mobile_relay.show_keyboard";
+    public static final String EXTRA_MOBILE_RELAY_CONNECTION_ID = "com.termux.mobile_relay.connection_id";
     private boolean mMobileRelayKeyboard;
     private boolean mKeyboardPending;
 
@@ -264,6 +265,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         setToggleKeyboardView();
         View relayKeyboard = findViewById(R.id.mobile_relay_keyboard);
         relayKeyboard.setVisibility(mMobileRelayKeyboard ? View.VISIBLE : View.GONE);
+        findViewById(R.id.mr_terminal_controls).setVisibility(mMobileRelayKeyboard ? View.VISIBLE : View.GONE);
+        ((com.termux.app.mobile.ui.TunnelStatusView) findViewById(R.id.mr_terminal_tunnel)).setCompact(true);
         relayKeyboard.setOnClickListener(view -> {
             if (KeyboardUtils.isSoftKeyboardVisible(this))
                 KeyboardUtils.hideSoftKeyboard(this, mTerminalView);
@@ -327,6 +330,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         Logger.logVerbose(LOG_TAG, "onResume");
 
         if (mIsInvalidState) return;
+        if (mMobileRelayKeyboard)
+            ((com.termux.app.mobile.ui.TunnelStatusView) findViewById(R.id.mr_terminal_tunnel)).start();
 
         if (mTermuxTerminalSessionActivityClient != null)
             mTermuxTerminalSessionActivityClient.onResume();
@@ -339,6 +344,12 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         TermuxCrashUtils.notifyAppCrashFromCrashLogFile(this, LOG_TAG);
 
         mIsOnResumeAfterOnCreate = false;
+    }
+
+    @Override protected void onPause() {
+        com.termux.app.mobile.ui.TunnelStatusView tunnel = findViewById(R.id.mr_terminal_tunnel);
+        if (tunnel != null) tunnel.stop();
+        super.onPause();
     }
 
     @Override
@@ -379,15 +390,30 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         String command = intent.getStringExtra(EXTRA_MOBILE_RELAY_COMMAND);
         mMobileRelayKeyboard = intent.getBooleanExtra(EXTRA_MOBILE_RELAY_SHOW_KEYBOARD, false);
         findViewById(R.id.mobile_relay_keyboard).setVisibility(mMobileRelayKeyboard ? View.VISIBLE : View.GONE);
+        findViewById(R.id.mr_terminal_controls).setVisibility(mMobileRelayKeyboard ? View.VISIBLE : View.GONE);
+        com.termux.app.mobile.ui.TunnelStatusView tunnel = findViewById(R.id.mr_terminal_tunnel);
+        if (mMobileRelayKeyboard) tunnel.start(); else tunnel.stop();
         mKeyboardPending = mMobileRelayKeyboard;
         String[] arguments = intent.getStringArrayExtra(EXTRA_MOBILE_RELAY_ARGUMENTS);
         String sessionName = intent.getStringExtra(EXTRA_MOBILE_RELAY_SESSION_NAME);
+        String identity = intent.getStringExtra(EXTRA_MOBILE_RELAY_CONNECTION_ID);
         TermuxInstaller.setupBootstrapIfNeeded(this, () -> {
             if (mTermuxService == null || isFinishing() || isDestroyed()) return;
+            java.util.List<com.termux.terminal.TerminalSession> running = new java.util.ArrayList<>();
+            for (com.termux.shared.termux.shell.command.runner.terminal.TermuxSession candidate : mTermuxService.getTermuxSessions())
+                running.add(candidate.getTerminalSession());
+            com.termux.terminal.TerminalSession reusable = MobileRelaySessions.find(running, identity);
+            if (reusable != null) {
+                new com.termux.app.mobile.sshkey.DeviceSshKeyManager(this).clearStagedPrivateKey();
+                mTermuxTerminalSessionActivityClient.setCurrentSession(reusable);
+                if (mMobileRelayKeyboard) mTerminalView.postDelayed(this::showMobileRelayKeyboard, 300);
+                return;
+            }
             com.termux.shared.termux.shell.command.runner.terminal.TermuxSession session =
                 mTermuxService.createTermuxSession(command, arguments, null,
                     TermuxConstants.TERMUX_HOME_DIR_PATH, false, sessionName);
             if (session != null) {
+                MobileRelaySessions.remember(session.getTerminalSession(), identity);
                 mTermuxTerminalSessionActivityClient.setCurrentSession(session.getTerminalSession());
                 if (mMobileRelayKeyboard) mTerminalView.postDelayed(this::showMobileRelayKeyboard, 300);
             }

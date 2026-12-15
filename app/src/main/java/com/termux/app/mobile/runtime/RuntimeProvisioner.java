@@ -89,6 +89,9 @@ public final class RuntimeProvisioner {
     public void configureConnection(String relayAccount, ConnectionShortcut shortcut) {
         configureRelay(relayAccount);
         if (shortcut.getType() == ConnectionShortcut.Type.BASTION) return;
+        String connectionIdentity = relayAccount + "\n" + shortcut.getId() + "\n" +
+            shortcut.getHost() + "\n" + shortcut.getUser();
+        String socketId = sha256(connectionIdentity.getBytes(StandardCharsets.UTF_8)).substring(0, 32);
         String targetConfiguration = "Include ~/.local/config/mobile-relay/ssh_config\n\n" +
             "Host target\n" +
             "  HostName " + shortcut.getHost() + "\n" +
@@ -96,7 +99,7 @@ public final class RuntimeProvisioner {
             "  IdentityFile ~/.local/state/mobile-relay/device-id_ed25519\n" +
             "  ControlMaster auto\n" +
             "  ControlPersist 10m\n" +
-            "  ControlPath ~/.ssh/sockets/target-" + shortcut.getId() + "\n" +
+            "  ControlPath ~/.ssh/sockets/t-" + socketId + "\n" +
             "  ProxyCommand ~/.local/bin/relay-proxy %h %p\n" +
             "  StrictHostKeyChecking accept-new\n";
         String targetPath = targetConfigPath(shortcut);
