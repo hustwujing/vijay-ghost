@@ -165,7 +165,7 @@
 - API 34: tmux was attached; IME `mInputShown` changed true → false → true through the persistent bottom button. A temporary, isolated tmux test session was used and cleaned up.
 - Review findings addressed: retained completion across screen rotation; explicit password rejection after OTP; returned-menu diagnostics. Live testing additionally covered ANSI-colored Relay prompts and corrected PTY resize handling. External HomeActivity alias command extras are rejected.
 - This emulator currently has no onboarding/TOTP preferences. Phone-to-Relay password/TOTP login needs user enrollment before the remaining live acceptance checks can run. No password was requested in chat or taken from the desktop.
-- The emulator has an `Updream` company-bastion shortcut for `ali-sh-updream-gpu-dev-01`; the enrollment screen is the next user step.
+- The emulator enrollment screen reached “等待登录与企微确认”; UI automation was stopped to avoid interrupting credential entry/confirmation. Create a company-bastion shortcut for `ali-sh-updream-gpu-dev-01` after enrollment if one is not yet saved.
 - Ordinary Linux/macOS bootstrap, fresh key verification and rollback passed local fixtures; no new key was installed on a real target for testing.
 
 Implementation commit: `c16bae6`.
