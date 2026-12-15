@@ -8,6 +8,7 @@ import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.Spinner;
@@ -19,6 +20,10 @@ import androidx.appcompat.app.AppCompatActivity;
 import com.termux.R;
 import com.termux.app.TermuxActivity;
 import com.termux.app.mobile.enrollment.TotpEnrollmentActivity;
+import com.termux.app.mobile.credential.AndroidKeystoreRelayCredentialStore;
+import com.termux.app.mobile.credential.RelayCredentialStore;
+import com.termux.app.mobile.runtime.RelayAuthenticator;
+import com.termux.app.mobile.runtime.RelayConnectionController;
 import com.termux.app.mobile.phonekey.PhoneKeyManagerActivity;
 import com.termux.app.mobile.runtime.RuntimeProvisioner;
 import com.termux.app.mobile.runtime.PhoneSshAuthorizer;
@@ -31,6 +36,9 @@ import com.termux.app.mobile.totp.TotpCodeWindow;
 import com.termux.app.mobile.totp.TotpConfiguration;
 import java.util.List;
 import java.util.UUID;
+import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 
 public final class MobileRelayActivity extends AppCompatActivity {
@@ -40,14 +48,64 @@ public final class MobileRelayActivity extends AppCompatActivity {
     private TextView statusView;
     private Spinner shortcutSpinner;
     private boolean provisioning;
+    private RelayCredentialStore credentialStore;
+    private static final AtomicBoolean CONNECTING = new AtomicBoolean();
+    ConnectionOperation connectionOperation;
+
+    // Retained across Activity recreation, with results delivered only to a resumed UI.
+    // All methods run on the main thread; passwords never enter this object.
+    static final class ConnectionOperation {
+        private MobileRelayActivity owner;
+        private Consumer<MobileRelayActivity> result;
+        private Runnable discard;
+        private boolean abandoned;
+
+        boolean begin() { return CONNECTING.compareAndSet(false, true); }
+
+        void attach(MobileRelayActivity activity) {
+            owner = activity;
+            deliver();
+        }
+
+        void detach() { owner = null; }
+
+        void complete(Consumer<MobileRelayActivity> result, Runnable discard) {
+            CONNECTING.set(false);
+            this.result = result;
+            this.discard = discard;
+            if (abandoned) abandon();
+            else deliver();
+        }
+
+        private void deliver() {
+            if (owner == null || result == null) return;
+            Consumer<MobileRelayActivity> ready = result;
+            result = null;
+            discard = null;
+            owner.renderShortcuts();
+            owner.setConnectionControlsEnabled(true);
+            ready.accept(owner);
+        }
+
+        void abandon() {
+            abandoned = true;
+            owner = null;
+            result = null;
+            if (discard != null) { discard.run(); discard = null; }
+        }
+    }
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        connectionOperation = (ConnectionOperation) getLastCustomNonConfigurationInstance();
+        boolean fresh = connectionOperation == null;
+        if (fresh) connectionOperation = new ConnectionOperation();
         setContentView(R.layout.activity_mobile_relay);
         stateRepository = new OnboardingStateRepository(this);
         shortcutRepository = new ConnectionShortcutRepository(this);
-        new DeviceSshKeyManager(this).clearStagedPrivateKey();
+        credentialStore = new AndroidKeystoreRelayCredentialStore(this);
+        if (fresh && !CONNECTING.get()) new DeviceSshKeyManager(this).clearStagedPrivateKey();
         statusView = findViewById(R.id.mobile_relay_status);
         shortcutSpinner = findViewById(R.id.mobile_relay_shortcut_spinner);
 
@@ -59,6 +117,8 @@ public final class MobileRelayActivity extends AppCompatActivity {
         Button terminalButton = findViewById(R.id.mobile_relay_terminal_button);
         setupButton.setOnClickListener(view -> continueSetup());
         connectButton.setOnClickListener(view -> launchConnection());
+        findViewById(R.id.mobile_relay_credentials_button).setOnClickListener(view ->
+            showCredentialActions());
         addShortcutButton.setOnClickListener(view -> showShortcutDialog(null));
         editShortcutButton.setOnClickListener(view -> showShortcutDialog(shortcutRepository.selected()));
         authorizeKeyButton.setOnClickListener(view ->
@@ -80,12 +140,33 @@ public final class MobileRelayActivity extends AppCompatActivity {
         OnboardingState state = stateRepository.load();
         renderState(state);
         renderShortcuts();
+        setConnectionControlsEnabled(!CONNECTING.get());
+        if (CONNECTING.get()) statusView.setText(R.string.mobile_relay_connecting);
+        connectionOperation.attach(this);
         if (state.needsRuntimeProvisioning() && !provisioning) configureRuntime(state);
+    }
+
+    @Override public Object onRetainCustomNonConfigurationInstance() { return connectionOperation; }
+
+    @Override protected void onPause() {
+        connectionOperation.detach();
+        super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        if (!isChangingConfigurations()) connectionOperation.abandon();
+        super.onDestroy();
+    }
+
+    private void setConnectionControlsEnabled(boolean enabled) {
+        findViewById(R.id.mobile_relay_credentials_button).setEnabled(enabled && stateRepository.isComplete());
+        findViewById(R.id.mobile_relay_setup_button).setEnabled(enabled);
     }
 
     private void renderState(OnboardingState state) {
         Button setupButton = findViewById(R.id.mobile_relay_setup_button);
         findViewById(R.id.mobile_relay_authorize_key_button).setEnabled(state.isComplete());
+        findViewById(R.id.mobile_relay_credentials_button).setEnabled(state.isComplete());
         if (state.isComplete()) {
             statusView.setText(R.string.mobile_relay_status_ready);
             setupButton.setText(R.string.mobile_relay_reconfigure);
@@ -95,6 +176,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 RuntimeProvisioner.Status runtimeStatus = allocatedPort == 0 ?
                     RuntimeProvisioner.Status.STOPPED : provisioner.status();
                 runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || CONNECTING.get()) return;
                     if (allocatedPort == 0) statusView.setText(R.string.mobile_relay_status_waiting_connection);
                     else statusView.setText(runtimeStatus == RuntimeProvisioner.Status.RUNNING ?
                         R.string.mobile_relay_status_running : R.string.mobile_relay_status_stopped);
@@ -122,7 +204,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 }
             }
         }
-        boolean canConnect = stateRepository.isComplete() && selected != null;
+        boolean canConnect = stateRepository.isComplete() && selected != null && !CONNECTING.get();
         findViewById(R.id.mobile_relay_connect_button).setEnabled(canConnect);
         findViewById(R.id.mobile_relay_edit_shortcut_button).setEnabled(selected != null);
     }
@@ -190,32 +272,119 @@ public final class MobileRelayActivity extends AppCompatActivity {
     private void launchConnection() {
         ConnectionShortcut shortcut = shortcutRepository.selected();
         if (shortcut == null) return;
+        connect(shortcut, null, false);
+    }
+
+    private void connect(@Nullable ConnectionShortcut shortcut, @Nullable char[] password, boolean save) {
+        if (!connectionOperation.begin()) {
+            if (password != null) Arrays.fill(password, '\0');
+            return;
+        }
+        findViewById(R.id.mobile_relay_connect_button).setEnabled(false);
+        setConnectionControlsEnabled(false);
         statusView.setText(R.string.mobile_relay_connecting);
         new Thread(() -> {
+            Consumer<MobileRelayActivity> result = activity ->
+                activity.statusView.setText(R.string.mobile_relay_connect_failed);
             try {
                 OnboardingState state = stateRepository.load();
                 RuntimeProvisioner provisioner = new RuntimeProvisioner(this);
                 provisioner.provision();
-                new DeviceSshKeyManager(this).prepareForConnection();
-                provisioner.configureConnection(state.getAccount(), shortcut);
+                if (shortcut == null) provisioner.configureRelay(state.getAccount());
+                else provisioner.configureConnection(state.getAccount(), shortcut);
                 TotpConfiguration totp = new AndroidKeystoreTotpSecretStore(this).get(state.getAccount());
                 if (totp == null) throw new IllegalStateException("Missing TOTP configuration");
                 provisioner.writeEphemeralTotpCodes(
                     TotpCodeWindow.create(totp, System.currentTimeMillis() / 1000L));
+                RelayConnectionController controller = new RelayConnectionController(
+                    credentialStore, new RelayAuthenticator());
+                RelayConnectionController.Outcome outcome = password == null ?
+                    controller.connectSaved(state.getAccount()) :
+                    controller.connectProvided(state.getAccount(), password, save);
+                if (outcome != RelayConnectionController.Outcome.CONNECTED) {
+                    result = activity -> {
+                        if (outcome == RelayConnectionController.Outcome.NEEDS_CREDENTIAL)
+                            activity.showRelayCredentialDialog(shortcut);
+                        else activity.statusView.setText(R.string.mobile_relay_auth_unavailable);
+                    };
+                    return;
+                }
+                if (shortcut == null) {
+                    result = activity -> activity.statusView.setText(R.string.mobile_relay_credential_verified);
+                    return;
+                }
+                if (shortcut.getType() == ConnectionShortcut.Type.SSH)
+                    new DeviceSshKeyManager(this).prepareForConnection();
                 Intent terminal = new Intent(this, TermuxActivity.class);
+                terminal.putExtra(TermuxActivity.EXTRA_MOBILE_RELAY_SHOW_KEYBOARD, true);
                 terminal.putExtra(TermuxActivity.EXTRA_MOBILE_RELAY_COMMAND,
                     provisioner.getConnectionCommand(shortcut));
                 terminal.putExtra(TermuxActivity.EXTRA_MOBILE_RELAY_ARGUMENTS,
                     provisioner.getConnectionArguments(shortcut));
                 terminal.putExtra(TermuxActivity.EXTRA_MOBILE_RELAY_SESSION_NAME,
                     "relay-" + shortcut.getId());
-                runOnUiThread(() -> startActivity(terminal));
+                result = activity -> activity.startActivity(terminal);
             } catch (DeviceKeyRecoveryRequiredException recoveryRequired) {
-                runOnUiThread(this::showDeviceKeyRecoveryDialog);
+                result = MobileRelayActivity::showDeviceKeyRecoveryDialog;
             } catch (RuntimeException error) {
-                runOnUiThread(() -> statusView.setText(R.string.mobile_relay_connect_failed));
+                // Keep the generic failure result; never expose credential-bearing errors.
+            } finally {
+                if (password != null) Arrays.fill(password, '\0');
+                Consumer<MobileRelayActivity> completion = result;
+                runOnUiThread(() -> connectionOperation.complete(completion, () -> {
+                    if (shortcut != null && shortcut.getType() == ConnectionShortcut.Type.SSH)
+                        new DeviceSshKeyManager(this).clearStagedPrivateKey();
+                }));
             }
         }, "mobile-relay-connect").start();
+    }
+
+    private void showCredentialActions() {
+        new AlertDialog.Builder(this).setTitle(R.string.mobile_relay_credentials)
+            .setItems(new String[]{getString(R.string.mobile_relay_credential_update),
+                getString(R.string.mobile_relay_credential_delete),
+                getString(R.string.mobile_relay_account_change)}, (dialog, which) -> {
+                if (which == 0) showRelayCredentialDialog(null);
+                else if (which == 1) {
+                    credentialStore.delete(stateRepository.load().getAccount());
+                    statusView.setText(R.string.mobile_relay_credential_deleted);
+                } else startActivity(new Intent(this, TotpEnrollmentActivity.class));
+            }).show();
+    }
+
+    private void showRelayCredentialDialog(@Nullable ConnectionShortcut shortcut) {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        int padding = (int) (20 * getResources().getDisplayMetrics().density);
+        form.setPadding(padding, 0, padding, 0);
+        TextView account = new TextView(this);
+        account.setText(getString(R.string.mobile_relay_credential_account, stateRepository.load().getAccount()));
+        EditText password = shortcutField(R.string.enrollment_password_hint, "");
+        password.setInputType(android.text.InputType.TYPE_CLASS_TEXT |
+            android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        password.setSaveEnabled(false);
+        CheckBox save = new CheckBox(this);
+        save.setText(R.string.enrollment_save_password);
+        form.addView(account);
+        form.addView(password);
+        form.addView(save);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle(R.string.mobile_relay_credential_update)
+            .setMessage(R.string.mobile_relay_credential_prompt)
+            .setView(form)
+            .setNegativeButton(R.string.mobile_relay_cancel, null)
+            .setPositiveButton(R.string.mobile_relay_credential_continue, null).create();
+        dialog.setOnDismissListener(ignored -> password.setText(""));
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            if (password.length() == 0) { password.setError(getString(R.string.enrollment_missing_credentials)); return; }
+            char[] value = new char[password.length()];
+            password.getText().getChars(0, password.length(), value, 0);
+            boolean remember = save.isChecked();
+            password.setText("");
+            dialog.dismiss();
+            connect(shortcut, value, remember);
+        });
     }
 
     private void showDeviceKeyRecoveryDialog() {

@@ -87,6 +87,25 @@ public final class RuntimeProvisioner {
     }
 
     public void configureConnection(String relayAccount, ConnectionShortcut shortcut) {
+        configureRelay(relayAccount);
+        if (shortcut.getType() == ConnectionShortcut.Type.BASTION) return;
+        String targetConfiguration = "Include ~/.local/config/mobile-relay/ssh_config\n\n" +
+            "Host target\n" +
+            "  HostName " + shortcut.getHost() + "\n" +
+            "  User " + shortcut.getUser() + "\n" +
+            "  IdentityFile ~/.local/state/mobile-relay/device-id_ed25519\n" +
+            "  ControlMaster auto\n" +
+            "  ControlPersist 10m\n" +
+            "  ControlPath ~/.ssh/sockets/target-" + shortcut.getId() + "\n" +
+            "  ProxyCommand ~/.local/bin/relay-proxy %h %p\n" +
+            "  StrictHostKeyChecking accept-new\n";
+        String targetPath = targetConfigPath(shortcut);
+        files.writeAtomic(targetPath, targetConfiguration.getBytes(StandardCharsets.UTF_8));
+        files.setExecutable(targetPath, false);
+    }
+
+    public void configureRelay(String relayAccount) {
+        configure(relayAccount, 0);
         if (relayAccount == null || !relayAccount.matches("[A-Za-z0-9._-]+")) {
             throw new IllegalArgumentException("Invalid relay account");
         }
@@ -98,35 +117,25 @@ public final class RuntimeProvisioner {
             "  ControlPath ~/.ssh/sockets/%r@%h:%p\n" +
             "  IdentityFile ~/.ssh/id_ed25519\n" +
             "  StrictHostKeyChecking accept-new\n";
-        String targetConfiguration = "Include ~/.local/config/mobile-relay/ssh_config\n\n" +
-            "Host target\n" +
-            "  HostName " + shortcut.getHost() + "\n" +
-            "  User " + shortcut.getUser() + "\n" +
-            "  IdentityFile ~/.local/state/mobile-relay/device-id_ed25519\n" +
-            "  ControlMaster auto\n" +
-            "  ControlPersist 10m\n" +
-            "  ControlPath ~/.ssh/sockets/target-" + shortcut.getId() + "\n" +
-            "  ProxyCommand ~/.local/bin/relay-proxy %h %p\n" +
-            "  StrictHostKeyChecking accept-new\n";
         files.writeAtomic("config/mobile-relay/ssh_config", relayConfiguration.getBytes(StandardCharsets.UTF_8));
         files.setExecutable("config/mobile-relay/ssh_config", false);
-        String targetPath = targetConfigPath(shortcut);
-        files.writeAtomic(targetPath, targetConfiguration.getBytes(StandardCharsets.UTF_8));
-        files.setExecutable(targetPath, false);
     }
 
     public String getConnectionCommand(ConnectionShortcut shortcut) {
         requireConfiguredShortcut(shortcut);
-        return new File(TermuxConstants.TERMUX_HOME_DIR, ".local/bin/connect-target").getAbsolutePath();
+        return new File(TermuxConstants.TERMUX_HOME_DIR, shortcut.getType() == ConnectionShortcut.Type.BASTION ?
+            ".local/bin/connect-bastion" : ".local/bin/connect-target").getAbsolutePath();
     }
 
     public String[] getConnectionArguments(ConnectionShortcut shortcut) {
         requireConfiguredShortcut(shortcut);
-        return new String[]{shortcut.getId()};
+        return new String[]{shortcut.getType() == ConnectionShortcut.Type.BASTION ?
+            shortcut.getHost() : shortcut.getId()};
     }
 
     private void requireConfiguredShortcut(ConnectionShortcut shortcut) {
-        if (files.read(targetConfigPath(shortcut)) == null) {
+        if (files.read(shortcut.getType() == ConnectionShortcut.Type.BASTION ?
+                "config/mobile-relay/ssh_config" : targetConfigPath(shortcut)) == null) {
             throw new IllegalStateException("Target shortcut is not configured");
         }
     }

@@ -54,6 +54,7 @@ import com.termux.shared.termux.settings.properties.TermuxAppSharedProperties;
 import com.termux.shared.termux.theme.TermuxThemeUtils;
 import com.termux.shared.theme.NightMode;
 import com.termux.shared.view.ViewUtils;
+import com.termux.shared.view.KeyboardUtils;
 import com.termux.terminal.TerminalSession;
 import com.termux.terminal.TerminalSessionClient;
 import com.termux.view.TerminalView;
@@ -82,6 +83,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     public static final String EXTRA_MOBILE_RELAY_COMMAND = "com.termux.mobile_relay.command";
     public static final String EXTRA_MOBILE_RELAY_ARGUMENTS = "com.termux.mobile_relay.arguments";
     public static final String EXTRA_MOBILE_RELAY_SESSION_NAME = "com.termux.mobile_relay.session_name";
+    public static final String EXTRA_MOBILE_RELAY_SHOW_KEYBOARD = "com.termux.mobile_relay.show_keyboard";
+    private boolean mMobileRelayKeyboard;
+    private boolean mKeyboardPending;
 
     /**
      * The connection to the {@link TermuxService}. Requested in {@link #onCreate(Bundle)} with a call to
@@ -218,6 +222,10 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         super.onCreate(savedInstanceState);
 
         setContentView(R.layout.activity_termux);
+        mMobileRelayKeyboard = savedInstanceState != null ?
+            savedInstanceState.getBoolean(EXTRA_MOBILE_RELAY_SHOW_KEYBOARD, false) :
+            getIntent() != null && getIntent().getBooleanExtra(EXTRA_MOBILE_RELAY_SHOW_KEYBOARD, false);
+        mKeyboardPending = mMobileRelayKeyboard;
 
         // Load termux shared preferences
         // This will also fail if TermuxConstants.TERMUX_PACKAGE_NAME does not equal applicationId
@@ -254,6 +262,13 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         setNewSessionButtonView();
 
         setToggleKeyboardView();
+        View relayKeyboard = findViewById(R.id.mobile_relay_keyboard);
+        relayKeyboard.setVisibility(mMobileRelayKeyboard ? View.VISIBLE : View.GONE);
+        relayKeyboard.setOnClickListener(view -> {
+            if (KeyboardUtils.isSoftKeyboardVisible(this))
+                KeyboardUtils.hideSoftKeyboard(this, mTerminalView);
+            else showMobileRelayKeyboard();
+        });
 
         registerForContextMenu(mTerminalView);
 
@@ -327,6 +342,60 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     }
 
     @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && mKeyboardPending && mTerminalView != null) {
+            mKeyboardPending = false;
+            mTerminalView.postDelayed(this::showMobileRelayKeyboard, 300);
+        }
+    }
+
+    private void showMobileRelayKeyboard() {
+        if (isFinishing() || isDestroyed() || mTerminalView == null) return;
+        KeyboardUtils.clearDisableSoftKeyboardFlags(this);
+        KeyboardUtils.setSoftInputModeAdjustResize(this);
+        mTerminalView.requestFocus();
+        KeyboardUtils.showSoftKeyboard(this, mTerminalView);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (mTermuxService != null && startMobileRelaySession(intent)) setIntent(null);
+    }
+
+    static boolean isMobileRelayCommand(Intent intent) {
+        // The HomeActivity alias is exported; only the non-exported concrete
+        // Activity may receive executable commands from our own connection UI.
+        return intent != null && intent.getComponent() != null &&
+            TermuxConstants.TERMUX_PACKAGE_NAME.equals(intent.getComponent().getPackageName()) &&
+            TermuxActivity.class.getName().equals(intent.getComponent().getClassName()) &&
+            intent.getStringExtra(EXTRA_MOBILE_RELAY_COMMAND) != null;
+    }
+
+    private boolean startMobileRelaySession(Intent intent) {
+        if (!isMobileRelayCommand(intent)) return false;
+        String command = intent.getStringExtra(EXTRA_MOBILE_RELAY_COMMAND);
+        mMobileRelayKeyboard = intent.getBooleanExtra(EXTRA_MOBILE_RELAY_SHOW_KEYBOARD, false);
+        findViewById(R.id.mobile_relay_keyboard).setVisibility(mMobileRelayKeyboard ? View.VISIBLE : View.GONE);
+        mKeyboardPending = mMobileRelayKeyboard;
+        String[] arguments = intent.getStringArrayExtra(EXTRA_MOBILE_RELAY_ARGUMENTS);
+        String sessionName = intent.getStringExtra(EXTRA_MOBILE_RELAY_SESSION_NAME);
+        TermuxInstaller.setupBootstrapIfNeeded(this, () -> {
+            if (mTermuxService == null || isFinishing() || isDestroyed()) return;
+            com.termux.shared.termux.shell.command.runner.terminal.TermuxSession session =
+                mTermuxService.createTermuxSession(command, arguments, null,
+                    TermuxConstants.TERMUX_HOME_DIR_PATH, false, sessionName);
+            if (session != null) {
+                mTermuxTerminalSessionActivityClient.setCurrentSession(session.getTerminalSession());
+                if (mMobileRelayKeyboard) mTerminalView.postDelayed(this::showMobileRelayKeyboard, 300);
+            }
+        });
+        return true;
+    }
+
+    @Override
     protected void onStop() {
         super.onStop();
 
@@ -376,6 +445,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         super.onSaveInstanceState(savedInstanceState);
         saveTerminalToolbarTextInput(savedInstanceState);
         savedInstanceState.putBoolean(ARG_ACTIVITY_RECREATED, true);
+        savedInstanceState.putBoolean(EXTRA_MOBILE_RELAY_SHOW_KEYBOARD, mMobileRelayKeyboard);
     }
 
 
@@ -399,23 +469,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         final Intent intent = getIntent();
         setIntent(null);
 
-        String mobileRelayCommand = intent == null ? null :
-            intent.getStringExtra(EXTRA_MOBILE_RELAY_COMMAND);
-        if (mobileRelayCommand != null) {
-            if (mIsVisible) {
-                String sessionName = intent.getStringExtra(EXTRA_MOBILE_RELAY_SESSION_NAME);
-                String[] commandArguments = intent.getStringArrayExtra(EXTRA_MOBILE_RELAY_ARGUMENTS);
-                TermuxInstaller.setupBootstrapIfNeeded(TermuxActivity.this, () -> {
-                    if (mTermuxService == null) return;
-                    com.termux.shared.termux.shell.command.runner.terminal.TermuxSession session =
-                        mTermuxService.createTermuxSession(mobileRelayCommand, commandArguments, null,
-                            TermuxConstants.TERMUX_HOME_DIR_PATH, false, sessionName);
-                    if (session != null)
-                        mTermuxTerminalSessionActivityClient.setCurrentSession(session.getTerminalSession());
-                });
-            } else {
-                finishActivityIfNotFinishing();
-            }
+        if (!mIsActivityRecreated && isMobileRelayCommand(intent)) {
+            if (mIsVisible) startMobileRelaySession(intent);
+            else finishActivityIfNotFinishing();
             return;
         }
 

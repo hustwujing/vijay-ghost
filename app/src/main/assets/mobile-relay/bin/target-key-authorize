@@ -7,10 +7,10 @@ if ! printf '%s\n' "$phone_key" | grep -Eq '^ssh-ed25519 [A-Za-z0-9+/]+={0,2} mo
   echo "mobile-relay: invalid device public key" >&2
   exit 2
 fi
-if [ "$(uname -s)" != Linux ]; then
-  echo "mobile-relay: automatic key enrollment supports Linux only" >&2
-  exit 65
-fi
+case "$(uname -s)" in
+  Linux|Darwin) ;;
+  *) echo "mobile-relay: automatic key enrollment supports Linux and macOS only" >&2; exit 65 ;;
+esac
 
 ssh_dir="${HOME:?}/.ssh"
 authorized_keys="$ssh_dir/authorized_keys"

@@ -1,0 +1,19 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -euo pipefail
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+runtime_root="${MOBILE_RELAY_ROOT:-${HOME}/.local}"
+config="${runtime_root}/config/mobile-relay/ssh_config"
+machine="${1:-}"
+if [[ ! "$machine" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+  echo '堡垒机名称无效。' >&2
+  exit 2
+fi
+if ! ssh -F "$config" -O check relay >/dev/null 2>&1; then
+  echo 'Relay 连接已断开，请返回主界面重新连接。' >&2
+  exit 69
+fi
+# Retain the phone reverse connection, but do not block bastion access if forwarding is unavailable.
+if ! "$script_dir/phone-tunnel" start >/dev/null; then
+  echo '手机反向通道暂不可用，继续连接堡垒机。' >&2
+fi
+exec expect "$script_dir/bastion-session.exp" "$config" "$machine"

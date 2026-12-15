@@ -22,17 +22,17 @@
     },
     {
       "path": "bin/connect-target",
-      "sha256": "f43d66d0e8b32e840a8266abbd790a36c267e44e50646b7841876dc35b1cc19d",
+      "sha256": "61d8ce34f119b001e2de0904fa83d1fed85d25ba9dfc8b503879ada0fed35dfc",
       "executable": true
     },
     {
       "path": "bin/target-key-enroll",
-      "sha256": "ab7372b371125eba0e67ae44e501633a878266f539ccd56b608c0f1148abe8b6",
+      "sha256": "a744beebbfc7a2c060456fc22d1e96463948309c26c8683eba53bc84dc92199a",
       "executable": true
     },
     {
       "path": "bin/target-key-authorize",
-      "sha256": "3055ce9207954cd4183a96f4a098e962aab750e2243663101e5b2614d2938470",
+      "sha256": "8474d083c0a7ea97d0b9b7b64aef308eea280e9b06d2f335293d6767c1112d06",
       "executable": true
     },
     {
@@ -42,8 +42,23 @@
     },
     {
       "path": "bin/relay",
-      "sha256": "ea93320027fa5e5a99819bd9fc2174e8ca47c76159f6c332036c5fa003686499",
+      "sha256": "969de20c2d307214bd1cb04a4bde65f5a51f5b8295bcfe870c324629ac5929fd",
       "executable": true
+    },
+    {
+      "path": "bin/relay-login.exp",
+      "sha256": "5e33774b8df85085c5dc290cc65d498f37fe6094b689c559899c8d6c52e85e37",
+      "executable": false
+    },
+    {
+      "path": "bin/connect-bastion",
+      "sha256": "5c8d8163ea34265967c882d046f171f437e16229fd64d0326cce965ddb446513",
+      "executable": true
+    },
+    {
+      "path": "bin/bastion-session.exp",
+      "sha256": "748f18f6e82fd24063187fd6396187cf1dd1fd248b586fa680879b650747f67f",
+      "executable": false
     }
   ]
 }

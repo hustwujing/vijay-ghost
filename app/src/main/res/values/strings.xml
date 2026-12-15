@@ -68,10 +68,21 @@
 
     <string name="enrollment_title">公司动态口令注册</string>
     <string name="enrollment_account_hint">AD 账号</string>
-    <string name="enrollment_password_hint">AD 密码（仅本次使用）</string>
+    <string name="enrollment_password_hint">AD 密码</string>
     <string name="enrollment_save_password">在本机安全保存登录密码，用于后续自动连接 Relay</string>
     <string name="enrollment_start">开始注册</string>
-    <string name="enrollment_ready">请输入账号密码。密码不会保存。</string>
+    <string name="enrollment_ready">请输入账号密码。仅在勾选后加密保存密码。</string>
+    <string name="mobile_relay_credentials">Relay 登录凭证</string>
+    <string name="mobile_relay_keyboard">显示 / 收起键盘</string>
+    <string name="mobile_relay_credential_update">输入或更新 Relay 密码</string>
+    <string name="mobile_relay_credential_delete">删除已保存的 Relay 密码</string>
+    <string name="mobile_relay_account_change">更换账号并注册动态口令</string>
+    <string name="mobile_relay_credential_account">AD 账号：%1$s</string>
+    <string name="mobile_relay_credential_prompt">请使用注册动态口令时的 AD 密码。你可以选择保存，失效后重新输入。</string>
+    <string name="mobile_relay_credential_continue">验证并继续</string>
+    <string name="mobile_relay_credential_verified">Relay 登录验证成功</string>
+    <string name="mobile_relay_credential_deleted">已删除保存的密码；当前连接可继续使用</string>
+    <string name="mobile_relay_auth_unavailable">Relay 暂时无法连接，请检查网络、动态口令或账号状态后重试</string>
     <string name="enrollment_missing_credentials">请输入账号和密码</string>
     <string name="enrollment_contacting_dashboard">正在连接 Dashboard…</string>
     <string name="enrollment_reset_required">账号已有动态口令，请在下方完成企微确认，然后继续。</string>

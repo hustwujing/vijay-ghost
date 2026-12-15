@@ -104,6 +104,14 @@
 
     </RelativeLayout>
 
+    <Button
+        android:id="@+id/mobile_relay_keyboard"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:focusable="false"
+        android:visibility="gone"
+        android:text="@string/mobile_relay_keyboard" />
+
     <View
         android:id="@+id/activity_termux_bottom_space_view"
         android:layout_width="match_parent"

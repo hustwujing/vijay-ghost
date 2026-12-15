@@ -13,6 +13,20 @@ import java.util.Map;
 public class RuntimeProvisionerTest {
 
     @Test
+    public void bastionUsesMenuCommandWithoutTargetSshConfig() {
+        MemoryFiles files = new MemoryFiles();
+        RuntimeProvisioner provisioner = provisioner(manifest("bin/phone-tunnel", sha256(new byte[]{1})),
+            new byte[]{1}, files, true, new FakeRunner());
+        ConnectionShortcut shortcut = new ConnectionShortcut("bastion", "Bastion",
+            ConnectionShortcut.Type.BASTION, "ali-sh-updream-gpu-dev-01", "");
+        provisioner.configureConnection("tester", shortcut);
+        Assert.assertFalse(files.values.containsKey("config/mobile-relay/targets/bastion.conf"));
+        Assert.assertTrue(provisioner.getConnectionCommand(shortcut).endsWith("/connect-bastion"));
+        Assert.assertArrayEquals(new String[]{"ali-sh-updream-gpu-dev-01"},
+            provisioner.getConnectionArguments(shortcut));
+    }
+
+    @Test
     public void provisionsVerifiedAssetAndIsIdempotent() throws Exception {
         byte[] script = "#!/bin/sh\necho ready\n".getBytes(StandardCharsets.UTF_8);
         String manifest = manifest("bin/phone-tunnel", sha256(script));

@@ -1,0 +1,53 @@
+# Credentials arrive on stdin, never argv/environment or terminal transcript.
+set timeout 60
+log_user 0
+set config [lindex $argv 0]
+set totp_command [lindex $argv 1]
+set ssh_args [lrange $argv 2 end]
+set tty [expr {![catch {exec test -t 0 <@stdin}]}]
+if {$tty} { stty -echo; send_user "Relay password: " }
+set count [gets stdin password]
+if {$tty} { stty echo; send_user "\n" }
+if {$count <= 0} { exit 77 }
+set password_sent 0
+set otp_sent 0
+spawn -noecho ssh -F $config -o ConnectTimeout=15 -o NumberOfPasswordPrompts=1 \
+    -o PubkeyAuthentication=no -o PreferredAuthentications=keyboard-interactive,password {*}$ssh_args
+expect {
+    -nocase -re {(vcode|verification code|dynamic password|totp|otp|token|code|验证码|动态密码|口令)[^\r\n]*[:：][ \t]*$} {
+        if {$otp_sent} { catch {close}; catch {wait}; exit 78 }
+        if {[catch {exec $totp_command code --raw} otp]} { catch {close}; exit 78 }
+        if {![regexp {^[0-9]{6,8}$} $otp]} { catch {close}; exit 78 }
+        send -- "$otp\r"
+        unset otp
+        set otp_sent 1
+        exp_continue -continue_timer
+    }
+    -nocase -re {password[^\r\n]*[:：][ \t]*$} {
+        if {$password_sent} { catch {close}; catch {wait}; exit 77 }
+        send -- "$password\r"
+        set password ""
+        set password_sent 1
+        exp_continue -continue_timer
+    }
+    -nocase -re {(incorrect password|invalid password|密码错误)} {
+        set password ""
+        catch {close}; catch {wait}; exit 77
+    }
+    -nocase -re {(permission denied|authentication failed)} {
+        catch {close}; catch {wait}
+        if {$otp_sent} { exit 78 }
+        exit 77
+    }
+    eof {
+        set password ""
+        if {[catch {wait} result]} { exit 79 }
+        if {[lindex $result 2] != 0} { exit 79 }
+        exit [lindex $result 3]
+    }
+    timeout {
+        set password ""
+        catch {close}; catch {wait}
+        exit 79
+    }
+}

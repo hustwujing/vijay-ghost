@@ -31,11 +31,8 @@ relay_is_ready() {
 }
 
 if ! relay_is_ready; then
-  MOBILE_RELAY_ROOT="$runtime_root" "$script_dir/relay" -- -MNf relay
-fi
-if ! relay_is_ready; then
-  echo "mobile-relay: relay authentication did not create a reusable connection" >&2
-  exit 1
+  echo "Relay 连接已断开，请返回主界面重新连接。" >&2
+  exit 69
 fi
 
 MOBILE_RELAY_ROOT="$runtime_root" "$script_dir/phone-tunnel" start >/dev/null

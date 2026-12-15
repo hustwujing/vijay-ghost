@@ -87,16 +87,23 @@ if ! master_ready; then
 fi
 
 target_os="$(ssh -F "$ssh_config" target uname -s 2>/dev/null || true)"
-if [[ "$target_os" != Linux ]]; then
-  echo "mobile-relay: automatic key enrollment supports Linux only; using password login" >&2
+if [[ "$target_os" != Linux && "$target_os" != Darwin ]]; then
+  echo "mobile-relay: automatic key enrollment supports Linux and macOS only; using password login" >&2
   finish_with_shell 65
   exit $?
 fi
 
-target_addresses="$(ssh -F "$ssh_config" target hostname -I 2>/dev/null |
-  tr ' ' '\n' | awk 'NF { print $1 }' | sort -u)" || true
-relay_addresses="$(ssh -F "$ssh_config" target getent ahosts relay.bilibili.co 2>/dev/null |
-  awk 'NF { print $1 }' | sort -u)" || true
+if [[ "$target_os" == Darwin ]]; then
+  target_addresses="$(ssh -F "$ssh_config" target ifconfig -a 2>/dev/null |
+    awk '$1 == "inet" || $1 == "inet6" { sub(/%.*/, "", $2); print $2 }' | sort -u)" || true
+  relay_addresses="$(ssh -F "$ssh_config" target dscacheutil -q host -a name relay.bilibili.co 2>/dev/null |
+    awk '$1 == "ip_address:" || $1 == "ipv6_address:" { print $2 }' | sort -u)" || true
+else
+  target_addresses="$(ssh -F "$ssh_config" target hostname -I 2>/dev/null |
+    tr ' ' '\n' | awk 'NF { print $1 }' | sort -u)" || true
+  relay_addresses="$(ssh -F "$ssh_config" target getent ahosts relay.bilibili.co 2>/dev/null |
+    awk 'NF { print $1 }' | sort -u)" || true
+fi
 if [[ -z "$target_addresses" || -z "$relay_addresses" ]] ||
    comm -12 <(printf '%s\n' "$target_addresses") <(printf '%s\n' "$relay_addresses") | grep -q .; then
   echo "mobile-relay: target identity could not be safely distinguished from Relay; using password login" >&2

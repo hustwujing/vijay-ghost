@@ -93,6 +93,7 @@ public final class AndroidKeystoreRelayCredentialStore implements RelayCredentia
         ByteBuffer encoded = StandardCharsets.UTF_8.encode(CharBuffer.wrap(value));
         byte[] result = new byte[encoded.remaining()];
         encoded.get(result);
+        if (encoded.hasArray()) Arrays.fill(encoded.array(), (byte) 0);
         return result;
     }
 
@@ -100,6 +101,7 @@ public final class AndroidKeystoreRelayCredentialStore implements RelayCredentia
         CharBuffer decoded = StandardCharsets.UTF_8.decode(ByteBuffer.wrap(value));
         char[] result = new char[decoded.remaining()];
         decoded.get(result);
+        if (decoded.hasArray()) Arrays.fill(decoded.array(), '\0');
         return result;
     }
 

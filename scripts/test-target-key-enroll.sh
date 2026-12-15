@@ -61,6 +61,18 @@ case "$args" in
     [[ "${FAKE_RESOLVE:-normal}" != unresolved ]] || exit 2
     printf '%s\n' '10.0.0.1 STREAM'
     exit 0 ;;
+  *" target ifconfig -a "*)
+    [[ "${FAKE_RESOLVE:-normal}" != unresolved ]] || exit 2
+    if [[ "${FAKE_RESOLVE:-normal}" == alias ]]; then
+      printf '\tinet 10.0.0.1 netmask 0xffffff00\n'
+    else
+      printf '\tinet 10.0.0.2 netmask 0xffffff00\n'
+    fi
+    exit 0 ;;
+  *" target dscacheutil -q host -a name relay.bilibili.co "*)
+    [[ "${FAKE_RESOLVE:-normal}" != unresolved ]] || exit 2
+    printf 'ip_address: 10.0.0.1\n'
+    exit 0 ;;
   *" -MNf target "*)
     [[ "${FAKE_AUTH_FAIL:-0}" != 1 ]] || exit 1
     touch "$FAKE_STATE/master"
@@ -114,7 +126,7 @@ if HOME="$authorizer_home" FAKE_UNAME=Linux PATH="$fake_bin:/usr/bin:/bin" sh "$
   echo "unsafe authorized_keys symlink was accepted" >&2
   exit 1
 fi
-if HOME="$authorizer_home" FAKE_UNAME=Darwin PATH="$fake_bin:/usr/bin:/bin" sh "$script_dir/target-key-authorize" install "$key" >/dev/null 2>&1; then
+if HOME="$authorizer_home" FAKE_UNAME=Windows PATH="$fake_bin:/usr/bin:/bin" sh "$script_dir/target-key-authorize" install "$key" >/dev/null 2>&1; then
   echo "unsupported OS was accepted" >&2
   exit 1
 fi
@@ -146,7 +158,7 @@ test -e "$state/shell-opened"
 ! grep -q '^install$' "$state/events"
 
 reset_case
-if FAKE_UNAME=Darwin bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" </dev/null; then exit 1; else test "$?" = 65; fi
+if FAKE_UNAME=Windows bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" </dev/null; then exit 1; else test "$?" = 65; fi
 test -e "$state/shell-opened" && test ! -e "$state/remote-key"
 
 reset_case
@@ -198,4 +210,23 @@ else
   test "$?" = 75
 fi
 
+# Darwin uses native address discovery and otherwise the same safe key flow.
+reset_case
+printf 'y\n' | FAKE_UNAME=Darwin bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key"
+test -e "$state/remote-key" && test -e "$state/shell-opened"
+reset_case
+if FAKE_UNAME=Darwin FAKE_VERIFY_FAIL=1 bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" <<<'y'; then exit 1; else test "$?" = 74; fi
+test ! -e "$state/remote-key"
+reset_case
+if FAKE_UNAME=Darwin FAKE_RESOLVE=alias bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" <<<'y'; then exit 1; else test "$?" = 66; fi
+test ! -e "$state/remote-key"
+reset_case
+if FAKE_UNAME=Darwin FAKE_RESOLVE=unresolved bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" <<<'y'; then exit 1; else test "$?" = 66; fi
+test ! -e "$state/remote-key"
+mac_test_home="$test_root/mac-authorizer"
+mkdir -p "$mac_test_home"
+test "$(HOME="$mac_test_home" FAKE_UNAME=Darwin sh "$script_dir/target-key-authorize" install "$key")" = added
+test "$(HOME="$mac_test_home" FAKE_UNAME=Darwin sh "$script_dir/target-key-authorize" install "$key")" = existing
+HOME="$mac_test_home" FAKE_UNAME=Darwin sh "$script_dir/target-key-authorize" remove "$key"
+test ! -s "$mac_test_home/.ssh/authorized_keys"
 echo "target key enrollment tests passed"

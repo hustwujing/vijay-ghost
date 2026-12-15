@@ -1,0 +1,43 @@
+set config [lindex $argv 0]
+set machine [lindex $argv 1]
+if {![regexp {^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$} $machine]} { exit 2 }
+set timeout 30
+if {[llength $argv] == 3 && [string is integer -strict [lindex $argv 2]]} {
+    set timeout [lindex $argv 2]
+}
+log_user 1
+spawn -noecho ssh -F $config -o BatchMode=yes -o ConnectTimeout=15 -tt relay
+set remote_pty $spawn_out(slave,name)
+# Observe both the welcome banner and the actual menu prompt before issuing the jump.
+expect {
+    -re {欢迎使用.*堡垒机平台} { }
+    eof { send_user "\nRelay 会话已结束，请重新连接。\n"; exit 69 }
+    timeout { catch {close}; send_user "\n等待 Relay 菜单超时，请重新连接。\n"; exit 69 }
+}
+expect {
+    -re {([^\r\n]*@[^\r\n]* ->)[ \t]*$} {
+        set relay_prompt $expect_out(1,string)
+        send -- "s $machine\r"
+    }
+    eof { send_user "\nRelay 菜单未就绪。\n"; exit 69 }
+    timeout { catch {close}; send_user "\n等待 Relay 输入提示符超时。\n"; exit 69 }
+}
+# Resize the remote PTY when the Android keyboard changes the terminal dimensions.
+proc resize {} {
+    global remote_pty
+    if {![catch {stty size} size] && [llength $size] == 2} {
+        catch {stty rows [lindex $size 0] columns [lindex $size 1] < $remote_pty}
+    }
+}
+trap resize WINCH
+resize
+# Only match the observed Relay identity, not arbitrary arrows in target output.
+interact {
+    -o -ex $relay_prompt {
+        send_user "\n已返回 Relay 菜单：目标会话已结束，或机器不存在／无访问权限。请检查机器名后重新连接。\n"
+        catch {close}; catch {wait}; exit 69
+    }
+}
+if {[catch {wait} result]} { exit 0 }
+if {[lindex $result 2] != 0} { exit 69 }
+exit [lindex $result 3]
