@@ -82,19 +82,19 @@
 - Consumes: encrypted `RelayCredentialStore`, current TOTP configuration and installed `relay` script.
 - Produces: `RelayAuthenticator.Result { CONNECTED, REJECTED, ERROR }` and main-activity retry dialog behavior.
 
-- [ ] Write failing authenticator tests for live-master bypass, stdin credential delivery, rejected credentials and process errors.
-- [ ] Run focused tests and verify RED.
-- [ ] Implement a background ProcessBuilder authenticator with Termux environment and bounded wait.
-- [ ] Write failing activity tests for missing credential prompt, saved credential success, rejection deletion/prompt and save-only-after-success.
-- [ ] Integrate authentication before terminal launch and add manual update/delete credential action.
-- [ ] Run focused and full unit tests.
-- [ ] Commit with `feat: authenticate relay before opening terminal`.
+- [x] Write failing authenticator tests for live-master bypass, stdin credential delivery, rejected credentials and process errors.
+- [x] Run focused tests and verify RED.
+- [x] Implement a background ProcessBuilder authenticator with Termux environment and bounded wait.
+- [x] Cover missing/saved/rejected credentials and save-only-after-success through controller tests; cover dialog validation and Activity recreation with Robolectric.
+- [x] Integrate authentication before terminal launch and add manual update/delete credential action.
+- [x] Run focused and full unit tests.
+- [x] Include in the integrated connection-modes implementation commit (Tasks 3–6 share routing and manifest changes).
 
 ### Task 4: One-Tap Bastion Connection
 
 **Files:**
 - Create: `app/src/main/assets/mobile-relay/bin/connect-bastion`
-- Create: `scripts/test-connect-bastion.sh`
+- Create: `scripts/test-relay-dialogue.py` (real Expect with a local SSH fixture)
 - Modify: `app/src/main/assets/mobile-relay/runtime-manifest.json`
 - Modify: `app/src/main/java/com/termux/app/mobile/runtime/RuntimeProvisioner.java`
 - Modify: `app/src/test/java/com/termux/app/mobile/runtime/RuntimeProvisionerTest.java`
@@ -104,12 +104,12 @@
 - Consumes: an already-live Relay control master and a validated bastion machine name.
 - Produces: `connect-bastion <machine>` and type-aware `getConnectionCommand/Arguments`.
 
-- [ ] Write failing shell tests for menu detection, exact `s <machine>` send, interactive handoff, missing Relay master, EOF/timeout and malicious names.
-- [ ] Write failing RuntimeProvisioner tests for bastion routing without target config or device-key staging.
-- [ ] Run focused shell/JVM tests and verify RED.
-- [ ] Implement `connect-bastion`, manifest checksum, type-aware provisioning and remove Relay authentication fallback from `connect-target`.
-- [ ] Run shell syntax, manifest checksum, focused and full suites.
-- [ ] Commit with `feat: enter company bastions through relay menu`.
+- [x] Test real Expect menu detection (including observed ANSI colors), exact jump, interactive handoff, returned menu, EOF/timeout and malicious names.
+- [x] Write failing RuntimeProvisioner tests for bastion routing without target config.
+- [x] Run focused shell/JVM tests and verify RED.
+- [x] Implement `connect-bastion`, manifest checksum, type-aware provisioning and remove Relay authentication fallback from `connect-target`.
+- [x] Run shell syntax, manifest checksum, focused and full suites.
+- [x] Include in the integrated connection-modes implementation commit.
 
 ### Task 5: Ordinary macOS Key Enrollment
 
@@ -122,11 +122,11 @@
 **Interfaces:**
 - Extends automatic device-key installation from `Linux` to `Linux|Darwin` without changing authorization-file safety.
 
-- [ ] Add failing Darwin approval, idempotency, verification and rollback cases.
-- [ ] Run the target-key suite and verify RED.
-- [ ] Permit `Darwin` in enrollment and authorization scripts while preserving all existing safety checks.
-- [ ] Run target-key and all shell suites.
-- [ ] Commit with `feat: support mac target key enrollment`.
+- [x] Add failing Darwin approval, idempotency, verification and rollback cases.
+- [x] Run the target-key suite and verify RED.
+- [x] Permit `Darwin` in enrollment and authorization scripts while preserving all existing safety checks.
+- [x] Run target-key and all shell suites.
+- [x] Include in the integrated connection-modes implementation commit.
 
 ### Task 6: Mobile Relay Terminal Keyboard
 
@@ -138,11 +138,11 @@
 **Interfaces:**
 - Produces: `EXTRA_MOBILE_RELAY_SHOW_KEYBOARD` and delayed keyboard display after the requested session becomes current.
 
-- [ ] Add a failing test that Mobile Relay terminal intents request the keyboard while Advanced Terminal intents do not.
-- [ ] Run the focused test and verify RED.
-- [ ] Implement terminal focus plus `KeyboardUtils.showSoftKeyboard()` after session selection.
-- [ ] Run focused and full unit tests.
-- [ ] Commit with `fix: show keyboard for mobile relay terminals`.
+- [x] Add a failing test that Mobile Relay terminal intents request the keyboard while Advanced Terminal intents do not.
+- [x] Run the focused test and verify RED.
+- [x] Implement terminal focus plus `KeyboardUtils.showSoftKeyboard()` after session selection and a persistent toggle button.
+- [x] Run focused and full unit tests; verify auto-display and hide/show while a real tmux session is attached on API 34.
+- [x] Include in the integrated connection-modes implementation commit.
 
 ### Task 7: Full Verification And Emulator Acceptance
 
@@ -152,9 +152,20 @@
 **Interfaces:**
 - Consumes all previous tasks; produces a verified arm64 debug APK.
 
-- [ ] Run `:app:testDebugUnitTest`, `:app:lintDebug`, `:app:assembleDebug`, shell syntax checks, runtime manifest verification and all shell suites.
-- [ ] Install on the API 34 arm64 emulator without clearing data.
+- [x] Run `:app:testDebugUnitTest` (101 tests), `:app:lintDebug`, `:app:assembleDebug`, shell syntax checks, all 10 manifest checksums and all shell/Expect suites.
+- [x] Install on the API 34 arm64 emulator with `adb install -r`, without clearing data.
 - [ ] Verify saved Relay credential automatically establishes the master; rejected credential prompts and can be saved again.
 - [ ] Verify a bastion shortcut reaches the Relay menu, sends `s <machine>`, opens the bastion and shows the keyboard without target password/key enrollment.
 - [ ] Verify an ordinary Linux target retains password bootstrap and second-connect key login; verify a disposable macOS target if available.
-- [ ] Commit docs and final fixes with `docs: explain mobile relay connection modes`.
+- [x] Commit docs and final fixes with `docs: explain mobile relay connection modes`.
+
+### Acceptance evidence and limits
+
+- The shipped `bastion-session.exp` was run through the Mac's existing Relay master and automatically reached `ali-sh-updream-gpu-dev-01`, with no target password or key installation. Exiting the shell was detected as a return to Relay and closed only the test channel.
+- API 34: tmux was attached; IME `mInputShown` changed true → false → true through the persistent bottom button. A temporary, isolated tmux test session was used and cleaned up.
+- Review findings addressed: retained completion across screen rotation; explicit password rejection after OTP; returned-menu diagnostics. Live testing additionally covered ANSI-colored Relay prompts and corrected PTY resize handling. External HomeActivity alias command extras are rejected.
+- This emulator currently has no onboarding/TOTP preferences. Phone-to-Relay password/TOTP login needs user enrollment before the remaining live acceptance checks can run. No password was requested in chat or taken from the desktop.
+- The emulator has an `Updream` company-bastion shortcut for `ali-sh-updream-gpu-dev-01`; the enrollment screen is the next user step.
+- Ordinary Linux/macOS bootstrap, fresh key verification and rollback passed local fixtures; no new key was installed on a real target for testing.
+
+Implementation commit: `c16bae6`.

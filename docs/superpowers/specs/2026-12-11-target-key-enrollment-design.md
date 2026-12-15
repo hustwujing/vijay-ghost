@@ -1,5 +1,7 @@
 # Target SSH Key Enrollment Design
 
+**2026-12-15 extension:** Ordinary SSH targets now support Linux and macOS (`Darwin`) with the same consent, verification and rollback rules below. Darwin address checks use `ifconfig` and `dscacheutil`. Company bastions use the separate Relay menu route and never enter this key-enrollment flow; see [Connection Modes](2026-12-15-connection-modes-design.md).
+
 ## Intent
 
 Make a new phone easy to use after company TOTP enrollment. The first time a user connects to a non-Relay Linux target, the user enters that target account's password. After authentication, the APK asks for explicit consent to authorize this phone's public key. Later connections use the phone key without asking for the target password.

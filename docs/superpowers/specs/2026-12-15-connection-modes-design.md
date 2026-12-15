@@ -19,7 +19,9 @@ The Dashboard enrollment password and Relay password are the same AD credential.
 
 Before opening a terminal, Android writes a fresh TOTP window and asks a background `RelayAuthenticator` to establish or verify the reusable Relay control master. The authenticator passes the password to the existing `relay` script through process stdin; no plaintext password is written to disk, placed in an Intent, or logged.
 
-If the control master is already alive, no password is read. If a saved credential fails, it is deleted and the app shows an account/password dialog with a save checkbox. A newly entered password is persisted only after Relay authentication succeeds. The main screen also exposes an update/delete credential action.
+If the control master is already alive, no password is read. An explicit password rejection deletes the saved password and opens an AD password dialog with a save checkbox. Network failures and ambiguous failures after OTP preserve the password. A newly entered password is persisted only after Relay authentication succeeds. Manual updates use a temporary, separate control socket so an existing connection cannot falsely validate a replacement. The main screen also exposes update/delete credential actions and account re-enrollment.
+
+The pending connection result survives Activity recreation and is delivered once to the resumed screen. No password is kept in the retained UI state or Android view-state bundle.
 
 ## Bastion Execution
 
@@ -35,7 +37,7 @@ The target password remains terminal-only and is never stored by Android.
 
 ## Terminal UX
 
-Mobile Relay launches mark terminal sessions with a `show keyboard` Intent flag. After the requested session becomes current, `TermuxActivity` focuses `TerminalView` and posts `KeyboardUtils.showSoftKeyboard()`. Advanced Terminal launches retain upstream behavior.
+Mobile Relay launches mark terminal sessions with a `show keyboard` Intent flag. After the requested session becomes current, `TermuxActivity` focuses `TerminalView` and posts `KeyboardUtils.showSoftKeyboard()`. A persistent bottom button toggles the keyboard, including in tmux. An existing singleTask terminal accepts new connection intents. Advanced Terminal launches retain upstream behavior.
 
 ## Failure Behavior
 
