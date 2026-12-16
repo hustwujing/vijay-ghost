@@ -64,20 +64,17 @@ public final class RelayTunnelService extends Service {
             }
             public RelayMaintenance.Auth connect() {
                 if(controls.isPaused())return RelayMaintenance.Auth.RETRY;
-                RelayAuthenticator authenticator = new RelayAuthenticator();
+                RelayAuthenticator authenticator = new RelayAuthenticator(RelayTunnelService.this);
                 if (authenticator.isConnected()) return RelayMaintenance.Auth.CONNECTED;
                 if(controls.isAuthBlocked()){failureReason=controls.blockReason();return RelayMaintenance.Auth.CREDENTIAL_REQUIRED;}
                 RuntimeProvisioner runtime = new RuntimeProvisioner(RelayTunnelService.this);
                 runtime.configureRelay(account);
-                TotpConfiguration totp = new AndroidKeystoreTotpSecretStore(RelayTunnelService.this).get(account);
-                if (totp == null) { failureReason="otp_rejected";controls.blockAuth(failureReason);return RelayMaintenance.Auth.CREDENTIAL_REQUIRED; }
-                runtime.writeEphemeralTotpCodes(TotpCodeWindow.create(totp, System.currentTimeMillis()/1000));
                 RelayConnectionController controller=new RelayConnectionController(new AndroidKeystoreRelayCredentialStore(RelayTunnelService.this),authenticator);
                 RelayConnectionController.Outcome outcome = controller.connectSaved(account);
                 if (outcome == RelayConnectionController.Outcome.CONNECTED) return RelayMaintenance.Auth.CONNECTED;
-                if(outcome==RelayConnectionController.Outcome.NEEDS_VERIFICATION || outcome==RelayConnectionController.Outcome.NEEDS_CREDENTIAL){failureReason=controller.failureReason();controls.blockAuth(failureReason);}
+                if(outcome==RelayConnectionController.Outcome.AUTH_REJECTED || outcome==RelayConnectionController.Outcome.NEEDS_VERIFICATION || outcome==RelayConnectionController.Outcome.NEEDS_CREDENTIAL){failureReason=controller.failureReason();controls.blockAuth(failureReason);}
                 else failureReason="relay_unavailable";
-                return outcome == RelayConnectionController.Outcome.NEEDS_CREDENTIAL || outcome == RelayConnectionController.Outcome.NEEDS_VERIFICATION ?
+                return outcome == RelayConnectionController.Outcome.AUTH_REJECTED || outcome == RelayConnectionController.Outcome.NEEDS_CREDENTIAL || outcome == RelayConnectionController.Outcome.NEEDS_VERIFICATION ?
                     RelayMaintenance.Auth.CREDENTIAL_REQUIRED : RelayMaintenance.Auth.RETRY;
             }
             public void repair() {
@@ -87,6 +84,7 @@ public final class RelayTunnelService extends Service {
                 runtime.start();
             }
             public void invalidate() { new RelayAuthenticator().disconnect(); }
+            public boolean canReuse() { return new RelayAuthenticator().isConnected(); }
         });
     }
 

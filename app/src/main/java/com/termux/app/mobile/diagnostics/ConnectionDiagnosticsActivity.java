@@ -14,8 +14,13 @@ import java.util.concurrent.*;
 public final class ConnectionDiagnosticsActivity extends AppCompatActivity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Handler handler=new Handler(Looper.getMainLooper());
-    private TextView status,details;private Button pause,diagnose;
+    private TextView status,details,stages;private Button pause,diagnose,verify;
     private String report="";
+    private com.termux.app.mobile.ui.AuthProgressView authProgress;
+    private boolean validating;
+    private long verificationStartedAt;
+    private long lastCheckStarted;
+    private RelayMaintenance.State lastObservedState;
     private final StatusCard[] checks=new StatusCard[5];
     private final Runnable update=new Runnable(){public void run(){
         boolean paused=RelayTunnelService.isPaused(ConnectionDiagnosticsActivity.this);
@@ -26,6 +31,11 @@ public final class ConnectionDiagnosticsActivity extends AppCompatActivity {
             state==RelayMaintenance.State.CREDENTIAL_REQUIRED?"认证已暂停，请更新登录凭证或动态口令":
             "正在维护连接 · 下次检查 / 重试 "+RelayTunnelService.retrySeconds()+" 秒");
         if(paused&&checks[4]!=null)checks[4].setStatus("已暂停，不再维持手机回连",StatusCard.Tone.UNKNOWN);
+        if(authProgress!=null)authProgress.setStages(AuthTrace.startedAt()>=verificationStartedAt?AuthTrace.currentStages():java.util.Collections.emptyList(),validating);
+        if(!validating&&diagnose!=null&&diagnose.isEnabled()&&
+            (state!=lastObservedState||SystemClock.elapsedRealtime()-lastCheckStarted>=15000)){
+            lastObservedState=state;runDiagnosis(false);
+        }
         handler.postDelayed(this,1000);
     }};
     @Override public void onCreate(Bundle state){
@@ -40,8 +50,16 @@ public final class ConnectionDiagnosticsActivity extends AppCompatActivity {
         add(body,"立即重试",()->{RelayTunnelService.retryNow(this);runDiagnosis();});
         pause=add(body,"暂停手机回连",()->{RelayTunnelService.setPaused(this,!RelayTunnelService.isPaused(this));handler.removeCallbacks(update);update.run();runDiagnosis();});
         diagnose=add(body,"检查连接",this::runDiagnosis);
+        RelayUi.space(body,16);LinearLayout authentication=RelayUi.card(this);body.addView(authentication);
+        authentication.addView(RelayUi.text(this,"独立登录验证",18,R.color.mr_text,true));RelayUi.space(authentication,8);
+        authentication.addView(RelayUi.text(this,"只有手动验证才提交凭据。节点按实际发生的步骤点亮，已有终端保持连接。",13,R.color.mr_secondary,false));
+        authProgress=new com.termux.app.mobile.ui.AuthProgressView(this);authProgress.setVisibility(android.view.View.GONE);authentication.addView(authProgress,new LinearLayout.LayoutParams(-1,RelayUi.dp(this,224)));
+        verify=add(authentication,"重新验证登录",()->new android.app.AlertDialog.Builder(this).setTitle("独立验证当前凭据")
+            .setMessage("建立一次全新的临时 Relay 连接，验证当前保存的凭据和动态口令。不会复用或关闭已有终端，也不会删除已保存密码。")
+            .setNegativeButton("取消",null).setPositiveButton("开始验证",(d,w)->verifyLogin()).show());
         add(body,"后台运行设置",()->startActivity(new Intent(this,BackgroundSettingsActivity.class)));
         RelayUi.space(body,20);details=RelayUi.text(this,"点击检查连接，定位网络、认证和手机回连问题。",14,R.color.mr_text,false);body.addView(details);
+        RelayUi.space(body,16);stages=RelayUi.text(this,"",13,R.color.mr_secondary,false);body.addView(stages);
         add(body,"复制脱敏诊断",()->{
             if(report.isEmpty()){Toast.makeText(this,"诊断尚未完成，请稍后复制",Toast.LENGTH_SHORT).show();runDiagnosis();return;}
             try{((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("连接诊断",report));Toast.makeText(this,"已复制脱敏诊断",Toast.LENGTH_SHORT).show();}
@@ -51,13 +69,40 @@ public final class ConnectionDiagnosticsActivity extends AppCompatActivity {
     }
     private Button add(LinearLayout body,String label,Runnable action){RelayUi.space(body,14);Button b=RelayUi.button(this,label,false);b.setOnClickListener(v->action.run());body.addView(b);return b;}
     private void runDiagnosis(){
-        if(diagnose==null||!diagnose.isEnabled())return;diagnose.setEnabled(false);details.setText("正在检查网络与通道…");
-        for(StatusCard c:checks)c.setStatus("正在检测",StatusCard.Tone.CHECKING);
+        runDiagnosis(true);
+    }
+    private void runDiagnosis(boolean interactive){
+        if(diagnose==null||!diagnose.isEnabled()||validating)return;diagnose.setEnabled(false);lastCheckStarted=SystemClock.elapsedRealtime();
+        if(interactive){details.setText("正在检查网络与通道…");for(StatusCard c:checks)c.setStatus("正在检测",StatusCard.Tone.CHECKING);}
         worker.execute(()->{ConnectionDiagnostics.Report result=null;try{result=ConnectionDiagnostics.run(getApplicationContext());}catch(RuntimeException failed){ }
             ConnectionDiagnostics.Report value=result;handler.post(()->{if(isFinishing()||isDestroyed())return;
                 if(value==null){report="";details.setText("诊断暂不可用，请稍后重试。");for(StatusCard c:checks)c.setStatus("检测未完成",StatusCard.Tone.UNKNOWN);}
-                else{report=value.text();renderChecks(value);details.setText(ConnectionDiagnosis.message(value.reason));}
+                else{report=value.text();renderChecks(value);details.setText(ConnectionDiagnosis.message(value.reason));stages.setText("最近一次独立认证\n"+value.authStages);}
                 diagnose.setEnabled(true);});});
+    }
+    private void verifyLogin(){
+        if(!verify.isEnabled())return;verify.setEnabled(false);validating=true;verificationStartedAt=System.currentTimeMillis();authProgress.setVisibility(android.view.View.VISIBLE);authProgress.setStages(java.util.Collections.emptyList(),true);details.setText("正在建立临时连接并验证登录…");
+        worker.execute(()->{
+            String result;boolean success=false;
+            synchronized(RelayConnectionLock.INSTANCE){
+                try{
+                    android.content.Context c=getApplicationContext();
+                    String account=new com.termux.app.mobile.OnboardingStateRepository(c).load().getAccount();
+                    RuntimeProvisioner runtime=new RuntimeProvisioner(c);runtime.provision();runtime.configureRelay(account);
+                    RelayConnectionController controller=new RelayConnectionController(new com.termux.app.mobile.credential.AndroidKeystoreRelayCredentialStore(c),new RelayAuthenticator(c));
+                    RelayConnectionController.Outcome outcome=controller.verifySaved(account);
+                    success=outcome==RelayConnectionController.Outcome.CONNECTED;
+                    result=success?"独立认证成功，已有终端未受影响。":ConnectionDiagnosis.message(controller.failureReason());
+                    ChannelControls controls=new ChannelControls(c);
+                    if(success)controls.setAuthBlocked(false);
+                    else if(outcome!=RelayConnectionController.Outcome.ERROR)controls.blockAuth(controller.failureReason());
+                }catch(RuntimeException failed){result="无法开始验证，请确认运行环境和账号配置。";}
+            }
+            String message=result;boolean passed=success;
+            handler.post(()->{if(isFinishing()||isDestroyed())return;validating=false;authProgress.setStages(AuthTrace.startedAt()>=verificationStartedAt?AuthTrace.currentStages():java.util.Collections.emptyList(),false);verify.setEnabled(true);details.setText(message);stages.setText("本次认证阶段\n"+AuthTrace.read());
+                if(passed)RelayTunnelService.ensureStarted(this,true);
+                Toast.makeText(this,passed?"独立登录验证成功":"验证未通过，请查看认证阶段",Toast.LENGTH_LONG).show();});
+        });
     }
     private void renderChecks(ConnectionDiagnostics.Report r){
         checks[0].setStatus(r.network?"已检测到互联网连接":"请检查 Wi-Fi 或移动数据",r.network?StatusCard.Tone.PASS:StatusCard.Tone.FAIL);

@@ -9,6 +9,7 @@ public final class RelayMaintenance {
         Auth connect();
         void repair();
         void invalidate();
+        default boolean canReuse() { return false; }
     }
     private final Backend backend;
     private State state = State.CONNECTING;
@@ -21,7 +22,7 @@ public final class RelayMaintenance {
     public int tick() {
         try {
             if (backend.healthy()) { state = State.CONNECTED; failures = 0; failedRepairs = 0; return 15; }
-            if (blocked) { state = State.CREDENTIAL_REQUIRED; return 15; }
+            if (blocked && !backend.canReuse()) { state = State.CREDENTIAL_REQUIRED; return 15; }
             state = State.CONNECTING;
             Auth auth = backend.connect();
             if (auth == Auth.CREDENTIAL_REQUIRED) {
@@ -30,7 +31,12 @@ public final class RelayMaintenance {
             if (auth == Auth.CONNECTED) {
                 backend.repair();
                 if (backend.healthy()) { state = State.CONNECTED; failures = 0; failedRepairs = 0; return 15; }
-                if (++failedRepairs >= 2) { backend.invalidate(); failedRepairs = 0; }
+                if (++failedRepairs >= 2) {
+                    // Reverse forwarding may fail while outbound terminals are still healthy.
+                    // Existing masters use ServerAlive to expire a dead remote transport.
+                    if(!backend.canReuse())backend.invalidate();
+                    failedRepairs = 0;
+                }
             }
         } catch (RuntimeException unavailable) { /* Surface a stable, non-secret status. */ }
         state = State.RETRYING;

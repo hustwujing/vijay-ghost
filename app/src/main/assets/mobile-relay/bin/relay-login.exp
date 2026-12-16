@@ -1,53 +1,77 @@
 # Credentials arrive on stdin, never argv/environment or terminal transcript.
+# stdout is a machine-readable allowlist; never expose the SSH transcript.
 set timeout 60
 log_user 0
+proc stage {name} { send_user "\nMR_AUTH_STAGE:$name\n" }
+proc finish {code name} {
+    global password
+    set password ""
+    if {$name ne ""} { stage $name }
+    catch {close}
+    catch {wait}
+    exit $code
+}
+stage started
 set config [lindex $argv 0]
 set totp_command [lindex $argv 1]
 set ssh_args [lrange $argv 2 end]
 set tty [expr {![catch {exec test -t 0 <@stdin}]}]
-if {$tty} { stty -echo; send_user "Relay password: " }
+if {$tty} { stty -echo }
 set count [gets stdin password]
-if {$tty} { stty echo; send_user "\n" }
-if {$count <= 0} { exit 77 }
+if {$tty} { stty echo }
+if {$count < 0} { set password "" }
 set password_sent 0
 set otp_sent 0
-spawn -noecho ssh -F $config -o ConnectTimeout=15 -o NumberOfPasswordPrompts=1 \
-    -o PubkeyAuthentication=no -o PreferredAuthentications=keyboard-interactive,password {*}$ssh_args
+set otp_stdin [expr {[info exists env(MOBILE_RELAY_OTP_STDIN)] && $env(MOBILE_RELAY_OTP_STDIN) eq "1"}]
+if {[catch {
+    spawn -noecho ssh -F $config -o ConnectTimeout=15 -o NumberOfPasswordPrompts=1 \
+        -o PreferredAuthentications=publickey,keyboard-interactive,password {*}$ssh_args
+}]} { finish 255 transport_failed }
 expect {
+    -nocase -re {(incorrect password|invalid password|密码错误)} {
+        finish 77 password_rejected
+    }
+    -nocase -re {((incorrect|invalid) (otp|vcode|verification code|totp)|验证码错误|动态密码错误)} {
+        finish 78 otp_rejected
+    }
+    -nocase -re {(permission denied|authentication failed)} {
+        finish 80 auth_rejected
+    }
     -nocase -re {(vcode|verification code|dynamic password|totp|otp|token|code|验证码|动态密码|口令)[^\r\n]*[:：][ \t]*$} {
-        if {$otp_sent} { catch {close}; catch {wait}; exit 78 }
-        if {[catch {exec $totp_command code --raw} otp]} { catch {close}; exit 78 }
-        if {![regexp {^[0-9]{6,8}$} $otp]} { catch {close}; exit 78 }
+        if {$otp_sent} { finish 80 auth_rejected }
+        stage otp_prompt
+        if {$otp_stdin} {
+            send_user "\nMR_AUTH_OTP_REQUEST\n"
+            if {$tty} { stty -echo }
+            set count [gets stdin otp]
+            if {$tty} { stty echo }
+            if {$count <= 0} { finish 82 "" }
+        } else {
+            if {[catch {exec $totp_command code --raw} otp]} { finish 82 "" }
+        }
+        if {![regexp {^[0-9]{6,8}$} $otp]} { unset otp; finish 82 "" }
         send -- "$otp\r"
         unset otp
         set otp_sent 1
+        stage otp_submitted
         exp_continue -continue_timer
     }
     -nocase -re {password[^\r\n]*[:：][ \t]*$} {
-        if {$password_sent} { catch {close}; catch {wait}; exit 77 }
+        if {$password_sent} { finish 80 auth_rejected }
+        stage password_prompt
+        if {$password eq ""} { finish 81 "" }
         send -- "$password\r"
         set password ""
         set password_sent 1
+        stage password_submitted
         exp_continue -continue_timer
-    }
-    -nocase -re {(incorrect password|invalid password|密码错误)} {
-        set password ""
-        catch {close}; catch {wait}; exit 77
-    }
-    -nocase -re {(permission denied|authentication failed)} {
-        catch {close}; catch {wait}
-        if {$otp_sent} { exit 78 }
-        exit 77
     }
     eof {
         set password ""
-        if {[catch {wait} result]} { exit 79 }
-        if {[lindex $result 2] != 0} { exit 79 }
-        exit [lindex $result 3]
+        if {[catch {wait} result] || [lindex $result 2] != 0} { finish 255 transport_failed }
+        set code [lindex $result 3]
+        if {$code == 0} { stage authenticated } else { stage transport_failed }
+        exit $code
     }
-    timeout {
-        set password ""
-        catch {close}; catch {wait}
-        exit 79
-    }
+    timeout { finish 79 timeout }
 }

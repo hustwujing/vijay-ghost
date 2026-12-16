@@ -1,0 +1,46 @@
+package com.termux.app.mobile.diagnostics;
+import android.content.Context;
+import android.os.Looper;
+import com.termux.app.mobile.runtime.*;
+import com.termux.app.mobile.ui.StatusCard;
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.*;
+import org.robolectric.annotation.*;
+import org.robolectric.android.controller.ActivityController;
+import java.util.concurrent.TimeUnit;
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk=28,shadows={DiagnosticRefreshTest.Probe.class,DiagnosticRefreshTest.Service.class})
+public class DiagnosticRefreshTest {
+    @Implements(ConnectionDiagnostics.class) public static class Probe {
+        static volatile boolean healthy;
+        @Implementation public static ConnectionDiagnostics.Report run(Context c){ConnectionDiagnostics.Report r=new ConnectionDiagnostics.Report();r.network=r.vpn=r.dns=r.tcp=true;r.reason=healthy?"verified":"forward_unavailable";r.health=new RelayHealthProbe.Snapshot(healthy?RelayHealthProbe.State.HEALTHY:RelayHealthProbe.State.PARTIAL,healthy?43210:0);return r;}
+    }
+    @Implements(RelayTunnelService.class) public static class Service {
+        static RelayMaintenance.State state;
+        @Implementation public static RelayMaintenance.State currentState(){return state;}
+        @Implementation public static int retrySeconds(){return 0;}
+        @Implementation public static boolean isPaused(Context c){return false;}
+    }
+    @Test public void recoveredServiceRefreshesTheVisibleCardWithoutReopeningPage() throws Exception {
+        Probe.healthy=false;Service.state=RelayMaintenance.State.RETRYING;
+        ActivityController<ConnectionDiagnosticsActivity> activity=Robolectric.buildActivity(ConnectionDiagnosticsActivity.class).setup();
+        try{
+            StatusCard card=findCard(activity.get().getWindow().getDecorView());
+            waitFor(card,"关注");
+            Probe.healthy=true;Service.state=RelayMaintenance.State.CONNECTED;
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(1,TimeUnit.SECONDS);
+            waitFor(card,"通过");
+        }finally{activity.pause().stop().destroy();}
+    }
+    private StatusCard findCard(android.view.View v){
+        if(v instanceof StatusCard&&v.getContentDescription().toString().startsWith("手机回连"))return (StatusCard)v;
+        if(v instanceof android.view.ViewGroup){android.view.ViewGroup g=(android.view.ViewGroup)v;for(int i=0;i<g.getChildCount();i++){StatusCard c=findCard(g.getChildAt(i));if(c!=null)return c;}}
+        return null;
+    }
+    private void waitFor(StatusCard card,String label)throws Exception{
+        Assert.assertNotNull(card);long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(3);
+        while(System.nanoTime()<end){Shadows.shadowOf(Looper.getMainLooper()).idle();if(card.getContentDescription().toString().contains(label))return;Thread.sleep(10);}
+        Assert.fail("Card did not refresh to "+label+": "+card.getContentDescription());
+    }
+}

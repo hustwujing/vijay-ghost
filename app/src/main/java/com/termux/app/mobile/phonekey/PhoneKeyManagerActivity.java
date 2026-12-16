@@ -13,6 +13,7 @@ import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.Spinner;
@@ -32,8 +33,6 @@ import com.termux.shared.android.UserUtils;
 import com.termux.app.mobile.ui.RelayUi;
 import com.termux.app.mobile.ui.StatusCard;
 import java.io.File;
-import java.io.FileInputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -52,8 +51,9 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
     private TextView devices;
     private TextView accessRecords;
     private TextView accessSummary;
-    private Button copyInstaller;
     private Spinner computerSystem;
+    private CheckBox dedicatedKey;
+    private RelayHealthProbe.Snapshot lastSnapshot;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private boolean resumed;
@@ -111,7 +111,8 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
         RelayUi.space(page, 16);
 
         LinearLayout setup = RelayUi.card(this);
-        setup.addView(RelayUi.text(this, "电脑端配置", 20, R.color.mr_text, true));
+        setup.setTag("phone_step_prepare");
+        setup.addView(RelayUi.text(this, "1 · 准备电脑公钥", 20, R.color.mr_text, true));
         RelayUi.space(setup, 12);
         setup.addView(RelayUi.text(this, "电脑系统", 13, R.color.mr_secondary, true));
         computerSystem = new Spinner(this);
@@ -127,62 +128,34 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
             @Override public void onItemSelected(AdapterView<?> parent, android.view.View view, int position, long id) {
                 getSharedPreferences("phone_access_computer", MODE_PRIVATE).edit()
                     .putString("system", position == 1 ? "windows" : "unix").apply();
+                refreshCommandPreview();
             }
             @Override public void onNothingSelected(AdapterView<?> parent) { }
         });
         setup.addView(computerSystem, new LinearLayout.LayoutParams(-1, RelayUi.dp(this, 52)));
         RelayUi.space(setup, 8);
         setup.addView(RelayUi.text(this,
-            "1. 复制安装脚本，在电脑终端执行。\n2. 将脚本输出的公钥添加到下方授权设备。\n3. 在电脑运行 myphone，完成 Relay 认证。",
+            "选择电脑系统，复制下方命令到电脑终端执行。已有匹配密钥会复用，没有则创建专用密钥。请记住输出中的私钥文件路径。",
             15, R.color.mr_text, false));
         RelayUi.space(setup, 16);
-        copyInstaller = RelayUi.button(this, "复制 myphone 安装脚本", true);
-        copyInstaller.setTag("phone_copy_installer");
-        copyInstaller.setEnabled(false);
-        copyInstaller.setOnClickListener(view -> checkChannel(false, true));
-        setup.addView(copyInstaller);
-        RelayUi.space(setup, 12);
-        setup.addView(RelayUi.text(this,
-            "电脑需连接公司网络或 VPN。端口变化时，myphone 会提示输入本页的新回连端口，保存后无需重装。",
-            13, R.color.mr_secondary, false));
-
-        LinearLayout manual = RelayUi.column(this);
-        manual.setTag("phone_manual_config");
-        RelayUi.space(manual, 12);
-        manual.addView(RelayUi.text(this,
-            "不安装 myphone 时，可准备公钥并手动连接。命令跟随上方电脑系统选择；已有匹配密钥会复用，没有则创建专用密钥。",
-            14, R.color.mr_secondary, false));
-        RelayUi.space(manual, 12);
-        Button publicKey = RelayUi.button(this, "复制公钥准备命令", false);
+        Button publicKey = RelayUi.button(this, "复制公钥准备命令", true);
         publicKey.setTag("phone_copy_public_key");
         publicKey.setOnClickListener(view -> {
             boolean windows = computerSystem.getSelectedItemPosition() == 1;
             String name = windows ? "Windows PowerShell" : "macOS / Linux";
             copyToClipboard(name + " 公钥准备命令",
                 windows ? PhonePublicKeyHelper.windowsCommand() : PhonePublicKeyHelper.unixCommand(),
-                "已复制 " + name + " 公钥准备命令");
+                "已复制公钥准备命令 · " + name);
         });
-        manual.addView(publicKey);
-        RelayUi.space(manual, 12);
-        commandPreview = RelayUi.text(this, "连接验证成功后显示登录命令", 14, R.color.mr_text, false);
-        commandPreview.setTextIsSelectable(true);
-        manual.addView(commandPreview);
-        RelayUi.space(manual, 12);
-        Button copy = RelayUi.button(this, "复制登录命令", false);
-        copy.setId(R.id.phone_key_copy_command);
-        copy.setEnabled(false);
-        manual.addView(copy);
-        RelayUi.space(manual, 12);
-        manual.addView(RelayUi.text(this,
-            "若新建了手动连接密钥，在 SSH 命令中加入 -i ~/.ssh/id_vijay_phone。已有加密密钥会要求口令；不会输出私钥或覆盖文件。\n\n安装 myphone 会准备自己的密钥，无需重复执行这里的命令。手机采用公钥认证；Relay 仍需本人完成账号、密码及动态口令认证。原始 SSH 命令适用于已安装 OpenSSH 的上述系统。",
-            13, R.color.mr_secondary, false));
-        RelayUi.space(setup, 12);
-        disclosure(setup, "手动配置", "phone_toggle_manual", manual);
+        setup.addView(publicKey);
         page.addView(setup);
         RelayUi.space(page, 16);
 
         LinearLayout keys = RelayUi.card(this);
-        keys.addView(RelayUi.text(this, "已授权设备", 20, R.color.mr_text, true));
+        keys.setTag("phone_step_authorize");
+        keys.addView(RelayUi.text(this, "2 · 授权这台电脑", 20, R.color.mr_text, true));
+        RelayUi.space(keys, 12);
+        keys.addView(RelayUi.text(this, "点击添加，填写便于识别的电脑名称，粘贴以 ssh-ed25519、ssh-rsa 或 ecdsa-sha2- 开头的一整行公钥。不要粘贴私钥。", 14, R.color.mr_secondary, false));
         RelayUi.space(keys, 12);
         devices = RelayUi.text(this, "", 14, R.color.mr_secondary, false);
         keys.addView(devices);
@@ -214,6 +187,39 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
         RelayUi.space(keys, 8);
         keys.addView(feedback);
         page.addView(keys);
+        RelayUi.space(page, 16);
+
+        LinearLayout login = RelayUi.card(this);
+        login.setTag("phone_step_login");
+        login.addView(RelayUi.text(this, "3 · 复制命令登录", 20, R.color.mr_text, true));
+        RelayUi.space(login, 12);
+        login.addView(RelayUi.text(this, "根据第 1 步输出的私钥路径选择下方选项，再复制命令到电脑终端执行。", 14, R.color.mr_secondary, false));
+        dedicatedKey = new CheckBox(this);
+        dedicatedKey.setTag("phone_dedicated_key");
+        dedicatedKey.setText("公钥准备命令新建了专用密钥");
+        dedicatedKey.setTextColor(RelayUi.color(this, R.color.mr_text));
+        dedicatedKey.setOnCheckedChangeListener((button, checked) -> refreshCommandPreview());
+        login.addView(dedicatedKey);
+        login.addView(RelayUi.text(this, "私钥路径以 id_vijay_phone 结尾时勾选；复用 id_ed25519、id_rsa 等已有密钥时不勾选。", 13, R.color.mr_secondary, false));
+        RelayUi.space(login, 12);
+        commandPreview = RelayUi.text(this, "连接验证成功后显示登录命令", 14, R.color.mr_text, false);
+        commandPreview.setTag("phone_command_preview");
+        commandPreview.setTextIsSelectable(true);
+        login.addView(commandPreview);
+        RelayUi.space(login, 12);
+        Button copy = RelayUi.button(this, "复制 SSH 登录命令", true);
+        copy.setId(R.id.phone_key_copy_command);
+        copy.setEnabled(false);
+        login.addView(copy);
+        RelayUi.space(login, 12);
+        login.addView(RelayUi.text(this, "电脑需连接公司网络或 VPN。Relay 可能要求公司账号密码和动态口令；手机仅使用已授权公钥认证，不需要手机 SSH 密码。", 13, R.color.mr_secondary, false));
+        LinearLayout help = RelayUi.column(this);
+        help.setTag("phone_help_details");
+        RelayUi.space(help, 12);
+        help.addView(RelayUi.text(this, "• 网络不可达：检查公司网络或 VPN。\n• 公钥被拒绝：确认电脑公钥已在第 2 步授权。\n• 手机重连：回连端口可能变化，请重新复制本页最新命令。\n• 专用密钥：路径以 id_vijay_phone 结尾时勾选上方选项，命令会自动加入 -i 参数。", 14, R.color.mr_secondary, false));
+        RelayUi.space(login, 12);
+        disclosure(login, "常见问题", "phone_toggle_help", help);
+        page.addView(login);
         RelayUi.space(page, 16);
 
         LinearLayout recent = RelayUi.card(this);
@@ -270,26 +276,22 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
     }
 
     private void checkChannel(boolean copy) {
-        checkChannel(copy, false);
-    }
-
-    private void checkChannel(boolean copy, boolean installer) {
         if (!resumed) return;
+        final boolean requestedDedicatedKey = dedicatedKey.isChecked();
         final boolean requestedWindows = computerSystem.getSelectedItemPosition() == 1;
         handler.removeCallbacks(refresh);
         int request = ++generation;
-        if (!hasHealthResult || copy || installer) {
+        if (!hasHealthResult || copy) {
             findViewById(R.id.phone_key_copy_command).setEnabled(false);
-            copyInstaller.setEnabled(false);
             channelCard.setStatus("正在验证反向访问通道…", StatusCard.Tone.CHECKING);
         }
         worker.execute(() -> {
             RelayHealthProbe.Snapshot snapshot = new RelayHealthProbe().check();
-            String hostPublicKey = snapshot.state == RelayHealthProbe.State.HEALTHY ? readHostPublicKey() : "";
             List<String> entries = PhoneAccessLog.read(new File(TermuxConstants.TERMUX_HOME_DIR, ".local/state/mobile-relay"));
             handler.post(() -> {
                 if (!resumed || request != generation) return;
                 boolean healthy = snapshot.state == RelayHealthProbe.State.HEALTHY;
+                lastSnapshot = snapshot;
                 hasHealthResult = true;
                 String connectionDetail = healthy ? "已连接 · 回连端口 " + snapshot.port :
                     snapshot.state == RelayHealthProbe.State.RUNTIME_UNAVAILABLE ? "运行环境尚未就绪，请返回首页完成准备" :
@@ -302,20 +304,13 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
                 loginInformation.setText("Relay 地址：relay.bilibili.co\nRelay 账号："+(relayAccount.isEmpty()?"尚未配置":relayAccount)+
                     "\n手机 SSH 用户："+phoneUser()+"\n回连地址：localhost（从 Relay 访问）\n回连端口："+(healthy?String.valueOf(snapshot.port):"尚未验证")+"\n认证方式：已授权的 SSH 公钥");
                 try { command = PhoneLoginCommand.createVerified(healthy,
-                    new OnboardingStateRepository(this).load().getAccount(), snapshot.port, phoneUser()); }
+                    new OnboardingStateRepository(this).load().getAccount(), snapshot.port, phoneUser(),
+                    copy ? requestedDedicatedKey : dedicatedKey.isChecked(),
+                    copy ? requestedWindows : computerSystem.getSelectedItemPosition() == 1); }
                 catch (IllegalArgumentException | IllegalStateException unavailable) { }
-                commandPreview.setText(command == null ? "连接验证成功后显示登录命令" : command);
+                refreshCommandPreview();
                 boolean canCopy = command != null && repository.selected() != null;
                 findViewById(R.id.phone_key_copy_command).setEnabled(canCopy);
-                String installScript = null;
-                if (healthy) {
-                    try { installScript = requestedWindows
-                        ? PhoneLoginPowerShellInstaller.create(relayAccount, snapshot.port, phoneUser(), hostPublicKey)
-                        : PhoneLoginInstaller.create(relayAccount, snapshot.port, phoneUser(), hostPublicKey); }
-                    catch (IllegalArgumentException | IllegalStateException invalid) { }
-                }
-                copyInstaller.setEnabled(installScript != null);
-                copyInstaller.setText(healthy && installScript == null ? "手机主机公钥尚不可用" : "复制 myphone 安装脚本");
                 accessRecords.setText(entries.isEmpty() ? "暂无成功访问记录。新连接会在此显示。" : String.join("\n\n", entries));
                 accessSummary.setText(entries.isEmpty() ? "暂无成功访问记录" :
                     "已记录 " + entries.size() + " 次 · 最近 " + entries.get(0).split(" · ", 2)[0]);
@@ -324,15 +319,22 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
                 } else if (copy) {
                     Toast.makeText(this, healthy ? "请先添加电脑公钥授权，再复制登录命令" : "通道验证未通过，请检查连接后重试", Toast.LENGTH_LONG).show();
                 }
-                if (installer && installScript != null) {
-                    String systemName = requestedWindows ? "Windows PowerShell" : "macOS / Linux";
-                    copyToClipboard(systemName + " myphone 安装脚本", installScript, "已复制 " + systemName + " myphone 安装脚本");
-                } else if (installer) {
-                    Toast.makeText(this, healthy ? "无法验证手机 SSH 主机公钥，暂不能生成安装脚本" : "通道验证未通过，请检查连接后重试", Toast.LENGTH_LONG).show();
-                }
                 handler.postDelayed(refresh, 5000);
             });
         });
+    }
+
+    private void refreshCommandPreview() {
+        if (commandPreview == null || dedicatedKey == null) return;
+        String command = null;
+        if (lastSnapshot != null) {
+            try {
+                command = PhoneLoginCommand.createVerified(lastSnapshot.state == RelayHealthProbe.State.HEALTHY,
+                    new OnboardingStateRepository(this).load().getAccount(), lastSnapshot.port, phoneUser(),
+                    dedicatedKey.isChecked(), computerSystem.getSelectedItemPosition() == 1);
+            } catch (IllegalArgumentException | IllegalStateException unavailable) { }
+        }
+        commandPreview.setText(command == null ? "连接验证成功后显示登录命令" : command);
     }
 
     private void copyToClipboard(String label, String value, String feedback) {
@@ -345,17 +347,6 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
         } catch (RuntimeException unavailable) {
             Toast.makeText(this, "复制失败，请重试", Toast.LENGTH_LONG).show();
         }
-    }
-
-    private String readHostPublicKey() {
-        File file = new File(TermuxConstants.TERMUX_PREFIX_DIR, "etc/ssh/ssh_host_ed25519_key.pub");
-        if (!file.isFile() || file.length() > 4096) return "";
-        try (FileInputStream input = new FileInputStream(file)) {
-            byte[] bytes = new byte[4097];
-            int size = 0, read;
-            while (size < bytes.length && (read = input.read(bytes, size, bytes.length - size)) != -1) size += read;
-            return size > 4096 ? "" : new String(bytes, 0, size, StandardCharsets.US_ASCII).trim();
-        } catch (Exception unavailable) { return ""; }
     }
 
     private void render() {

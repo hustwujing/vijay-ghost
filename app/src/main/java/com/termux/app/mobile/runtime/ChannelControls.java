@@ -11,12 +11,14 @@ public final class ChannelControls {
     public boolean isAuthBlocked() { return prefs.getBoolean("auth_blocked",false) && prefs.getString("blocked_account","").equals(account()); }
     public void setAuthBlocked(boolean value) { prefs.edit().putBoolean("auth_blocked",value).putString("blocked_account",account()).apply(); }
     public void blockAuth(String reason) {
-        String code="password_rejected".equals(reason)||"otp_rejected".equals(reason)?reason:"credential_missing";
-        prefs.edit().putBoolean("auth_blocked",true).putString("blocked_account",account()).putString("block_reason",code).apply();
+        String code=allowedReason(reason);
+        prefs.edit().putBoolean("auth_blocked",true).putString("blocked_account",account()).putString("block_reason",code).putInt("auth_evidence_version",2).apply();
     }
     public String blockReason() {
         if(!isAuthBlocked())return "relay_unavailable";
         String code=prefs.getString("block_reason","credential_missing");
-        return "password_rejected".equals(code)||"otp_rejected".equals(code)?code:"credential_missing";
+        if("password_rejected".equals(code)&&prefs.getInt("auth_evidence_version",0)<2)return "auth_rejected";
+        return allowedReason(code);
     }
+    private static String allowedReason(String code){switch(code){case "password_rejected":case "otp_rejected":case "auth_rejected":case "otp_unavailable":return code;default:return "credential_missing";}}
 }

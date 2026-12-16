@@ -79,6 +79,17 @@ public class RelayAuthenticatorTest {
             relay, ssh, temporary.newFile("config"), new HashMap<>());
         Assert.assertEquals("VERIFICATION_REQUIRED", runner.authenticate("synthetic".toCharArray()).name());
     }
+    @Test public void otpIsRequestedAtChallengeAndFreshVerificationUsesSeparateSocket() throws Exception {
+        File args=temporary.newFile("args");File otp=temporary.newFile("otp");
+        File relay=executable("challenge","#!/bin/sh\nprintf '%s' \"$*\" >\"$ARGS\"\nread password\nprintf '\\nMR_AUTH_STAGE:otp_prompt\\nMR_AUTH_OTP_REQUEST\\n'\nread code\nprintf '%s' \"$code\" >\"$OTP\"\n");
+        File ssh=executable("check","#!/bin/sh\nexit 0\n");
+        Map<String,String> env=new HashMap<>();env.put("ARGS",args.getPath());env.put("OTP",otp.getPath());
+        int[] calls={0};RelayAuthenticator.ProcessRunner runner=new RelayAuthenticator.ProcessRunner(relay,ssh,temporary.newFile("config2"),env,
+            ()->{calls[0]++;return "123456";},new AuthTrace(temporary.newFile("trace")));
+        Assert.assertEquals(RelayAuthenticator.Result.CONNECTED,runner.verify("synthetic".toCharArray()));
+        Assert.assertEquals(1,calls[0]);Assert.assertEquals("123456",new String(Files.readAllBytes(otp.toPath())));
+        String arguments=new String(Files.readAllBytes(args.toPath()));Assert.assertTrue(arguments.contains("-S "));Assert.assertTrue(arguments.contains("verify-"));
+    }
 
     private File executable(String name, String body) throws Exception {
         File file = temporary.newFile(name);

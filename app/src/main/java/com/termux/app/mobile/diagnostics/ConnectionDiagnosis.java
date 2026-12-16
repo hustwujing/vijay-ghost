@@ -9,6 +9,8 @@ public final class ConnectionDiagnosis {
             case "dns_failed":return "无法解析 Relay 域名，请检查公司 VPN 和 DNS 设置。";
             case "tcp_failed":return "无法连接 Relay SSH 端口，请确认公司 VPN 已开启且允许此应用联网。";
             case "password_rejected":return "Relay 拒绝了登录密码，请到设置更新登录凭证。";
+            case "auth_rejected":return "Relay 认证未通过，但未明确指出原因。已保留密码；请查看认证阶段，并使用“重新验证登录”检查。";
+            case "otp_unavailable":return "收到动态口令提示后无法生成当前口令，请检查 App 中的动态口令配置。";
             case "credential_missing":return "没有可用的已保存登录密码，自动重连需要先保存登录凭证。";
             case "otp_rejected":return "动态口令未通过或已过期，请检查手机自动时间及动态口令配置；不会继续自动尝试认证。";
             case "forward_unavailable":return "已登录 Relay，但手机回连端口尚未建立。";

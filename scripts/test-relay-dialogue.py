@@ -18,6 +18,13 @@ mode = os.environ.get('TEST_MODE', 'success')
 if '-O' in sys.argv:
     sys.exit(1 if mode == 'missing-master' else 0)
 if mode == 'network': sys.exit(255)
+if mode == 'auth-timeout': time.sleep(3); sys.exit(255)
+if mode == 'publickey': sys.exit(0)
+if mode == 'denied-before-prompt':
+    print('Permission denied', flush=True); sys.exit(255)
+if '-o' in sys.argv and '-tt' not in sys.argv:
+    if 'PreferredAuthentications=publickey,keyboard-interactive,password' not in sys.argv: sys.exit(93)
+    if 'PubkeyAuthentication=no' in sys.argv: sys.exit(94)
 if '-tt' in sys.argv:
     if mode == 'early-eof': sys.exit(1)
     if mode == 'silent': time.sleep(3); sys.exit(0)
@@ -38,11 +45,20 @@ if '-tt' in sys.argv:
 attrs = termios.tcgetattr(0); attrs[3] &= ~termios.ECHO; termios.tcsetattr(0, termios.TCSANOW, attrs)
 print('Password: ', end='', flush=True)
 password = sys.stdin.readline().strip()
+print('SERVER_ECHO=' + password, flush=True)
 if password != 'test-password': sys.exit(91)
+if mode == 'password-repeat':
+    print('Password: ', end='', flush=True); time.sleep(1); sys.exit(255)
+if mode == 'password-explicit':
+    print('Incorrect password', flush=True); sys.exit(255)
 if mode == 'reject':
     print('Permission denied', flush=True); sys.exit(255)
 print('Vcode: ', end='', flush=True)
-if sys.stdin.readline().strip() != '123456': sys.exit(92)
+otp = sys.stdin.readline().strip()
+print('SERVER_ECHO=' + otp, flush=True)
+if otp != os.environ.get('EXPECTED_OTP', '123456'): sys.exit(92)
+if mode == 'otp-explicit':
+    print('Invalid verification code', flush=True); sys.exit(255)
 if mode == 'otp-reject':
     print('Vcode: ', end='', flush=True); time.sleep(1); sys.exit(255)
 if mode == 'password-reject-after-otp':
@@ -68,8 +84,10 @@ class RelayDialogueTest(unittest.TestCase):
         return path
 
     def test_login_and_failure_categories_without_secret_output(self):
-        for mode, code in [('success', 0), ('reject', 77), ('otp-reject', 78), ('network', 255),
-                           ('password-reject-after-otp', 77), ('ambiguous-reject-after-otp', 78)]:
+        for mode, code in [('success', 0), ('reject', 80), ('otp-reject', 80), ('network', 255),
+                           ('password-reject-after-otp', 77), ('ambiguous-reject-after-otp', 80),
+                           ('denied-before-prompt', 80), ('password-explicit', 77),
+                           ('otp-explicit', 78), ('password-repeat', 80)]:
             with self.subTest(mode=mode):
                 result = subprocess.run(['expect', str(BIN/'relay-login.exp'), '/dev/null',
                     str(self.totp), '-MNf', 'relay'], input=b'test-password\n',
@@ -78,6 +96,72 @@ class RelayDialogueTest(unittest.TestCase):
                 self.assertEqual(code, result.returncode, result.stdout)
                 self.assertNotIn(b'test-password', result.stdout)
                 self.assertNotIn(b'123456', result.stdout)
+                self.assert_safe_stages(result.stdout)
+                final_stage = {0: 'authenticated', 77: 'password_rejected', 78: 'otp_rejected',
+                               80: 'auth_rejected', 255: 'transport_failed'}[code]
+                self.assertEqual('MR_AUTH_STAGE:' + final_stage,
+                                 result.stdout.decode().splitlines()[-1])
+
+    def test_timeout_is_reported_without_ssh_transcript(self):
+        script = self.path/'login-short-timeout.exp'
+        script.write_text((BIN/'relay-login.exp').read_text().replace('set timeout 60', 'set timeout 1'))
+        result = subprocess.run(['expect', str(script), '/dev/null', str(self.totp), 'relay'],
+            input=b'test-password\n', env=dict(self.env, TEST_MODE='auth-timeout'),
+            capture_output=True, timeout=5)
+        self.assertEqual(79, result.returncode, result.stdout)
+        self.assertIn(b'MR_AUTH_STAGE:timeout', result.stdout)
+        self.assert_safe_stages(result.stdout)
+
+    def assert_safe_stages(self, output):
+        allowed = {'started', 'password_prompt', 'password_submitted', 'otp_prompt',
+                   'otp_submitted', 'authenticated', 'password_rejected', 'otp_rejected',
+                   'auth_rejected', 'transport_failed', 'timeout'}
+        lines = output.decode().splitlines()
+        self.assertIn('MR_AUTH_STAGE:started', lines)
+        for line in filter(None, lines):
+            if line == 'MR_AUTH_OTP_REQUEST': continue
+            self.assertTrue(line.startswith('MR_AUTH_STAGE:'), line)
+            self.assertIn(line.removeprefix('MR_AUTH_STAGE:'), allowed)
+
+    def test_publickey_succeeds_without_password(self):
+        result = subprocess.run(['expect', str(BIN/'relay-login.exp'), '/dev/null', str(self.totp), 'relay'],
+            input=b'\n', env=dict(self.env, TEST_MODE='publickey'), capture_output=True, timeout=5)
+        self.assertEqual(0, result.returncode, result.stdout)
+        self.assertIn(b'MR_AUTH_STAGE:authenticated', result.stdout)
+        self.assert_safe_stages(result.stdout)
+
+    def test_missing_credentials_and_unavailable_provider(self):
+        for password, provider, code in [(b'\n', self.totp, 81),
+                                         (b'test-password\n', self.path/'missing-provider', 82)]:
+            result = subprocess.run(['expect', str(BIN/'relay-login.exp'), '/dev/null', str(provider), 'relay'],
+                input=password, env=self.env, capture_output=True, timeout=5)
+            self.assertEqual(code, result.returncode, result.stdout)
+            self.assert_safe_stages(result.stdout)
+
+    def test_stdin_otp_requested_at_challenge_without_secret_output(self):
+        process = subprocess.Popen(['expect', str(BIN/'relay-login.exp'), '/dev/null',
+            str(self.path/'must-not-execute'), 'relay'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, env=dict(self.env, MOBILE_RELAY_OTP_STDIN='1', EXPECTED_OTP='654321'))
+        output = b''
+        try:
+            process.stdin.write(b'test-password\n'); process.stdin.flush()
+            deadline = time.monotonic() + 5
+            while b'MR_AUTH_OTP_REQUEST\n' not in output and time.monotonic() < deadline:
+                if select.select([process.stdout], [], [], .1)[0]:
+                    data = os.read(process.stdout.fileno(), 4096)
+                    if not data: break
+                    output += data
+            self.assertIn(b'MR_AUTH_STAGE:otp_prompt', output)
+            self.assertIn(b'MR_AUTH_OTP_REQUEST\n', output)
+            process.stdin.write(b'654321\n'); process.stdin.flush()
+            tail, _ = process.communicate(timeout=5)
+            output += tail
+            self.assertEqual(0, process.returncode, output)
+            self.assertNotIn(b'test-password', output)
+            self.assertNotIn(b'654321', output)
+            self.assert_safe_stages(output)
+        finally:
+            if process.poll() is None: process.kill(); process.communicate()
 
     def test_bastion_jump_and_interactive_handoff(self):
         self.bastion_session('success', 0, b'USER_INPUT=echo hello')

@@ -6,6 +6,21 @@ import org.junit.Assert;
 import org.junit.Test;
 
 public class RelayConnectionControllerTest {
+    @Test public void blockedManualAndBackgroundConnectionsShareTheSameGate() {
+        FakeStore store=new FakeStore();store.password="saved".toCharArray();FakeRunner runner=new FakeRunner();
+        Assert.assertEquals(RelayConnectionController.Outcome.AUTH_REJECTED,controller(store,runner).connectSaved("tester",true));
+        Assert.assertEquals(0,runner.calls);Assert.assertEquals(0,store.deleteCount);
+        runner.connected=true;
+        Assert.assertEquals(RelayConnectionController.Outcome.CONNECTED,controller(store,runner).connectSaved("tester",true));
+    }
+    @Test public void genericDenialNeverBecomesWrongPasswordOrDeletesCredentials() {
+        FakeStore store=new FakeStore();store.password="saved".toCharArray();FakeRunner runner=new FakeRunner();runner.result=RelayAuthenticator.Result.AUTH_REJECTED;
+        RelayConnectionController c=controller(store,runner);
+        Assert.assertEquals(RelayConnectionController.Outcome.AUTH_REJECTED,c.connectSaved("tester"));
+        Assert.assertEquals("auth_rejected",c.failureReason());Assert.assertEquals(0,store.deleteCount);
+        c.connectProvided("tester","new-candidate".toCharArray(),true);
+        Assert.assertArrayEquals("saved".toCharArray(),store.password);
+    }
     @Test public void diagnosticDistinguishesMissingAndRejectedPassword() {
         FakeStore store=new FakeStore();FakeRunner runner=new FakeRunner();runner.result=RelayAuthenticator.Result.REJECTED;
         RelayConnectionController c=controller(store,runner);c.connectSaved("tester");
@@ -72,7 +87,7 @@ public class RelayConnectionControllerTest {
     }
 
     @Test
-    public void rejectedSavedCredentialIsDeletedAndRequestsInput() {
+    public void rejectedSavedCredentialIsPreservedAndRequestsInput() {
         FakeStore store = new FakeStore();
         store.password = "expired".toCharArray();
         FakeRunner runner = new FakeRunner();
@@ -80,8 +95,8 @@ public class RelayConnectionControllerTest {
 
         Assert.assertEquals(RelayConnectionController.Outcome.NEEDS_CREDENTIAL,
             controller(store, runner).connectSaved("wujing03"));
-        Assert.assertNull(store.password);
-        Assert.assertEquals(1, store.deleteCount);
+        Assert.assertArrayEquals("expired".toCharArray(),store.password);
+        Assert.assertEquals(0, store.deleteCount);
     }
 
     @Test

@@ -4,6 +4,10 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.os.Looper;
 import android.widget.Spinner;
+import android.widget.CheckBox;
+import com.termux.app.mobile.OnboardingState;
+import com.termux.app.mobile.OnboardingStateRepository;
+import com.termux.app.mobile.runtime.RelayHealthProbe;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
@@ -41,6 +45,38 @@ public class PhoneKeyManagerActivityTest {
         assertTrue(ShadowToast.getTextOfLatestToast().contains("Windows PowerShell"));
     }
 
+    @Test public void publicKeyAndSshActionsAreDirectlyAvailableWithoutAnInstaller() {
+        open();
+        assertNull(tagged("phone_copy_installer"));
+        View publicKey = tagged("phone_copy_public_key");
+        View ssh = lifecycle.get().findViewById(com.termux.R.id.phone_key_copy_command);
+        assertSame(tagged("phone_step_prepare"), publicKey.getParent());
+        assertSame(tagged("phone_step_login"), ssh.getParent());
+        assertEquals(View.VISIBLE, ((View) publicKey.getParent()).getVisibility());
+        assertFalse(ssh.isEnabled()); // A fresh, unchecked connection cannot copy stale SSH parameters.
+        publicKey.performClick();
+        assertEquals(PhonePublicKeyHelper.unixCommand(), copied());
+    }
+
+    @Test public void dedicatedKeyCheckboxUpdatesThePreviewForBothComputerSystems() throws Exception {
+        new OnboardingStateRepository(RuntimeEnvironment.getApplication()).save(
+            new OnboardingState(OnboardingState.Step.COMPLETE, "tester", 0, true, true));
+        open();
+        java.lang.reflect.Field snapshot = PhoneKeyManagerActivity.class.getDeclaredField("lastSnapshot");
+        snapshot.setAccessible(true);
+        snapshot.set(lifecycle.get(), new RelayHealthProbe.Snapshot(RelayHealthProbe.State.HEALTHY, 44001));
+        CheckBox dedicated = (CheckBox) tagged("phone_dedicated_key");
+        assertFalse(dedicated.isChecked());
+        dedicated.performClick();
+        assertTrue(((TextView) tagged("phone_command_preview")).getText().toString().contains("-i ~/.ssh/id_vijay_phone"));
+        selection().setSelection(1);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(((TextView) tagged("phone_command_preview")).getText().toString().contains("-i \"$env:USERPROFILE/.ssh/id_vijay_phone\""));
+        dedicated.performClick();
+        assertFalse(((TextView) tagged("phone_command_preview")).getText().toString().contains(" -i "));
+        assertTrue(((TextView) tagged("phone_command_preview")).getText().toString().contains("-p 44001"));
+    }
+
     @Test public void computerSystemSelectionSurvivesClosingAndReopeningPage() {
         open(); selection().setSelection(1);
         Shadows.shadowOf(Looper.getMainLooper()).idle();
@@ -66,7 +102,8 @@ public class PhoneKeyManagerActivityTest {
         open(); selection().setSelection(1);
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         String[][] panels = {{"phone_login_details", "phone_toggle_login_details"},
-            {"phone_manual_config", "phone_toggle_manual"}, {"phone_recent_details", "phone_toggle_recent"}};
+            {"phone_key_management", "phone_toggle_key_management"}, {"phone_recent_details", "phone_toggle_recent"},
+            {"phone_help_details", "phone_toggle_help"}};
         for (String[] panel : panels) {
             assertEquals(View.GONE, tagged(panel[0]).getVisibility());
             tagged(panel[1]).performClick();
@@ -88,7 +125,6 @@ public class PhoneKeyManagerActivityTest {
     private Spinner selection() { return lifecycle.get().getWindow().getDecorView().findViewWithTag("phone_computer_system"); }
     private View tagged(String tag) { return lifecycle.get().getWindow().getDecorView().findViewWithTag(tag); }
     private void copyPublicKey() {
-        if (tagged("phone_manual_config").getVisibility() == View.GONE) tagged("phone_toggle_manual").performClick();
         tagged("phone_copy_public_key").performClick();
     }
     private String copied() {

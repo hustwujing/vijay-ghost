@@ -374,21 +374,21 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 provisioner.provision();
                 if (shortcut == null) provisioner.configureRelay(state.getAccount());
                 else provisioner.configureConnection(state.getAccount(), shortcut);
-                TotpConfiguration totp = new AndroidKeystoreTotpSecretStore(this).get(state.getAccount());
-                if (totp == null) throw new IllegalStateException("Missing TOTP configuration");
-                provisioner.writeEphemeralTotpCodes(
-                    TotpCodeWindow.create(totp, System.currentTimeMillis() / 1000L));
                 RelayConnectionController controller = new RelayConnectionController(
-                    credentialStore, new RelayAuthenticator());
+                    credentialStore, new RelayAuthenticator(this));
                 RelayConnectionController.Outcome outcome = password == null ?
-                    controller.connectSaved(state.getAccount()) :
+                    controller.connectSaved(state.getAccount(),new com.termux.app.mobile.runtime.ChannelControls(this).isAuthBlocked()) :
                     controller.connectProvided(state.getAccount(), password, save);
                 if (outcome != RelayConnectionController.Outcome.CONNECTED) {
+                    if(outcome!=RelayConnectionController.Outcome.ERROR)
+                        new com.termux.app.mobile.runtime.ChannelControls(this).blockAuth(controller.failureReason());
                     result = activity -> {
                         if (outcome == RelayConnectionController.Outcome.NEEDS_CREDENTIAL)
                             activity.showRelayCredentialDialog(shortcut);
                         else if(outcome==RelayConnectionController.Outcome.NEEDS_VERIFICATION)
                             activity.statusView.setText("动态口令未通过，请检查手机自动时间和口令配置，再更新登录凭证。");
+                        else if(outcome==RelayConnectionController.Outcome.AUTH_REJECTED)
+                            activity.statusView.setText("Relay 认证未通过，不能确定是密码错误。已保留凭据，请到连接诊断查看认证阶段。");
                         else activity.statusView.setText("Relay 登录失败，请确认公司 VPN 已开启，并在设置 → 连接诊断中检查原因。");
                     };
                     return;
@@ -396,7 +396,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 if (shortcut == null) {
                     result = activity -> {
                         activity.statusView.setText(R.string.mobile_relay_credential_verified);
-                        RelayTunnelService.ensureStarted(activity, true);
+                        RelayTunnelService.ensureStarted(activity, password!=null);
                     };
                     return;
                 }
@@ -414,7 +414,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
                     state.getAccount() + "|" + shortcut.getId() + "|" + shortcut.getType() +
                         "|" + shortcut.getHost() + "|" + shortcut.getUser());
                 result = activity -> {
-                    RelayTunnelService.ensureStarted(activity, true);
+                    RelayTunnelService.ensureStarted(activity, password!=null);
                     activity.startActivity(terminal);
                 };
                 }

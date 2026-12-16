@@ -12,12 +12,13 @@ public final class ConnectionDiagnostics {
         public boolean network,vpn,dns,tcp;
         public String reason="unknown";
         public RelayHealthProbe.Snapshot health;
+        public String authStages="";
         public String text() {
             return "vijay ghost 连接诊断\n"+ConnectionDiagnosis.message(reason)+
                 "\n\n网络："+(network?"可用":"不可用")+"\nVPN："+(vpn?"检测到（不代表公司路由可用）":"未检测到")+
                 "\nRelay 域名解析："+(dns?"成功":"未通过")+"\nRelay SSH 端口："+(tcp?"可达":"未通过")+
                 "\n手机回连："+(health!=null&&health.state==RelayHealthProbe.State.HEALTHY?"已验证":"未验证")+
-                "\n\n报告不包含账号、IP 地址、密码、密钥或终端内容。";
+                "\n\n最近一次独立认证阶段：\n"+authStages+"\n\n报告不包含账号、IP 地址、密码、密钥或终端内容。";
         }
     }
     public static Report run(Context context) {
@@ -28,6 +29,7 @@ public final class ConnectionDiagnostics {
             for(Network n:cm.getAllNetworks()){NetworkCapabilities c=cm.getNetworkCapabilities(n);if(c!=null&&c.hasTransport(NetworkCapabilities.TRANSPORT_VPN))r.vpn=true;}
         }
         r.health=new RelayHealthProbe().check();
+        r.authStages=AuthTrace.read();
         if(r.network){
             ExecutorService resolver=Executors.newSingleThreadExecutor(task->{Thread t=new Thread(task,"relay-dns-check");t.setDaemon(true);return t;});
             Future<InetAddress[]> addresses=resolver.submit(()->InetAddress.getAllByName("relay.bilibili.co"));

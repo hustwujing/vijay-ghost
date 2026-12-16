@@ -4,13 +4,14 @@ import org.junit.*;
 
 public class RelayMaintenanceTest {
     static final class Backend implements RelayMaintenance.Backend {
-        boolean healthy, repaired;
+        boolean healthy, repaired, reusable;
         int auths, repairs, resets;
         RelayMaintenance.Auth auth = RelayMaintenance.Auth.CONNECTED;
         public boolean healthy() { return healthy; }
         public RelayMaintenance.Auth connect() { auths++; return auth; }
         public void repair() { repairs++; healthy = repaired; }
         public void invalidate() { resets++; }
+        public boolean canReuse() { return reusable; }
     }
     @Test public void healthyChannelNeverReauthenticates() {
         Backend b = new Backend(); b.healthy = true;
@@ -56,5 +57,10 @@ public class RelayMaintenanceTest {
         m.tick(); Assert.assertEquals(1,b.resets);
         b.repaired=true; m.tick();
         Assert.assertEquals(RelayMaintenance.State.CONNECTED,m.state());
+    }
+    @Test public void reverseChannelFailureMustNotKillReusableTerminalMaster() {
+        Backend b=new Backend();b.reusable=true;
+        RelayMaintenance m=new RelayMaintenance(b);m.tick();m.tick();m.tick();
+        Assert.assertEquals(0,b.resets);
     }
 }
