@@ -7,12 +7,20 @@ import org.json.JSONObject;
 
 public final class TerminalPreferences {
     private final SharedPreferences prefs;
-    public TerminalPreferences(Context context) { prefs=context.getSharedPreferences("mobile_relay_terminal", Context.MODE_PRIVATE); }
+    private final java.io.File propertiesFile;
+    public TerminalPreferences(Context context) {
+        prefs=context.getSharedPreferences("mobile_relay_terminal", Context.MODE_PRIVATE);
+        propertiesFile=new java.io.File(context.getFilesDir(), "home/.termux/termux.properties");
+    }
     public TerminalSettingsData get() {
         return new TerminalSettingsData(prefs.getInt("fontSize",14), prefs.getString("shortcutKeys",TerminalSettingsData.DEFAULT_KEYS),
             prefs.getString("commands",""), prefs.getBoolean("remoteTmux",false));
     }
     public void save(TerminalSettingsData data) {
+        if (!data.shortcutKeys.equals(get().shortcutKeys)) {
+            try { NativeTerminalKeys.write(propertiesFile, data.shortcutKeys); }
+            catch (java.io.IOException error) { throw new IllegalArgumentException("无法保存终端快捷键配置", error); }
+        }
         prefs.edit().putInt("fontSize",data.fontSize).putString("shortcutKeys",data.shortcutKeys)
             .putString("commands",data.commands).putBoolean("remoteTmux",data.remoteTmux).apply();
     }

@@ -4,6 +4,10 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class TerminalSettingsDataTest {
+    @Test public void acceptsNativeKeyboardAndDrawerActions() {
+        assertArrayEquals(new String[]{"KEYBOARD", "DRAWER"},
+            new TerminalSettingsData(14, "KEYBOARD,DRAWER", "", false).keys());
+    }
     @Test public void preservesCommandsForInsertionWithoutEnter() {
         TerminalSettingsData data = new TerminalSettingsData(18, "TAB,ESC,LEFT", "git status\nls -la", true);
         assertArrayEquals(new String[]{"git status", "ls -la"}, data.commandList());

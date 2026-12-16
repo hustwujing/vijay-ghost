@@ -198,6 +198,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private static final int CONTEXT_MENU_HELP_ID = 7;
     private static final int CONTEXT_MENU_SETTINGS_ID = 8;
     private static final int CONTEXT_MENU_REPORT_ID = 9;
+    private static final int CONTEXT_MENU_COMMANDS_ID = 20;
+    private static final int CONTEXT_MENU_MOBILE_SETTINGS_ID = 21;
+    private static final int CONTEXT_MENU_SESSIONS_ID = 22;
 
     private static final String ARG_TERMINAL_TOOLBAR_TEXT_INPUT = "terminal_toolbar_text_input";
     private static final String ARG_ACTIVITY_RECREATED = "activity_recreated";
@@ -264,15 +267,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         setNewSessionButtonView();
 
         setToggleKeyboardView();
-        View relayKeyboard = findViewById(R.id.mobile_relay_keyboard);
-        relayKeyboard.setVisibility(mMobileRelayKeyboard ? View.VISIBLE : View.GONE);
         findViewById(R.id.mr_terminal_controls).setVisibility(mMobileRelayKeyboard ? View.VISIBLE : View.GONE);
         ((com.termux.app.mobile.ui.TunnelStatusView) findViewById(R.id.mr_terminal_tunnel)).setCompact(true);
-        relayKeyboard.setOnClickListener(view -> {
-            if (KeyboardUtils.isSoftKeyboardVisible(this))
-                KeyboardUtils.hideSoftKeyboard(this, mTerminalView);
-            else showMobileRelayKeyboard();
-        });
+        findViewById(R.id.mr_terminal_controls).setOnClickListener(v->findViewById(R.id.mr_terminal_tunnel).performClick());
         mTerminalProductivity = new com.termux.app.mobile.terminal.TerminalProductivity(this);
 
         registerForContextMenu(mTerminalView);
@@ -392,7 +389,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (!isMobileRelayCommand(intent)) return false;
         String command = intent.getStringExtra(EXTRA_MOBILE_RELAY_COMMAND);
         mMobileRelayKeyboard = intent.getBooleanExtra(EXTRA_MOBILE_RELAY_SHOW_KEYBOARD, false);
-        findViewById(R.id.mobile_relay_keyboard).setVisibility(mMobileRelayKeyboard ? View.VISIBLE : View.GONE);
         findViewById(R.id.mr_terminal_controls).setVisibility(mMobileRelayKeyboard ? View.VISIBLE : View.GONE);
         com.termux.app.mobile.ui.TunnelStatusView tunnel = findViewById(R.id.mr_terminal_tunnel);
         if (mMobileRelayKeyboard) tunnel.start(); else tunnel.stop();
@@ -430,8 +426,14 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         return true;
     }
 
-    public boolean consumeMobileControlKey() { return mMobileRelayKeyboard && mTerminalProductivity != null && mTerminalProductivity.consumeControl(); }
-    public boolean consumeMobileAltKey() { return mMobileRelayKeyboard && mTerminalProductivity != null && mTerminalProductivity.consumeAlt(); }
+    public void refreshNativeExtraKeys() {
+        if(mTermuxTerminalExtraKeys==null)return;
+        reloadProperties();
+        mTermuxTerminalExtraKeys.reload();
+        setTerminalToolbarHeight();
+        if(mExtraKeysView!=null)mExtraKeysView.reload(mTermuxTerminalExtraKeys.getExtraKeysInfo(),mTerminalToolbarDefaultHeight);
+        if(mMobileRelayKeyboard)getTerminalToolbarViewPager().setVisibility(View.VISIBLE);
+    }
     public boolean changeMobileFontSize(boolean increase) {
         if (!mMobileRelayKeyboard || mTerminalProductivity == null) return false;
         mTerminalProductivity.changeFont(increase); return true;
@@ -634,7 +636,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             mTermuxTerminalViewClient, mTermuxTerminalSessionActivityClient);
 
         final ViewPager terminalToolbarViewPager = getTerminalToolbarViewPager();
-        if (mPreferences.shouldShowTerminalToolbar()) terminalToolbarViewPager.setVisibility(View.VISIBLE);
+        if (mMobileRelayKeyboard || mPreferences.shouldShowTerminalToolbar()) terminalToolbarViewPager.setVisibility(View.VISIBLE);
 
         ViewGroup.LayoutParams layoutParams = terminalToolbarViewPager.getLayoutParams();
         mTerminalToolbarDefaultHeight = layoutParams.height;
@@ -756,6 +758,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         boolean autoFillEnabled = mTerminalView.isAutoFillEnabled();
 
         menu.add(Menu.NONE, CONTEXT_MENU_SELECT_URL_ID, Menu.NONE, R.string.action_select_url);
+        menu.add(Menu.NONE, CONTEXT_MENU_SESSIONS_ID, Menu.NONE, "切换会话");
+        menu.add(Menu.NONE, CONTEXT_MENU_COMMANDS_ID, Menu.NONE, "常用命令");
+        menu.add(Menu.NONE, CONTEXT_MENU_MOBILE_SETTINGS_ID, Menu.NONE, "终端设置");
         menu.add(Menu.NONE, CONTEXT_MENU_SHARE_TRANSCRIPT_ID, Menu.NONE, R.string.action_share_transcript);
         if (!DataUtils.isNullOrEmpty(mTerminalView.getStoredSelectedText()))
             menu.add(Menu.NONE, CONTEXT_MENU_SHARE_SELECTED_TEXT, Menu.NONE, R.string.action_share_selected_text);
@@ -784,6 +789,12 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         TerminalSession session = getCurrentSession();
 
         switch (item.getItemId()) {
+            case CONTEXT_MENU_SESSIONS_ID:
+                getDrawer().openDrawer(Gravity.LEFT);return true;
+            case CONTEXT_MENU_COMMANDS_ID:
+                if(mTerminalProductivity!=null)mTerminalProductivity.commands();return true;
+            case CONTEXT_MENU_MOBILE_SETTINGS_ID:
+                if(mTerminalProductivity!=null)mTerminalProductivity.settings();return true;
             case CONTEXT_MENU_SELECT_URL_ID:
                 mTermuxTerminalViewClient.showUrlSelection();
                 return true;

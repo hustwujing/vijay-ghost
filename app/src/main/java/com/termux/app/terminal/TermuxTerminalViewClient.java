@@ -322,12 +322,12 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
     @Override
     public boolean readControlKey() {
-        return mActivity.consumeMobileControlKey() || readExtraKeysSpecialButton(SpecialButton.CTRL) || mVirtualControlKeyDown;
+        return readExtraKeysSpecialButton(SpecialButton.CTRL) || mVirtualControlKeyDown;
     }
 
     @Override
     public boolean readAltKey() {
-        return mActivity.consumeMobileAltKey() || readExtraKeysSpecialButton(SpecialButton.ALT);
+        return readExtraKeysSpecialButton(SpecialButton.ALT);
     }
 
     @Override

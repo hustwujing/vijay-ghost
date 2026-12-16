@@ -17,9 +17,9 @@ public final class TerminalSettingsActivity extends AppCompatActivity {
         LinearLayout card=RelayUi.card(this); page.addView(card);
         EditText font=RelayUi.field(this,"8–32",String.valueOf(data.fontSize)); font.setInputType(2);
         RelayUi.label(card,"字体大小",font);
-        EditText keys=RelayUi.field(this,"ESC,TAB,CTRL,LEFT,DOWN,UP,RIGHT",data.shortcutKeys);
+        EditText keys=RelayUi.field(this,TerminalSettingsData.DEFAULT_KEYS,data.shortcutKeys);
         RelayUi.label(card,"快捷键顺序（英文逗号分隔）",keys);
-        RelayUi.space(card,8);card.addView(RelayUi.text(this,"支持 ESC、TAB、CTRL、ALT、LEFT、DOWN、UP、RIGHT、HOME、END、PGUP、PGDN",13,R.color.mr_secondary,false));
+        RelayUi.space(card,8);card.addView(RelayUi.text(this,"使用 Termux 原生快捷键，每行最多 9 个。支持 ESC、TAB、CTRL、ALT、LEFT、DOWN、UP、RIGHT、HOME、END、PGUP、PGDN、KEYBOARD、DRAWER。修改顺序后保存会更新 ~/.termux/termux.properties 的 extra-keys；只改字号会保留已有配置。",13,R.color.mr_secondary,false));
         EditText commands=RelayUi.field(this,"git status\nls -la",data.commands); commands.setSingleLine(false); commands.setMinLines(4);
         commands.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE|android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         RelayUi.label(card,"常用命令（每行一条，最多 20 条）",commands);
