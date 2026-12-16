@@ -34,7 +34,10 @@ public final class RelayScreens {
         LinearLayout tunnel=card(a);tunnel.setPadding(dp(a,18),dp(a,16),dp(a,18),dp(a,4));
         LinearLayout tunnelHeader=row(a);tunnelHeader.addView(text(a,"RELAY 通道",11,R.color.mr_secondary,true),new LinearLayout.LayoutParams(0,-2,1));
         tunnelHeader.addView(text(a,"查看详情  ›",11,R.color.mr_secondary,false));tunnel.addView(tunnelHeader);
-        TunnelStatusView status=new TunnelStatusView(a);status.setId(R.id.mr_tunnel);tunnel.addView(status,new LinearLayout.LayoutParams(-1,dp(a,100)));tunnel.setOnClickListener(v->status.performClick());home.addView(tunnel);
+        TunnelStatusView status=new TunnelStatusView(a);status.setId(R.id.mr_tunnel);tunnel.addView(status,new LinearLayout.LayoutParams(-1,dp(a,100)));
+        TextView purpose=text(a,"保持通道连通，已授权的其他设备才能通过 Relay 访问本手机。断开后会自动重连。",12,R.color.mr_secondary,false);
+        purpose.setPadding(0,0,0,dp(a,14));tunnel.addView(purpose);
+        tunnel.setOnClickListener(v->status.performClick());home.addView(tunnel);
         space(home,28);LinearLayout section=row(a);section.addView(text(a,"我的机器",18,R.color.mr_text,true),new LinearLayout.LayoutParams(0,-2,1));
         TextView count=text(a,"",13,R.color.mr_secondary,false);count.setId(R.id.mr_count);section.addView(count);home.addView(section);space(home,14);
         LinearLayout list=column(a);list.setId(R.id.mr_machine_list);home.addView(list);

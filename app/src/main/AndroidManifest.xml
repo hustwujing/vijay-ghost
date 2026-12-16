@@ -49,6 +49,8 @@
         android:theme="@style/Theme.TermuxApp.DayNight.DarkActionBar"
         tools:targetApi="m">
 
+        <service android:name=".app.mobile.runtime.RelayTunnelService" android:exported="false" />
+
         <activity
             android:name=".app.mobile.MobileRelayActivity"
             android:exported="true"

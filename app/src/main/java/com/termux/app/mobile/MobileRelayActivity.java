@@ -29,6 +29,8 @@ import com.termux.app.mobile.runtime.RuntimeProvisioner;
 import com.termux.app.mobile.runtime.PhoneSshAuthorizer;
 import com.termux.app.mobile.runtime.RuntimeReadiness;
 import com.termux.app.mobile.runtime.RuntimeSetup;
+import com.termux.app.mobile.runtime.RelayTunnelService;
+import com.termux.app.mobile.runtime.RelayConnectionLock;
 import com.termux.app.mobile.shortcut.ConnectionShortcut;
 import com.termux.app.mobile.shortcut.ConnectionShortcutRepository;
 import com.termux.app.mobile.sshkey.DeviceKeyRecoveryRequiredException;
@@ -165,6 +167,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
         connectionOperation.attach(this);
         if (state.isTotpConfigured() && !state.getAccount().isEmpty() && !provisioning &&
                 (state.needsRuntimeProvisioning() || !RuntimeReadiness.isReady())) configureRuntime(state);
+        else if (state.isComplete()) RelayTunnelService.ensureStarted(this, false);
         ((TunnelStatusView) findViewById(R.id.mr_tunnel)).start();
     }
 
@@ -357,6 +360,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
             Consumer<MobileRelayActivity> result = activity ->
                 activity.statusView.setText(R.string.mobile_relay_connect_failed);
             try {
+                synchronized (RelayConnectionLock.INSTANCE) {
                 OnboardingState state = stateRepository.load();
                 RuntimeProvisioner provisioner = new RuntimeProvisioner(this);
                 provisioner.provision();
@@ -380,7 +384,10 @@ public final class MobileRelayActivity extends AppCompatActivity {
                     return;
                 }
                 if (shortcut == null) {
-                    result = activity -> activity.statusView.setText(R.string.mobile_relay_credential_verified);
+                    result = activity -> {
+                        activity.statusView.setText(R.string.mobile_relay_credential_verified);
+                        RelayTunnelService.ensureStarted(activity, true);
+                    };
                     return;
                 }
                 if (shortcut.getType() == ConnectionShortcut.Type.SSH)
@@ -396,7 +403,11 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 terminal.putExtra(TermuxActivity.EXTRA_MOBILE_RELAY_CONNECTION_ID,
                     state.getAccount() + "|" + shortcut.getId() + "|" + shortcut.getType() +
                         "|" + shortcut.getHost() + "|" + shortcut.getUser());
-                result = activity -> activity.startActivity(terminal);
+                result = activity -> {
+                    RelayTunnelService.ensureStarted(activity, true);
+                    activity.startActivity(terminal);
+                };
+                }
             } catch (DeviceKeyRecoveryRequiredException recoveryRequired) {
                 result = MobileRelayActivity::showDeviceKeyRecoveryDialog;
             } catch (RuntimeException error) {
@@ -525,6 +536,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
                     setConnectionControlsEnabled(!CONNECTING.get());
                     findViewById(R.id.mobile_relay_terminal_button).setEnabled(true);
                     statusView.setText("连接环境已就绪，可以连接机器。");
+                    RelayTunnelService.ensureStarted(this, true);
                 });
             } catch (RuntimeException error) {
                 runOnUiThread(() -> {

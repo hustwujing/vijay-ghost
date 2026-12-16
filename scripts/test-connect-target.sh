@@ -54,7 +54,7 @@ stage_key
 bash "$script_dir/connect-target" gpu-1
 test "$(<"$test_root/enroll-args")" = "gpu-1 $runtime_root/config/mobile-relay/targets/gpu-1.conf $state_dir/device-id_ed25519.pub"
 test ! -e "$state_dir/device-id_ed25519"
-test "$(<"$test_root/tunnel-args")" = start
+test ! -e "$test_root/tunnel-args"
 
 stage_key
 if FAKE_ENROLL_EXIT=23 bash "$script_dir/connect-target" gpu-1; then

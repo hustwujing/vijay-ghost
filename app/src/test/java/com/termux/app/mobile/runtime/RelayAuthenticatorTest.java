@@ -72,6 +72,14 @@ public class RelayAuthenticatorTest {
             new String(Files.readAllBytes(output.toPath()), StandardCharsets.UTF_8));
     }
 
+    @Test public void otpRejectionIsNotRetriedAsANetworkFailure() throws Exception {
+        File relay = executable("otp-reject", "#!/bin/sh\nread ignored\nexit 78\n");
+        File ssh = executable("offline", "#!/bin/sh\nexit 1\n");
+        RelayAuthenticator.ProcessRunner runner = new RelayAuthenticator.ProcessRunner(
+            relay, ssh, temporary.newFile("config"), new HashMap<>());
+        Assert.assertEquals("VERIFICATION_REQUIRED", runner.authenticate("synthetic".toCharArray()).name());
+    }
+
     private File executable(String name, String body) throws Exception {
         File file = temporary.newFile(name);
         Files.write(file.toPath(), body.getBytes(StandardCharsets.UTF_8));

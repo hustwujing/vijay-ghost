@@ -117,6 +117,9 @@ public final class RuntimeProvisioner {
             "  User " + relayAccount + "\n" +
             "  ControlMaster auto\n" +
             "  ControlPersist 8h\n" +
+            "  ServerAliveInterval 15\n" +
+            "  ServerAliveCountMax 3\n" +
+            "  TCPKeepAlive yes\n" +
             "  ControlPath ~/.ssh/sockets/%r@%h:%p\n" +
             "  IdentityFile ~/.ssh/id_ed25519\n" +
             "  StrictHostKeyChecking accept-new\n";
@@ -301,7 +304,8 @@ public final class RuntimeProvisioner {
         private int run(String action) {
             if (!command.isFile()) return 127;
             try {
-                ProcessBuilder builder = new ProcessBuilder(command.getAbsolutePath(), action)
+                ProcessBuilder builder = new ProcessBuilder(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + "/timeout",
+                    "-k", "3s", "15s", command.getAbsolutePath(), action)
                     .directory(TermuxConstants.TERMUX_HOME_DIR)
                     .redirectErrorStream(true);
                 builder.environment().putAll(termuxCommandEnvironment());

@@ -28,7 +28,7 @@
     },
     {
       "path": "bin/connect-target",
-      "sha256": "2a708b4d587a42c9aa3c9358d30b79e4da489d0216a576bcc87ee077ec3a96ab",
+      "sha256": "0d33408253094ba537fdf96397dc405135ec9934502983b5189a4a636a61204e",
       "executable": true
     },
     {
@@ -58,7 +58,7 @@
     },
     {
       "path": "bin/connect-bastion",
-      "sha256": "9b8ad17a15b55a8304ec155c72da1bc3b99129d607d4e642ab3b4182a1c392e9",
+      "sha256": "d04e481afcd3a01b714e4d49120a030b7a9b7e111bcea50ac4d68ed3a116cae7",
       "executable": true
     },
     {

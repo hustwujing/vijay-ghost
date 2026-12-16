@@ -16,11 +16,12 @@ import java.util.concurrent.TimeUnit;
 
 public final class RelayAuthenticator {
 
-    public enum Result { CONNECTED, REJECTED, ERROR }
+    public enum Result { CONNECTED, REJECTED, VERIFICATION_REQUIRED, ERROR }
 
     public interface Runner {
         boolean isConnected();
         Result authenticate(char[] password);
+        default void disconnect() { }
     }
 
     private final Runner runner;
@@ -36,6 +37,7 @@ public final class RelayAuthenticator {
     public RelayAuthenticator(Runner runner) { this.runner = runner; }
 
     public boolean isConnected() { return runner.isConnected(); }
+    public void disconnect() { runner.disconnect(); }
 
     public Result ensureConnected(char[] password) {
         if (runner.isConnected()) return Result.CONNECTED;
@@ -111,6 +113,7 @@ public final class RelayAuthenticator {
                     return Result.ERROR;
                 }
                 if (process.exitValue() == 77) return Result.REJECTED;
+                if (process.exitValue() == 78) return Result.VERIFICATION_REQUIRED;
                 return process.exitValue() == 0 && check(verificationSocket) ? Result.CONNECTED : Result.ERROR;
             } catch (Exception error) {
                 if (error instanceof InterruptedException) Thread.currentThread().interrupt();
@@ -125,7 +128,8 @@ public final class RelayAuthenticator {
         private void closeVerificationMaster(File socket) {
             Process cleanup = null;
             try {
-                cleanup = start(process(ssh.getAbsolutePath(), "-F", config.getAbsolutePath(),
+                cleanup = start(socket == null ? process(ssh.getAbsolutePath(), "-F", config.getAbsolutePath(), "-O", "exit", "relay") :
+                    process(ssh.getAbsolutePath(), "-F", config.getAbsolutePath(),
                     "-S", socket.getAbsolutePath(), "-O", "exit", "relay"));
                 cleanup.getOutputStream().close();
                 waitForExit(cleanup, 5);
@@ -135,6 +139,8 @@ public final class RelayAuthenticator {
                 if (cleanup != null) cleanup.destroy();
             }
         }
+
+        @Override public void disconnect() { closeVerificationMaster(null); }
 
         private ProcessBuilder process(String... command) {
             ProcessBuilder builder = new ProcessBuilder(command);

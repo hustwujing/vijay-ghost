@@ -1,0 +1,60 @@
+package com.termux.app.mobile.runtime;
+
+import org.junit.*;
+
+public class RelayMaintenanceTest {
+    static final class Backend implements RelayMaintenance.Backend {
+        boolean healthy, repaired;
+        int auths, repairs, resets;
+        RelayMaintenance.Auth auth = RelayMaintenance.Auth.CONNECTED;
+        public boolean healthy() { return healthy; }
+        public RelayMaintenance.Auth connect() { auths++; return auth; }
+        public void repair() { repairs++; healthy = repaired; }
+        public void invalidate() { resets++; }
+    }
+    @Test public void healthyChannelNeverReauthenticates() {
+        Backend b = new Backend(); b.healthy = true;
+        RelayMaintenance m = new RelayMaintenance(b);
+        Assert.assertEquals(15, m.tick());
+        Assert.assertEquals(0, b.auths);
+        Assert.assertEquals(RelayMaintenance.State.CONNECTED, m.state());
+    }
+    @Test public void disconnectedChannelIsEstablishedWithoutMachineSelection() {
+        Backend b = new Backend(); b.repaired = true;
+        RelayMaintenance m = new RelayMaintenance(b);
+        m.tick();
+        Assert.assertEquals(1, b.auths); Assert.assertEquals(1, b.repairs);
+        Assert.assertEquals(RelayMaintenance.State.CONNECTED, m.state());
+        b.healthy = false;
+        m.tick();
+        Assert.assertEquals(2, b.repairs);
+    }
+    @Test public void retryBackoffIsBoundedAndResetsAfterRecovery() {
+        Backend b = new Backend(); b.auth = RelayMaintenance.Auth.RETRY;
+        RelayMaintenance m = new RelayMaintenance(b);
+        for (int delay : new int[]{15,30,60,120,240,300,300}) Assert.assertEquals(delay, m.tick());
+        b.healthy = true; Assert.assertEquals(15, m.tick());
+        b.healthy = false; Assert.assertEquals(15, m.tick());
+    }
+    @Test public void rejectedCredentialSuspendsRetriesUntilExplicitUpdate() {
+        Backend b = new Backend(); b.auth = RelayMaintenance.Auth.CREDENTIAL_REQUIRED;
+        RelayMaintenance m = new RelayMaintenance(b);
+        m.tick(); m.tick(); m.tick();
+        Assert.assertEquals(1, b.auths); Assert.assertEquals(0, b.repairs);
+        Assert.assertEquals(RelayMaintenance.State.CREDENTIAL_REQUIRED, m.state());
+        m.credentialsChanged(); b.auth = RelayMaintenance.Auth.CONNECTED; b.repaired = true;
+        m.tick(); Assert.assertEquals(RelayMaintenance.State.CONNECTED, m.state());
+    }
+    @Test public void forwardingSuccessWithoutVerifiedHealthIsNotGreen() {
+        Backend b = new Backend();
+        RelayMaintenance m = new RelayMaintenance(b); m.tick();
+        Assert.assertEquals(RelayMaintenance.State.RETRYING, m.state());
+    }
+    @Test public void repeatedFailedRepairsDiscardStaleMasterInsteadOfLoopingForever() {
+        Backend b = new Backend(); RelayMaintenance m = new RelayMaintenance(b);
+        m.tick(); Assert.assertEquals(0,b.resets);
+        m.tick(); Assert.assertEquals(1,b.resets);
+        b.repaired=true; m.tick();
+        Assert.assertEquals(RelayMaintenance.State.CONNECTED,m.state());
+    }
+}

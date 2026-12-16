@@ -6,7 +6,7 @@ import java.util.Arrays;
 
 public final class RelayConnectionController {
 
-    public enum Outcome { CONNECTED, NEEDS_CREDENTIAL, ERROR }
+    public enum Outcome { CONNECTED, NEEDS_CREDENTIAL, NEEDS_VERIFICATION, ERROR }
 
     private final RelayCredentialStore store;
     private final RelayAuthenticator authenticator;
@@ -44,6 +44,7 @@ public final class RelayConnectionController {
                 store.delete(account);
                 return Outcome.NEEDS_CREDENTIAL;
             }
+            if (result == RelayAuthenticator.Result.VERIFICATION_REQUIRED) return Outcome.NEEDS_VERIFICATION;
             return Outcome.ERROR;
         } finally {
             Arrays.fill(working, '\0');
@@ -52,6 +53,7 @@ public final class RelayConnectionController {
 
     private Outcome map(String account, RelayAuthenticator.Result result, boolean hadCredential) {
         if (result == RelayAuthenticator.Result.CONNECTED) return Outcome.CONNECTED;
+        if (result == RelayAuthenticator.Result.VERIFICATION_REQUIRED) return Outcome.NEEDS_VERIFICATION;
         if (result == RelayAuthenticator.Result.REJECTED) {
             if (hadCredential) store.delete(account);
             return Outcome.NEEDS_CREDENTIAL;

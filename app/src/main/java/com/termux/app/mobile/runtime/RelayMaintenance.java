@@ -1,0 +1,39 @@
+package com.termux.app.mobile.runtime;
+
+/** Single-worker maintenance policy. Green is derived only from a verified round trip. */
+public final class RelayMaintenance {
+    public enum Auth { CONNECTED, RETRY, CREDENTIAL_REQUIRED }
+    public enum State { CONNECTING, CONNECTED, RETRYING, CREDENTIAL_REQUIRED }
+    public interface Backend {
+        boolean healthy();
+        Auth connect();
+        void repair();
+        void invalidate();
+    }
+    private final Backend backend;
+    private State state = State.CONNECTING;
+    private int failures;
+    private int failedRepairs;
+    private boolean blocked;
+    public RelayMaintenance(Backend backend) { this.backend = backend; }
+    public State state() { return state; }
+    public void credentialsChanged() { blocked = false; failures = 0; }
+    public int tick() {
+        try {
+            if (backend.healthy()) { state = State.CONNECTED; failures = 0; failedRepairs = 0; return 15; }
+            if (blocked) { state = State.CREDENTIAL_REQUIRED; return 15; }
+            state = State.CONNECTING;
+            Auth auth = backend.connect();
+            if (auth == Auth.CREDENTIAL_REQUIRED) {
+                blocked = true; state = State.CREDENTIAL_REQUIRED; return 15;
+            }
+            if (auth == Auth.CONNECTED) {
+                backend.repair();
+                if (backend.healthy()) { state = State.CONNECTED; failures = 0; failedRepairs = 0; return 15; }
+                if (++failedRepairs >= 2) { backend.invalidate(); failedRepairs = 0; }
+            }
+        } catch (RuntimeException unavailable) { /* Surface a stable, non-secret status. */ }
+        state = State.RETRYING;
+        return Math.min(300, 15 << Math.min(failures++, 5));
+    }
+}

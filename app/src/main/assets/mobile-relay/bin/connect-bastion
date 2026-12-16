@@ -12,8 +12,5 @@ if ! ssh -F "$config" -O check relay >/dev/null 2>&1; then
   echo 'Relay 连接已断开，请返回主界面重新连接。' >&2
   exit 69
 fi
-# Retain the phone reverse connection, but do not block bastion access if forwarding is unavailable.
-if ! "$script_dir/phone-tunnel" start >/dev/null; then
-  echo '手机反向通道暂不可用，继续连接堡垒机。' >&2
-fi
+# Reverse forwarding is maintained independently by the Android foreground service.
 exec expect "$script_dir/bastion-session.exp" "$config" "$machine"
