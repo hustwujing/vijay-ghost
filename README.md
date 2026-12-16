@@ -1,6 +1,8 @@
 # vijay ghost
 
-vijay ghost（原 Mobile Relay）是基于官方 Termux 的内部 Android fork，用单个 APK 完成公司动态口令注册、Relay 反向 SSH 隧道配置、开机恢复和高级终端访问。
+vijay ghost（原 Mobile Relay）是基于官方 Termux 的 Android SSH 客户端，用单个 APK 完成动态口令注册、Relay 反向 SSH 隧道配置、开机恢复和高级终端访问。当前登录与 Relay 适配面向已有的公司服务，使用相关功能需要对应账号和网络访问权限。
+
+项目仓库：[hustwujing/vijay-ghost](https://github.com/hustwujing/vijay-ghost)。基于 [termux/termux-app](https://github.com/termux/termux-app) 开发，保留上游许可证及版权说明。
 
 > vijay ghost 使用独立包名 `com.vghost`，可与现有 Termux 共存，不需要卸载或清除 Termux。首次安装独立版需要重新配置，两个 App 的账号、密钥和文件互不共享。内置 SSH、Python、tmux 运行时随 APK 更新；请在原 Termux 中使用 `pkg`/`apt` 安装其他软件，独立版不兼容官方 Termux 软件包及插件。手机回连服务使用本机 8023 端口，避免占用 Termux 默认的 8022。
 
@@ -18,7 +20,8 @@ bootstrap 在构建期预装 `openssh`、`autossh`、`tmux`、`expect`、Python�
 ## 安全
 
 - TOTP seed 使用 Android Keystore 的 AES/GCM 密钥加密，不写入 Termux HOME。
-- 用户勾选后，AD 密码使用独立 Android Keystore 密钥加密保存。Relay 连接失效时自动认证；密码被拒绝时要求重新填写，网络或验证码失败不会误删密码。可在首页更新或删除保存的密码。
+- 用户勾选后，AD 密码使用独立 Android Keystore 密钥加密保存。Relay 连接失效时自动认证；认证被拒绝会暂停自动尝试并保留已保存密码。普通权限拒绝不被直接判定为密码错误。可在设置中更新或明确删除密码。
+- 动态口令在收到认证提示时生成；诊断仅记录固定的认证阶段和时间，不记录密码、口令或密钥。独立登录验证使用临时连接，不打断已有终端。
 - WebView 只允许 Dashboard、biliapi 和企微 OAuth 的固定 HTTPS 主机。
 - 发布签名材料只能放在 CI secret 或离线签名环境，禁止提交到仓库。
 
