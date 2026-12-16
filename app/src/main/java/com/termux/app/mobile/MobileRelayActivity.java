@@ -27,6 +27,8 @@ import com.termux.app.mobile.runtime.RelayConnectionController;
 import com.termux.app.mobile.phonekey.PhoneKeyManagerActivity;
 import com.termux.app.mobile.runtime.RuntimeProvisioner;
 import com.termux.app.mobile.runtime.PhoneSshAuthorizer;
+import com.termux.app.mobile.runtime.RuntimeReadiness;
+import com.termux.app.mobile.runtime.RuntimeSetup;
 import com.termux.app.mobile.shortcut.ConnectionShortcut;
 import com.termux.app.mobile.shortcut.ConnectionShortcutRepository;
 import com.termux.app.mobile.sshkey.DeviceKeyRecoveryRequiredException;
@@ -161,7 +163,8 @@ public final class MobileRelayActivity extends AppCompatActivity {
         setConnectionControlsEnabled(!CONNECTING.get());
         if (CONNECTING.get()) statusView.setText(R.string.mobile_relay_connecting);
         connectionOperation.attach(this);
-        if (state.needsRuntimeProvisioning() && !provisioning) configureRuntime(state);
+        if (state.isTotpConfigured() && !state.getAccount().isEmpty() && !provisioning &&
+                (state.needsRuntimeProvisioning() || !RuntimeReadiness.isReady())) configureRuntime(state);
         ((TunnelStatusView) findViewById(R.id.mr_tunnel)).start();
     }
 
@@ -222,7 +225,9 @@ public final class MobileRelayActivity extends AppCompatActivity {
             state.getAccount() : "账号尚未配置");
         ((TextView) getWindow().getDecorView().findViewWithTag("account_configuration")).setText(
             ready ? "已配置 · 动态口令已绑定" : "完成设置后即可连接你的机器");
-        setupButton.setText(ready ? "重新配置账号" : "连接公司账号");
+        setupButton.setText(ready ? "重新配置账号" : state.isTotpConfigured() ? "重试准备环境" : "连接公司账号");
+        ((Button) findViewById(R.id.mr_setup_primary)).setText(
+            state.isTotpConfigured() && !ready ? "重试准备环境" : "连接公司账号");
         statusView.setText("");
     }
 
@@ -335,6 +340,11 @@ public final class MobileRelayActivity extends AppCompatActivity {
     }
 
     private void connect(@Nullable ConnectionShortcut shortcut, @Nullable char[] password, boolean save) {
+        if (!RuntimeReadiness.isReady()) {
+            if (password != null) Arrays.fill(password, '\0');
+            configureRuntime(stateRepository.load());
+            return;
+        }
         if (!connectionOperation.begin()) {
             if (password != null) Arrays.fill(password, '\0');
             return;
@@ -494,23 +504,34 @@ public final class MobileRelayActivity extends AppCompatActivity {
     private void configureRuntime(OnboardingState state) {
         if (provisioning) return;
         provisioning = true;
+        // Migrate older false COMPLETE records without changing credentials or shortcuts.
+        stateRepository.save(new OnboardingState(OnboardingState.Step.RUNTIME,
+            state.getAccount(), 0, state.isTotpConfigured(), false));
+        renderState(stateRepository.load());
+        renderShortcuts();
+        setConnectionControlsEnabled(false);
         statusView.setText(R.string.mobile_relay_provisioning);
+        findViewById(R.id.mobile_relay_terminal_button).setEnabled(false);
         new Thread(() -> {
             try {
-                RuntimeProvisioner provisioner = new RuntimeProvisioner(this);
-                provisioner.provision();
-                new PhoneSshAuthorizer().ensurePolicy();
-                provisioner.configure(state.getAccount(), 0);
+                new RuntimeSetup(this).prepare(state.getAccount());
                 stateRepository.save(new OnboardingState(OnboardingState.Step.COMPLETE,
                     state.getAccount(), 0, true, true));
                 runOnUiThread(() -> {
                     provisioning = false;
+                    if (isFinishing() || isDestroyed()) return;
                     renderState(stateRepository.load());
                     renderShortcuts();
+                    setConnectionControlsEnabled(!CONNECTING.get());
+                    findViewById(R.id.mobile_relay_terminal_button).setEnabled(true);
+                    statusView.setText("连接环境已就绪，可以连接机器。");
                 });
             } catch (RuntimeException error) {
                 runOnUiThread(() -> {
                     provisioning = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    setConnectionControlsEnabled(!CONNECTING.get());
+                    findViewById(R.id.mobile_relay_terminal_button).setEnabled(true);
                     statusView.setText(R.string.mobile_relay_provision_failed);
                 });
             }

@@ -52,8 +52,8 @@ android {
         applicationId "com.vghost"
         minSdkVersion 24
         targetSdkVersion project.properties.targetSdkVersion.toInteger()
-        versionCode 3
-        versionName "0.1.2"
+        versionCode 4
+        versionName "0.1.3"
 
         if (appVersionName) versionName = appVersionName
         validateVersionName(versionName)

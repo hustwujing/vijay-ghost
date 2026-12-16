@@ -18,8 +18,13 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowAlertDialog;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 28)
+@Config(sdk = 28, shadows = MobileRelayActivityTest.ReadyRuntime.class)
 public class MobileRelayActivityTest {
+    // These existing screen tests explicitly model an already prepared installation.
+    @org.robolectric.annotation.Implements(com.termux.app.mobile.runtime.RuntimeReadiness.class)
+    public static class ReadyRuntime {
+        @org.robolectric.annotation.Implementation public static boolean isReady() { return true; }
+    }
 
     @Test public void expiredSecretClipboardIsRetriedWhenWindowRegainsFocus() {
         MobileRelayActivity activity = Robolectric.buildActivity(MobileRelayActivity.class).setup().get();

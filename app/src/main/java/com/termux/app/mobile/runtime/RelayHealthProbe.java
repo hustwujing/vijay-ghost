@@ -10,7 +10,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Public health metadata only. Never decrypts credentials or changes a tunnel. */
 public final class RelayHealthProbe {
-    public enum State { CHECKING, OFFLINE, PARTIAL, HEALTHY }
+    public enum State { CHECKING, OFFLINE, PARTIAL, HEALTHY, RUNTIME_UNAVAILABLE }
     public static final class Snapshot {
         public final State state;
         public final int port;
@@ -28,6 +28,7 @@ public final class RelayHealthProbe {
             int port = data.optInt("port", 0);
             if (port < 0 || port > 65535) return new Snapshot(State.PARTIAL, 0);
             String state = data.optString("state");
+            if ("runtime_unavailable".equals(state)) return new Snapshot(State.RUNTIME_UNAVAILABLE, 0);
             if ("healthy".equals(state) && port > 0 && "verified".equals(data.optString("reason")))
                 return new Snapshot(State.HEALTHY, port);
             return new Snapshot("offline".equals(state) ? State.OFFLINE : State.PARTIAL, port);
@@ -38,6 +39,7 @@ public final class RelayHealthProbe {
         Process process = null;
         try {
             File command = new File(TermuxConstants.TERMUX_HOME_DIR, ".local/bin/relay-health");
+            if (!RuntimeReadiness.isReady()) return new Snapshot(State.RUNTIME_UNAVAILABLE, 0);
             if (!command.isFile()) return new Snapshot(State.OFFLINE, 0);
             ProcessBuilder builder = new ProcessBuilder(command.getAbsolutePath()).redirectErrorStream(true);
             builder.environment().putAll(RuntimeProvisioner.termuxCommandEnvironment());

@@ -63,8 +63,8 @@
     <string name="mobile_relay_relay_port_title">Relay 为手机分配的端口</string>
     <string name="mobile_relay_apply">应用</string>
     <string name="mobile_relay_invalid_port">端口必须是 1–65535</string>
-    <string name="mobile_relay_provisioning">正在安装并启动运行环境…</string>
-    <string name="mobile_relay_provision_failed">运行环境安装失败，请打开高级终端查看日志</string>
+    <string name="mobile_relay_provisioning">正在准备连接环境，首次可能需要一分钟…</string>
+    <string name="mobile_relay_provision_failed">连接环境准备失败，请点击“重试准备环境”。账号和密钥已保留。</string>
 
     <string name="enrollment_title">公司动态口令注册</string>
     <string name="enrollment_account_hint">AD 账号</string>

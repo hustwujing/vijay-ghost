@@ -28,7 +28,7 @@ public final class TunnelStatusView extends View {
     public void setSnapshot(RelayHealthProbe.Snapshot value){snapshot=value;updateDescription();invalidate();}
     public RelayHealthProbe.State getState(){return snapshot.state;}
     private String label(){
-        switch(snapshot.state){case HEALTHY:return "通道已连通";case CHECKING:return "正在检查";case PARTIAL:return "通道待恢复";default:return "尚未连接";}
+        switch(snapshot.state){case HEALTHY:return "通道已连通";case CHECKING:return "正在检查";case PARTIAL:return "通道待恢复";case RUNTIME_UNAVAILABLE:return "运行环境未就绪";default:return "尚未连接";}
     }
     private void updateDescription(){setContentDescription("Relay："+label()+"，点按查看详情");}
     private int tint(){
@@ -67,6 +67,7 @@ public final class TunnelStatusView extends View {
     }
     private void showDetails(){
         String detail=snapshot.state==RelayHealthProbe.State.HEALTHY?"已通过 Relay 验证到本手机的回连通道。":
+            snapshot.state==RelayHealthProbe.State.RUNTIME_UNAVAILABLE?"连接组件尚未准备完成。请等待初始化；若准备失败，可返回设置点击“重试准备环境”。无需重新注册账号。":
             snapshot.state==RelayHealthProbe.State.CHECKING?"正在检查连接，请稍候。":
             "通道尚未通过检查。连接一台机器可建立通道，也可以稍后重新检查。";
         if(snapshot.port>0)detail+="\n\nRelay 端口  "+snapshot.port;
