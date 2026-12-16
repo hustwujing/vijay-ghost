@@ -15,9 +15,14 @@ public final class RelayHealthProbe {
         public final State state;
         public final int port;
         public final long checkedAt;
+        public final String reason;
         public Snapshot(State state, int port) {
+            this(state,port,state==State.RUNTIME_UNAVAILABLE?"runtime_missing":state==State.HEALTHY?"verified":"relay_unavailable");
+        }
+        public Snapshot(State state,int port,String reason) {
             this.state = state;
             this.port = port;
+            this.reason = safeReason(reason);
             this.checkedAt = System.currentTimeMillis();
         }
     }
@@ -30,9 +35,14 @@ public final class RelayHealthProbe {
             String state = data.optString("state");
             if ("runtime_unavailable".equals(state)) return new Snapshot(State.RUNTIME_UNAVAILABLE, 0);
             if ("healthy".equals(state) && port > 0 && "verified".equals(data.optString("reason")))
-                return new Snapshot(State.HEALTHY, port);
-            return new Snapshot("offline".equals(state) ? State.OFFLINE : State.PARTIAL, port);
+                return new Snapshot(State.HEALTHY, port,"verified");
+            return new Snapshot("offline".equals(state) ? State.OFFLINE : State.PARTIAL, port,data.optString("reason"));
         } catch (Exception invalid) { return new Snapshot(State.PARTIAL, 0); }
+    }
+
+    private static String safeReason(String reason) {
+        if(reason==null)return "unknown";
+        switch(reason){case "runtime_missing":case "verified":case "relay_unavailable":case "forward_unavailable":case "verification_failed":case "timeout":case "listener_start_failed":return reason;default:return "unknown";}
     }
 
     public Snapshot check() {
@@ -40,6 +50,8 @@ public final class RelayHealthProbe {
         try {
             File command = new File(TermuxConstants.TERMUX_HOME_DIR, ".local/bin/relay-health");
             if (!RuntimeReadiness.isReady()) return new Snapshot(State.RUNTIME_UNAVAILABLE, 0);
+            if(new File(TermuxConstants.TERMUX_HOME_DIR,".local/state/mobile-relay/listener-error").isFile())
+                return new Snapshot(State.PARTIAL,0,"listener_start_failed");
             if (!command.isFile()) return new Snapshot(State.OFFLINE, 0);
             ProcessBuilder builder = new ProcessBuilder(command.getAbsolutePath()).redirectErrorStream(true);
             builder.environment().putAll(RuntimeProvisioner.termuxCommandEnvironment());

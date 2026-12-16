@@ -22,23 +22,26 @@ public final class TunnelStatusView extends View {
     private final TunnelMonitor monitor=new TunnelMonitor();
     private RelayHealthProbe.Snapshot snapshot=new RelayHealthProbe.Snapshot(RelayHealthProbe.State.CHECKING,0);
     private boolean compact,active;
+    private final Runnable countdown=new Runnable(){public void run(){if(!active)return;updateDescription();invalidate();postDelayed(this,1000);}};
     public TunnelStatusView(Context c){this(c,null);}
     public TunnelStatusView(Context c,AttributeSet a){super(c,a);setClickable(true);setFocusable(true);setOnClickListener(v->showDetails());updateDescription();}
     public void setCompact(boolean value){compact=value;invalidate();}
-    public void start(){if(active)return;active=true;monitor.start(this::setSnapshot);}
-    public void stop(){active=false;monitor.stop();}
+    public void start(){if(active)return;active=true;monitor.start(this::setSnapshot);post(countdown);}
+    public void stop(){active=false;monitor.stop();removeCallbacks(countdown);}
     public void setSnapshot(RelayHealthProbe.Snapshot value){snapshot=value;updateDescription();invalidate();}
     public RelayHealthProbe.State getState(){return snapshot.state;}
     private String label(){
+        if(RelayTunnelService.isPaused(getContext()))return "回连已暂停";
         if(snapshot.state!=RelayHealthProbe.State.HEALTHY && snapshot.state!=RelayHealthProbe.State.RUNTIME_UNAVAILABLE){
             RelayMaintenance.State maintenance=RelayTunnelService.currentState();
             if(maintenance==RelayMaintenance.State.CREDENTIAL_REQUIRED)return "需要登录凭证";
-            if(maintenance==RelayMaintenance.State.CONNECTING || maintenance==RelayMaintenance.State.RETRYING)return "正在自动重连";
+            if(maintenance==RelayMaintenance.State.CONNECTING || maintenance==RelayMaintenance.State.RETRYING)return RelayTunnelService.retrySeconds()>0?RelayTunnelService.retrySeconds()+" 秒后重试":"正在自动重连";
         }
         switch(snapshot.state){case HEALTHY:return "通道已连通";case CHECKING:return "正在检查";case PARTIAL:return "通道待恢复";case RUNTIME_UNAVAILABLE:return "运行环境未就绪";default:return "尚未连接";}
     }
     private void updateDescription(){setContentDescription("Relay："+label()+"，点按查看详情");}
     private int tint(){
+        if(RelayTunnelService.isPaused(getContext()))return RelayUi.color(getContext(),R.color.mr_secondary);
         if(snapshot.state!=RelayHealthProbe.State.HEALTHY && snapshot.state!=RelayHealthProbe.State.RUNTIME_UNAVAILABLE){
             RelayMaintenance.State maintenance=RelayTunnelService.currentState();
             if(maintenance==RelayMaintenance.State.CREDENTIAL_REQUIRED)return RelayUi.color(getContext(),R.color.mr_orange);
@@ -53,7 +56,7 @@ public final class TunnelStatusView extends View {
         paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(compact?1.7f:2);paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setColor(compact?0xFF455166:RelayUi.color(getContext(),R.color.mr_border));
         canvas.drawLine(left+12,y,right-12,y,paint);
-        boolean flowing=snapshot.state==RelayHealthProbe.State.HEALTHY;
+        boolean flowing=snapshot.state==RelayHealthProbe.State.HEALTHY&&!RelayTunnelService.isPaused(getContext());
         boolean probing=snapshot.state==RelayHealthProbe.State.CHECKING ||
             (!flowing && (RelayTunnelService.currentState()==RelayMaintenance.State.CONNECTING || RelayTunnelService.currentState()==RelayMaintenance.State.RETRYING));
         if(flowing || probing){
@@ -80,7 +83,7 @@ public final class TunnelStatusView extends View {
             paint.setColor(RelayUi.color(getContext(),R.color.mr_secondary));canvas.drawText("手机",left,82,paint);canvas.drawText("Relay",right,82,paint);
             paint.setColor(color);paint.setTextSize(13);canvas.drawText(label(),w/2,82,paint);
         }
-        if(snapshot.state==RelayHealthProbe.State.HEALTHY){
+        if(flowing){
             paint.setColor(compact?0xFF111821:RelayUi.color(getContext(),R.color.mr_surface));paint.setStyle(Paint.Style.FILL);canvas.drawCircle(w/2,y,10,paint);
             paint.setColor(color);paint.setStyle(Paint.Style.STROKE);canvas.drawLine(w/2-4,y,w/2-1,y+3,paint);canvas.drawLine(w/2-1,y+3,w/2+5,y-4,paint);
         }
@@ -91,12 +94,13 @@ public final class TunnelStatusView extends View {
             snapshot.state==RelayHealthProbe.State.RUNTIME_UNAVAILABLE?"连接组件尚未准备完成。请等待初始化；若准备失败，可返回设置点击“重试准备环境”。无需重新注册账号。":
             snapshot.state==RelayHealthProbe.State.CHECKING?"正在检查连接，请稍候。":
             "通道尚未通过检查，App 会持续检查并自动重连。请确认公司 VPN 已开启；若提示需要凭证，请到设置更新并保存登录密码。";
-        detail+="\n\n这条通道用于让其他设备通过 Relay 回连本手机，需要先在“登录手机的公钥”中授权。手机访问堡垒机是另一条连接，成功进入堡垒机不代表回连通道一定可用。";
+        detail+="\n\n这条通道用于让其他设备通过 Relay 回连本手机，需要先在“访问这台手机”中授权。手机访问堡垒机是另一条连接，成功进入堡垒机不代表回连通道一定可用。";
         detail+="\n\n保持后台运行和通知权限有助于维持连接。若华为系统强制结束 App，请重新打开，通道会自动恢复。";
         if(snapshot.port>0)detail+="\n\nRelay 端口  "+snapshot.port;
         if(snapshot.state!=RelayHealthProbe.State.CHECKING)detail+="\n最近检查  "+DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(snapshot.checkedAt));
         new AlertDialog.Builder(getContext()).setTitle("Relay · "+label()).setMessage(detail)
-            .setNegativeButton("关闭",null).setPositiveButton("重新检查",(d,w)->monitor.refresh()).show();
+            .setNegativeButton("关闭",null).setNeutralButton("诊断与控制",(d,w)->getContext().startActivity(new android.content.Intent(getContext(),com.termux.app.mobile.diagnostics.ConnectionDiagnosticsActivity.class)))
+            .setPositiveButton("重新检查",(d,w)->monitor.refresh()).show();
     }
     @Override protected void onDetachedFromWindow(){stop();super.onDetachedFromWindow();}
 }

@@ -153,6 +153,14 @@ public final class MobileRelayActivity extends AppCompatActivity {
             startActivity(new Intent(this, PhoneKeyManagerActivity.class)));
         terminalButton.setOnClickListener(view ->
             startActivity(new Intent(this, TermuxActivity.class)));
+        wireSettings("diagnostics",com.termux.app.mobile.diagnostics.ConnectionDiagnosticsActivity.class);
+        wireSettings("background",com.termux.app.mobile.background.BackgroundSettingsActivity.class);
+        wireSettings("terminal_preferences",com.termux.app.mobile.terminal.TerminalSettingsActivity.class);
+        wireSettings("backup",com.termux.app.mobile.backup.BackupActivity.class);
+    }
+
+    private void wireSettings(String tag,Class<?> activity) {
+        getWindow().getDecorView().findViewWithTag(tag).setOnClickListener(v->startActivity(new Intent(this,activity)));
     }
 
     @Override
@@ -379,7 +387,9 @@ public final class MobileRelayActivity extends AppCompatActivity {
                     result = activity -> {
                         if (outcome == RelayConnectionController.Outcome.NEEDS_CREDENTIAL)
                             activity.showRelayCredentialDialog(shortcut);
-                        else activity.statusView.setText(R.string.mobile_relay_auth_unavailable);
+                        else if(outcome==RelayConnectionController.Outcome.NEEDS_VERIFICATION)
+                            activity.statusView.setText("动态口令未通过，请检查手机自动时间和口令配置，再更新登录凭证。");
+                        else activity.statusView.setText("Relay 登录失败，请确认公司 VPN 已开启，并在设置 → 连接诊断中检查原因。");
                     };
                     return;
                 }
@@ -451,8 +461,10 @@ public final class MobileRelayActivity extends AppCompatActivity {
             if(configuration==null)throw new IllegalStateException("Missing TOTP configuration");
             SensitiveClipboard.copy(this,full?TotpExport.uri(account,configuration):TotpExport.secret(configuration));
             statusView.setText(full?"完整配置已复制，可粘贴到电脑端 bili-totp。":"密钥已复制，请妥善保管剪贴板内容。");
+            android.widget.Toast.makeText(this,full?"已复制动态口令完整配置":"已复制动态口令密钥",android.widget.Toast.LENGTH_SHORT).show();
         } catch(RuntimeException unavailable) {
             statusView.setText("暂时无法读取动态口令密钥，请检查账号配置。");
+            android.widget.Toast.makeText(this,"复制失败，请检查账号配置后重试",android.widget.Toast.LENGTH_LONG).show();
         }
     }
 

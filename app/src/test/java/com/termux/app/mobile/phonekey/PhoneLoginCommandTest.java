@@ -15,4 +15,13 @@ public class PhoneLoginCommandTest {
     public void rejectsUnallocatedPort() {
         PhoneLoginCommand.create("wujing03", 0, "u0_a193");
     }
+
+    @Test(expected = IllegalStateException.class)
+    public void refusesAStalePortWhenChannelIsNotVerified() {
+        PhoneLoginCommand.createVerified(false, "wujing03", 43127, "u0_a193");
+    }
+
+    @Test public void usesCurrentVerifiedPortAfterReallocation() {
+        Assert.assertTrue(PhoneLoginCommand.createVerified(true, "wujing03", 44001, "u0_a193").contains("-p 44001 "));
+    }
 }

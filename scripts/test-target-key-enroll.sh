@@ -13,6 +13,11 @@ mkdir -p "$script_dir" "$fake_bin" "$state" \
   "$runtime_root/config/mobile-relay/targets" "$runtime_root/state/mobile-relay"
 cp "$repo_root/app/src/main/assets/mobile-relay/bin/target-key-enroll" "$script_dir/target-key-enroll"
 cp "$repo_root/app/src/main/assets/mobile-relay/bin/target-key-authorize" "$script_dir/target-key-authorize"
+cat >"$script_dir/target-connection-check" <<'FAKE_CHECK'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >"$FAKE_STATE/diagnostic-config"
+exit 1
+FAKE_CHECK
 chmod +x "$script_dir"/*
 
 key='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJUX7VqzN8nZ0xQ2kYH7cX0mQn7eQw2m5p6r8s9t0u1 mobile-relay-device'
@@ -74,7 +79,10 @@ case "$args" in
     printf 'ip_address: 10.0.0.1\n'
     exit 0 ;;
   *" -MNf target "*)
-    [[ "${FAKE_AUTH_FAIL:-0}" != 1 ]] || exit 1
+    if [[ "${FAKE_AUTH_FAIL:-0}" == 1 ]]; then
+      echo 'Connection closed by UNKNOWN port 65535' >&2
+      exit 1
+    fi
     touch "$FAKE_STATE/master"
     printf '%s\n' master >>"$FAKE_STATE/events"
     exit 0 ;;
@@ -90,7 +98,13 @@ case "$args" in
     rm -f "$FAKE_STATE/remote-key"
     printf '%s\n' remove >>"$FAKE_STATE/events"
     exit 0 ;;
-  *" -t target "*) touch "$FAKE_STATE/shell-opened"; exit "${FAKE_SHELL_EXIT:-0}" ;;
+  *" -t target "*)
+    touch "$FAKE_STATE/shell-opened"
+    if [[ "${FAKE_RUN_REMOTE:-false}" == true ]]; then
+      PATH="$FAKE_REMOTE_PATH" /bin/bash -c "${@: -1}"
+      exit
+    fi
+    exit "${FAKE_SHELL_EXIT:-0}" ;;
 esac
 echo "unexpected fake ssh call: $*" >&2
 exit 64
@@ -184,8 +198,16 @@ if FAKE_UNSAFE_AUTH=1 bash "$script_dir/target-key-enroll" gpu-1 "$config" "$pub
 test -e "$state/shell-opened" && test ! -e "$state/remote-key"
 
 reset_case
-if FAKE_AUTH_FAIL=1 bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" </dev/null; then exit 1; else test "$?" = 67; fi
+if FAKE_AUTH_FAIL=1 bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" </dev/null >"$state/connect-output" 2>&1; then exit 1; else test "$?" = 67; fi
 test ! -e "$state/shell-opened" && test ! -e "$private_key"
+test ! -e "$state/remote-key"
+! grep -q '^install$' "$state/events"
+grep -q 'Connection closed by UNKNOWN port 65535' "$state/connect-output"
+grep -q '正在建立目标 SSH 连接，需要认证时会提示输入账号密码' "$state/connect-output"
+grep -q '目标 SSH 连接未建立' "$state/connect-output"
+grep -q 'Relay.*22' "$state/connect-output"
+! grep -qi 'password authentication failed\|wrong password\|密码错误' "$state/connect-output"
+test "$(cat "$state/diagnostic-config")" = "$config"
 
 reset_case
 touch "$state/master"
@@ -230,3 +252,39 @@ test "$(HOME="$mac_test_home" FAKE_UNAME=Darwin sh "$script_dir/target-key-autho
 HOME="$mac_test_home" FAKE_UNAME=Darwin sh "$script_dir/target-key-authorize" remove "$key"
 test ! -s "$mac_test_home/.ssh/authorized_keys"
 echo "target key enrollment tests passed"
+
+# Opt-in resume must apply even to already-authorized keys, only on verified targets.
+reset_case
+touch "$state/key-authorized"
+bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" true
+grep -q 'tmux new-session -A -s mr-' "$state/ssh.log"
+test ! -e "$private_key"
+reset_case
+touch "$state/key-authorized"
+FAKE_TARGET_HOST=relay.bilibili.co bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" true </dev/null || test "$?" = 66
+! grep -q tmux "$state/ssh.log"
+remote_bin="$test_root/remote-bin"
+mkdir -p "$remote_bin"
+cat >"$remote_bin/tmux" <<'FAKE_TMUX'
+#!/bin/bash
+printf '%s\n' "$*" >>"$FAKE_STATE/tmux-args"
+FAKE_TMUX
+cat >"$remote_bin/login-shell" <<'FAKE_SHELL'
+#!/bin/bash
+printf '%s\n' "$*" >"$FAKE_STATE/login-shell-args"
+FAKE_SHELL
+chmod +x "$remote_bin"/*
+reset_case
+touch "$state/key-authorized"
+FAKE_RUN_REMOTE=true FAKE_REMOTE_PATH="$remote_bin" bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" true
+FAKE_RUN_REMOTE=true FAKE_REMOTE_PATH="$remote_bin" bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" true
+test "$(sort -u "$state/tmux-args")" = 'new-session -A -s mr-6770752d31'
+test "$(wc -l <"$state/tmux-args" | tr -d ' ')" = 2
+rm "$remote_bin/tmux"
+FAKE_RUN_REMOTE=true FAKE_REMOTE_PATH="$remote_bin" SHELL="$remote_bin/login-shell" bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" true >"$state/fallback-output"
+test "$(cat "$state/login-shell-args")" = '-l'
+grep -q 'tmux 未安装' "$state/fallback-output"
+reset_case
+touch "$state/key-authorized"
+FAKE_RESOLVE=alias bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" true </dev/null || test "$?" = 66
+! grep -q tmux "$state/ssh.log"

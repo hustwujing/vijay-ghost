@@ -1,0 +1,82 @@
+#!/data/data/com.vghost/files/usr/bin/python3
+"""Bounded, credential-free diagnostic using the target's existing Relay route."""
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+
+
+def message(error, timed_out=False):
+    error = error.lower()
+    if 'administratively prohibited' in error:
+        return 'Relay 转发策略拒绝了目标连接，请联系管理员检查目标地址和端口的转发权限。'
+    if 'connection refused' in error:
+        return ('目标 SSH 端口未监听，或防火墙主动拒绝连接。若目标是 Mac：打开系统设置 → 通用 → 共享 → 远程登录，'
+                '开启远程登录，并在允许访问的用户中添加登录账号；同时确认目标地址及 SSH 端口（通常为 22）正确。')
+    if timed_out or any(text in error for text in ('timed out', 'timeout', 'no route to host', 'network is unreachable', 'host is unreachable')):
+        return '探测超时或网络不可达，请检查 VPN、Relay 到目标的路由和防火墙；此结果不能确定目标是否开启 SSH。'
+    if 'permission denied' in error or 'authentication failed' in error:
+        return '目标 SSH 可达，但本次无凭据探测未获授权。请检查登录账号、远程登录允许用户及认证权限；这不代表密码错误。'
+    return '无法确定目标连接失败原因，请查看上方原始 SSH 错误，并检查 Relay 到目标的连接。'
+
+
+def main():
+    if len(sys.argv) != 2:
+        print('mobile-relay: invalid target diagnostic request', file=sys.stderr)
+        return 2
+    root = Path(os.environ.get('MOBILE_RELAY_ROOT', str(Path.home() / '.local')))
+    config = Path(sys.argv[1])
+    try:
+        targets = (root / 'config/mobile-relay/targets').resolve(strict=True)
+        if (config.is_symlink() or not config.is_file() or
+                config.resolve(strict=True).parent != targets or
+                not re.fullmatch(r'[A-Za-z0-9._-]{1,64}\.conf', config.name)):
+            raise ValueError('invalid config')
+    except (OSError, ValueError, RuntimeError):
+        print('mobile-relay: invalid target diagnostic configuration', file=sys.stderr)
+        return 2
+
+    print('正在使用同一 SSH 配置经 Relay 探测目标（不是手机直连），不发送目标登录凭据。', flush=True)
+    arguments = ['ssh', '-F', str(config), '-S', 'none']
+    for option in ('ControlMaster=no', 'ControlPath=none', 'BatchMode=yes',
+                   'PubkeyAuthentication=no', 'PasswordAuthentication=no',
+                   'KbdInteractiveAuthentication=no', 'PreferredAuthentications=none',
+                   'IdentityAgent=none', 'IdentityFile=none', 'IdentitiesOnly=yes',
+                   'GSSAPIAuthentication=no', 'HostbasedAuthentication=no', 'ConnectTimeout=5'):
+        arguments.extend(['-o', option])
+    arguments.extend(['target', 'true'])
+    error = ''
+    timed_out = False
+    process = None
+    try:
+        environment = dict(os.environ, LC_ALL='C', LANG='C')
+        process = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.PIPE, start_new_session=True, env=environment)
+        try:
+            _, raw_error = process.communicate(timeout=10)
+            error = raw_error.decode('utf-8', errors='replace')
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        if not timed_out and process.returncode == 0:
+            print('目标 SSH 可达；请检查原连接的账号、认证权限和 SSH 连接复用状态。')
+            return 0
+    except OSError:
+        pass
+    finally:
+        if process is not None:
+            # Include ProxyCommand descendants, even if the parent SSH exited first.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            if process.stderr is not None:
+                process.stderr.close()
+    print(message(error, timed_out))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

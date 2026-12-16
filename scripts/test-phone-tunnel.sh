@@ -3,8 +3,9 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 script="$repo_root/app/src/main/assets/mobile-relay/bin/phone-tunnel"
+python_bin="$(command -v python3)"
 test_root="$(mktemp -d)"
-trap 'rm -rf -- "$test_root"' EXIT
+trap 'if [[ -f "$test_root/daemon-pids" ]]; then while read -r pid; do kill "$pid" 2>/dev/null || true; done <"$test_root/daemon-pids"; fi; rm -rf -- "$test_root"' EXIT
 
 if ! grep -q 'MOBILE_RELAY_ROOT' "$script"; then
   echo "phone-tunnel must support isolated MOBILE_RELAY_ROOT" >&2
@@ -38,13 +39,16 @@ esac
 FAKE_SSH
 cat >"$fake_bin/sshd" <<'FAKE_SSHD'
 #!/usr/bin/env bash
+[[ "${FAKE_BIND_FAILURE:-0}" != 1 ]] || exit 1
 printf '%s\n' "$*" >"$FAKE_STATE/sshd-args"
-exit 0
+printf '%s\n' "$$" >>"$FAKE_STATE/daemon-pids"
+echo 'Accepted publickey for tester from 127.0.0.1 port 40322 ssh2: ED25519 SHA256:abc' >&2
+while :; do sleep 1; done
 FAKE_SSHD
 cat >"$fake_bin/pgrep" <<'FAKE_PGREP'
 #!/usr/bin/env bash
 [[ " $* " == *" -u "* ]] || exit 64
-exit 1
+exit 0
 FAKE_PGREP
 chmod +x "$fake_bin/ssh" "$fake_bin/sshd" "$fake_bin/pgrep"
 
@@ -53,13 +57,49 @@ export FAKE_STATE="$test_root"
 export PATH="$fake_bin:/usr/bin:/bin"
 
 touch "$test_root/relay-live"
-bash "$script" start >/dev/null
+# Existing bounded log rolls over before the next accepted access record.
+head -c 131070 /dev/zero | tr '\0' 'x' >"$runtime_root/state/mobile-relay/sshd-access.log"
+"$python_bin" - "$script" <<'CAPTURE_START'
+import os
+import pathlib
+import subprocess
+import sys
+
+# Java's process reader also waits for EOF on the captured pipe. A logger
+# inheriting stderr keeps that pipe open even after phone-tunnel exits.
+try:
+    result = subprocess.run(["bash", sys.argv[1], "start"], capture_output=True,
+                            text=True, timeout=3, check=True)
+except subprocess.TimeoutExpired:
+    raise AssertionError("phone-tunnel start retained a captured output pipe")
+assert result.stdout.strip() == "43127", result.stdout
+assert result.stderr == "", result.stderr
+pid_file = pathlib.Path(os.environ["MOBILE_RELAY_ROOT"]) / "state/mobile-relay/sshd.pid"
+os.kill(int(pid_file.read_text().strip()), 0)  # listener survives command return
+CAPTURE_START
 test "$(<"$runtime_root/state/mobile-relay/allocated-port")" = "43127"
 test "$(<"$test_root/forward-count")" = "1"
-test "$(<"$test_root/sshd-args")" = "-p 8023 -o ListenAddress=127.0.0.1"
+test -s "$test_root/sshd-args"
+test -s "$runtime_root/state/mobile-relay/sshd.pid"
+test -s "$runtime_root/state/mobile-relay/sshd-access.log"
+test -s "$runtime_root/state/mobile-relay/sshd-access.log.1"
+test "$(wc -c <"$runtime_root/state/mobile-relay/sshd-access.log" | tr -d ' ')" -lt 2048
 
 bash "$script" start >/dev/null
 test "$(<"$test_root/forward-count")" = "1"
+
+# A stale pid must not hide a missing managed listener or reuse any other sshd.
+printf '%s\n' 99999999 >"$runtime_root/state/mobile-relay/sshd.pid"
+if bash "$script" status >/dev/null 2>&1; then
+  echo "dead managed listener reported as running" >&2
+  exit 1
+fi
+bash "$script" start >/dev/null
+test "$(wc -l <"$test_root/daemon-pids" | tr -d ' ')" = 2
+bash "$script" restart >/dev/null
+test -f "$test_root/cancelled"
+test "$(<"$test_root/forward-count")" = "2"
+test "$(wc -l <"$test_root/daemon-pids" | tr -d ' ')" = 2
 
 rm -f "$runtime_root/state/mobile-relay/allocated-port" "$test_root/forward-count"
 if FAKE_ALLOCATED_OUTPUT=not-a-port bash "$script" start >/dev/null 2>&1; then
@@ -78,5 +118,23 @@ fi
 rm -f "$runtime_root/state/mobile-relay/allocated-port"
 bash "$script" stop >/dev/null
 bash "$script" stop >/dev/null
+
+# A listener from an older runtime can still own the port without our pidfile.
+# A failed bind must preserve it and its sessions and must not allocate a tunnel.
+existing_listener="$(<"$runtime_root/state/mobile-relay/sshd.pid")"
+rm -f "$runtime_root/state/mobile-relay/sshd.pid" "$test_root/forward-count"
+touch "$test_root/relay-live"
+if FAKE_BIND_FAILURE=1 bash "$script" start >/dev/null 2>&1; then
+  echo "failed managed listener startup was accepted" >&2
+  exit 1
+fi
+kill -0 "$existing_listener"
+test ! -e "$test_root/forward-count"
+test ! -e "$runtime_root/state/mobile-relay/allocated-port"
+test ! -e "$runtime_root/state/mobile-relay/sshd.pid"
+test "$(<"$runtime_root/state/mobile-relay/listener-error")" = "listener_start_failed"
+# Recovery clears the fixed diagnostic; no stderr or credentials enter state.
+bash "$script" start >/dev/null
+test ! -e "$runtime_root/state/mobile-relay/listener-error"
 
 echo "phone-tunnel tests passed"

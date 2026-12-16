@@ -6,6 +6,13 @@ import org.junit.Assert;
 import org.junit.Test;
 
 public class RelayConnectionControllerTest {
+    @Test public void diagnosticDistinguishesMissingAndRejectedPassword() {
+        FakeStore store=new FakeStore();FakeRunner runner=new FakeRunner();runner.result=RelayAuthenticator.Result.REJECTED;
+        RelayConnectionController c=controller(store,runner);c.connectSaved("tester");
+        Assert.assertEquals("credential_missing",c.failureReason());
+        store.password="synthetic".toCharArray();c.connectSaved("tester");
+        Assert.assertEquals("password_rejected",c.failureReason());
+    }
 
     @Test
     public void liveMasterDoesNotReadSavedPassword() {

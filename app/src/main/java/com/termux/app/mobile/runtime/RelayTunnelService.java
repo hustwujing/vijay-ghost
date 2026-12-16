@@ -15,6 +15,9 @@ public final class RelayTunnelService extends Service {
     private static final int NOTIFICATION = 10041;
     private static final String REFRESH_CREDENTIAL = "refresh_credential";
     private static volatile RelayMaintenance.State current;
+    private static volatile long nextCheckAt;
+    private static volatile String failureReason="relay_unavailable";
+    private ChannelControls controls;
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private RelayMaintenance maintenance;
@@ -23,8 +26,24 @@ public final class RelayTunnelService extends Service {
     private String account = "";
 
     public static RelayMaintenance.State currentState() { return current; }
+    public static String failureReason() { return failureReason; }
+    public static int retrySeconds() { return (int)Math.max(0,(nextCheckAt-SystemClock.elapsedRealtime()+999)/1000); }
+    public static boolean isPaused(Context context) { return new ChannelControls(context).isPaused(); }
+    public static void retryNow(Context context) {
+        if(isPaused(context))return;
+        Intent i=new Intent(context,RelayTunnelService.class).setAction("retry");
+        if(Build.VERSION.SDK_INT>=26)context.startForegroundService(i);else context.startService(i);
+    }
+    public static void setPaused(Context context,boolean paused) {
+        new ChannelControls(context).setPaused(paused);
+        if(!paused){ensureStarted(context,false);return;}
+        Intent i=new Intent(context,RelayTunnelService.class).setAction("pause");
+        if(Build.VERSION.SDK_INT>=26)context.startForegroundService(i);else context.startService(i);
+    }
 
     public static void ensureStarted(Context context, boolean credentialsChanged) {
+        if(credentialsChanged)new ChannelControls(context).setAuthBlocked(false);
+        if(isPaused(context))return;
         if (!new OnboardingStateRepository(context).isComplete() || !RuntimeReadiness.isReady()) return;
         Intent intent = new Intent(context, RelayTunnelService.class).putExtra(REFRESH_CREDENTIAL, credentialsChanged);
         if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent);
@@ -33,6 +52,7 @@ public final class RelayTunnelService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        controls=new ChannelControls(this);
         NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= 26)
             manager.createNotificationChannel(new NotificationChannel(CHANNEL, "手机回连通道", NotificationManager.IMPORTANCE_LOW));
@@ -43,20 +63,25 @@ public final class RelayTunnelService extends Service {
                 return new RelayHealthProbe().check().state == RelayHealthProbe.State.HEALTHY;
             }
             public RelayMaintenance.Auth connect() {
+                if(controls.isPaused())return RelayMaintenance.Auth.RETRY;
                 RelayAuthenticator authenticator = new RelayAuthenticator();
                 if (authenticator.isConnected()) return RelayMaintenance.Auth.CONNECTED;
+                if(controls.isAuthBlocked()){failureReason=controls.blockReason();return RelayMaintenance.Auth.CREDENTIAL_REQUIRED;}
                 RuntimeProvisioner runtime = new RuntimeProvisioner(RelayTunnelService.this);
                 runtime.configureRelay(account);
                 TotpConfiguration totp = new AndroidKeystoreTotpSecretStore(RelayTunnelService.this).get(account);
-                if (totp == null) return RelayMaintenance.Auth.CREDENTIAL_REQUIRED;
+                if (totp == null) { failureReason="otp_rejected";controls.blockAuth(failureReason);return RelayMaintenance.Auth.CREDENTIAL_REQUIRED; }
                 runtime.writeEphemeralTotpCodes(TotpCodeWindow.create(totp, System.currentTimeMillis()/1000));
-                RelayConnectionController.Outcome outcome = new RelayConnectionController(
-                    new AndroidKeystoreRelayCredentialStore(RelayTunnelService.this), authenticator).connectSaved(account);
+                RelayConnectionController controller=new RelayConnectionController(new AndroidKeystoreRelayCredentialStore(RelayTunnelService.this),authenticator);
+                RelayConnectionController.Outcome outcome = controller.connectSaved(account);
                 if (outcome == RelayConnectionController.Outcome.CONNECTED) return RelayMaintenance.Auth.CONNECTED;
+                if(outcome==RelayConnectionController.Outcome.NEEDS_VERIFICATION || outcome==RelayConnectionController.Outcome.NEEDS_CREDENTIAL){failureReason=controller.failureReason();controls.blockAuth(failureReason);}
+                else failureReason="relay_unavailable";
                 return outcome == RelayConnectionController.Outcome.NEEDS_CREDENTIAL || outcome == RelayConnectionController.Outcome.NEEDS_VERIFICATION ?
                     RelayMaintenance.Auth.CREDENTIAL_REQUIRED : RelayMaintenance.Auth.RETRY;
             }
             public void repair() {
+                if(controls.isPaused())return;
                 RuntimeProvisioner runtime = new RuntimeProvisioner(RelayTunnelService.this);
                 runtime.stop();
                 runtime.start();
@@ -67,9 +92,16 @@ public final class RelayTunnelService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         boolean refresh = intent != null && intent.getBooleanExtra(REFRESH_CREDENTIAL, false);
+        boolean retry = intent!=null && "retry".equals(intent.getAction());
         worker.execute(() -> {
+            if(controls.isPaused()) {
+                if(next!=null)next.cancel(false);
+                synchronized(RelayConnectionLock.INSTANCE){new RuntimeProvisioner(this).stop();}
+                current=RelayMaintenance.State.PAUSED;failureReason="paused";nextCheckAt=0;
+                main.post(()->{if(controls.isPaused())stopSelf();});return;
+            }
             if (refresh) maintenance.credentialsChanged();
-            if (next == null || next.isDone() || refresh) {
+            if (next == null || next.isDone() || refresh || retry) {
                 if (next != null) next.cancel(false);
                 schedule(0);
             }
@@ -78,14 +110,17 @@ public final class RelayTunnelService extends Service {
     }
 
     private void schedule(int seconds) {
-        if (!destroyed) next = worker.schedule(this::check, seconds, TimeUnit.SECONDS);
+        if (!destroyed && !controls.isPaused()) {
+            nextCheckAt=SystemClock.elapsedRealtime()+seconds*1000L;
+            next = worker.schedule(this::check, seconds, TimeUnit.SECONDS);
+        }
     }
 
     private void check() {
         int delay = 15;
         try {
         synchronized (RelayConnectionLock.INSTANCE) {
-            if (destroyed || Thread.currentThread().isInterrupted()) return;
+            if (destroyed || controls.isPaused() || Thread.currentThread().isInterrupted()) return;
             OnboardingState state = new OnboardingStateRepository(this).load();
             if (!state.isComplete() || !RuntimeReadiness.isReady()) {
                 main.post(this::stopSelf); return;
@@ -97,6 +132,7 @@ public final class RelayTunnelService extends Service {
             }
             delay = maintenance.tick();
             current = maintenance.state();
+            if(current==RelayMaintenance.State.CONNECTED)failureReason="verified";
         }
         String message;
         switch (current) {
@@ -125,7 +161,7 @@ public final class RelayTunnelService extends Service {
 
     @Override public IBinder onBind(Intent intent) { return null; }
     @Override public void onDestroy() {
-        destroyed = true; current = null;
+        destroyed = true; current = controls.isPaused()?RelayMaintenance.State.PAUSED:null;nextCheckAt=0;
         worker.shutdownNow(); stopForeground(true);
         super.onDestroy();
     }

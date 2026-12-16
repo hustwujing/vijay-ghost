@@ -38,6 +38,8 @@ public final class RelayScreens {
         TextView purpose=text(a,"保持通道连通，已授权的其他设备才能通过 Relay 访问本手机。断开后会自动重连。",12,R.color.mr_secondary,false);
         purpose.setPadding(0,0,0,dp(a,14));tunnel.addView(purpose);
         tunnel.setOnClickListener(v->status.performClick());home.addView(tunnel);
+        space(home,12);Button phoneAccess=button(a,"从其他电脑访问手机",false);phoneAccess.setTag("open_phone_access");
+        phoneAccess.setOnClickListener(v->a.startActivity(new android.content.Intent(a,com.termux.app.mobile.phonekey.PhoneKeyManagerActivity.class)));home.addView(phoneAccess);
         space(home,28);LinearLayout section=row(a);section.addView(text(a,"我的机器",18,R.color.mr_text,true),new LinearLayout.LayoutParams(0,-2,1));
         TextView count=text(a,"",13,R.color.mr_secondary,false);count.setId(R.id.mr_count);section.addView(count);home.addView(section);space(home,14);
         LinearLayout list=column(a);list.setId(R.id.mr_machine_list);home.addView(list);
@@ -59,7 +61,11 @@ public final class RelayScreens {
         login.addView(settingButton(a,"key","动态口令密钥",R.id.mr_totp_export));
         login.addView(settingButton(a,"settings","重新配置账号",R.id.mobile_relay_setup_button));prefs.addView(login);space(prefs,24);
         prefs.addView(text(a,"工具",13,R.color.mr_secondary,true));space(prefs,10);LinearLayout tools=card(a);tools.setPadding(dp(a,16),dp(a,4),dp(a,16),dp(a,4));
-        tools.addView(settingButton(a,"key","登录手机的公钥",R.id.mobile_relay_authorize_key_button));tools.addView(settingButton(a,"terminal","高级终端",R.id.mobile_relay_terminal_button));prefs.addView(tools);space(prefs,24);
+        tools.addView(settingButton(a,"key","访问这台手机",R.id.mobile_relay_authorize_key_button));tools.addView(settingButton(a,"terminal","高级终端",R.id.mobile_relay_terminal_button));prefs.addView(tools);space(prefs,24);
+        LinearLayout enhancements=card(a);
+        String[][] links={{"连接诊断与通道控制","diagnostics"},{"后台运行引导","background"},{"终端与远程会话","terminal_preferences"},{"备份与迁移","backup"}};
+        for(String[] link:links){Button b=button(a,link[0],false);b.setTag(link[1]);enhancements.addView(b);space(enhancements,10);}
+        prefs.addView(enhancements);space(prefs,20);
         TextView feedback=text(a,"",14,R.color.mr_secondary,false);feedback.setTag("settings_feedback");prefs.addView(feedback);space(prefs,16);
         TextView brand=text(a,a.getString(R.string.application_name),12,R.color.mr_secondary,false);brand.setGravity(Gravity.CENTER);prefs.addView(brand);
         return root;

@@ -86,6 +86,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     public static final String EXTRA_MOBILE_RELAY_SHOW_KEYBOARD = TermuxConstants.TERMUX_PACKAGE_NAME + ".mobile_relay.show_keyboard";
     public static final String EXTRA_MOBILE_RELAY_CONNECTION_ID = TermuxConstants.TERMUX_PACKAGE_NAME + ".mobile_relay.connection_id";
     private boolean mMobileRelayKeyboard;
+    private com.termux.app.mobile.terminal.TerminalProductivity mTerminalProductivity;
     private boolean mKeyboardPending;
 
     /**
@@ -272,6 +273,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                 KeyboardUtils.hideSoftKeyboard(this, mTerminalView);
             else showMobileRelayKeyboard();
         });
+        mTerminalProductivity = new com.termux.app.mobile.terminal.TerminalProductivity(this);
 
         registerForContextMenu(mTerminalView);
 
@@ -338,6 +340,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
         if (mTermuxTerminalViewClient != null)
             mTermuxTerminalViewClient.onResume();
+        if (mTerminalProductivity != null) mTerminalProductivity.refresh(mMobileRelayKeyboard);
 
         // Check if a crash happened on last run of the app or if a plugin crashed and show a
         // notification with the crash details if it did
@@ -395,6 +398,12 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (mMobileRelayKeyboard) tunnel.start(); else tunnel.stop();
         mKeyboardPending = mMobileRelayKeyboard;
         String[] arguments = intent.getStringArrayExtra(EXTRA_MOBILE_RELAY_ARGUMENTS);
+        // Only connect-target supports remote commands. Bastion/menu entrypoints stay untouched.
+        if (command != null && command.endsWith("/connect-target") && arguments != null && arguments.length == 1) {
+            arguments = new String[]{arguments[0], String.valueOf(new com.termux.app.mobile.terminal.TerminalPreferences(this).get().remoteTmux)};
+        }
+        final String[] sessionArguments = arguments;
+        if (mTerminalProductivity != null) mTerminalProductivity.refresh(mMobileRelayKeyboard);
         String sessionName = intent.getStringExtra(EXTRA_MOBILE_RELAY_SESSION_NAME);
         String identity = intent.getStringExtra(EXTRA_MOBILE_RELAY_CONNECTION_ID);
         TermuxInstaller.setupBootstrapIfNeeded(this, () -> {
@@ -410,7 +419,7 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                 return;
             }
             com.termux.shared.termux.shell.command.runner.terminal.TermuxSession session =
-                mTermuxService.createTermuxSession(command, arguments, null,
+                mTermuxService.createTermuxSession(command, sessionArguments, null,
                     TermuxConstants.TERMUX_HOME_DIR_PATH, false, sessionName);
             if (session != null) {
                 MobileRelaySessions.remember(session.getTerminalSession(), identity);
@@ -419,6 +428,13 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
             }
         });
         return true;
+    }
+
+    public boolean consumeMobileControlKey() { return mMobileRelayKeyboard && mTerminalProductivity != null && mTerminalProductivity.consumeControl(); }
+    public boolean consumeMobileAltKey() { return mMobileRelayKeyboard && mTerminalProductivity != null && mTerminalProductivity.consumeAlt(); }
+    public boolean changeMobileFontSize(boolean increase) {
+        if (!mMobileRelayKeyboard || mTerminalProductivity == null) return false;
+        mTerminalProductivity.changeFont(increase); return true;
     }
 
     @Override

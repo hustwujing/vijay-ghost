@@ -6,6 +6,8 @@ runtime_root="${MOBILE_RELAY_ROOT:-${HOME}/.local}"
 shortcut_id="${1:-}"
 ssh_config="${2:-}"
 public_key_file="${3:-}"
+resume_requested="${4:-false}"
+resume_safe=false
 
 if [[ ! "$shortcut_id" =~ ^[A-Za-z0-9._-]{1,64}$ || ! -r "$ssh_config" ||
       "$public_key_file" != "${runtime_root}/state/mobile-relay/device-id_ed25519.pub" ||
@@ -46,7 +48,15 @@ finish_with_shell() {
   local result="$1" shell_result=0
   cleanup
   flock -u 9 || true
-  ssh -F "$ssh_config" -t target || shell_result=$?
+  if [[ "$resume_requested" == true && "$resume_safe" == true ]]; then
+    # Hex encoding is stable, collision-free and contains no tmux separators or shell syntax.
+    local session_id
+    session_id="mr-$(printf '%s' "$shortcut_id" | od -An -tx1 | tr -d ' \n')"
+    ssh -F "$ssh_config" -t target \
+      "if command -v tmux >/dev/null 2>&1; then exec tmux new-session -A -s $session_id; else printf '%s\\n' 'Mobile Relay: tmux 未安装，已打开普通终端（不会自动保留远端会话）。'; exec \"\${SHELL:-/bin/sh}\" -l; fi" || shell_result=$?
+  else
+    ssh -F "$ssh_config" -t target || shell_result=$?
+  fi
   if ((result != 0)); then return "$result"; fi
   return "$shell_result"
 }
@@ -68,20 +78,25 @@ if [[ "$target_host_lower" == relay.bilibili.co ]]; then
   exit $?
 fi
 
+key_authenticated=false
 if key_works; then
+  key_authenticated=true
   master_ready || start_master
   if ! master_ready; then
     echo "mobile-relay: key works but target master could not start" >&2
     exit 74
   fi
-  finish_with_shell 0
-  exit $?
+  if [[ "$resume_requested" != true ]]; then
+    finish_with_shell 0
+    exit $?
+  fi
 fi
 
 if ! master_ready; then
-  echo "首次连接，请输入目标机器账号密码。"
+  echo "正在建立目标 SSH 连接，需要认证时会提示输入账号密码。"
   if ! start_master || ! master_ready; then
-    echo "mobile-relay: target password authentication failed" >&2
+    echo "mobile-relay: 目标 SSH 连接未建立，请查看上方 SSH 具体错误；检查 Relay 到目标地址的 22 端口是否可达、目标是否开启远程登录，以及 SSH 转发策略。" >&2
+    MOBILE_RELAY_ROOT="$runtime_root" "$script_dir/target-connection-check" "$ssh_config" || true
     exit 67
   fi
 fi
@@ -108,6 +123,12 @@ if [[ -z "$target_addresses" || -z "$relay_addresses" ]] ||
    comm -12 <(printf '%s\n' "$target_addresses") <(printf '%s\n' "$relay_addresses") | grep -q .; then
   echo "mobile-relay: target identity could not be safely distinguished from Relay; using password login" >&2
   finish_with_shell 66
+  exit $?
+fi
+
+resume_safe=true
+if $key_authenticated; then
+  finish_with_shell 0
   exit $?
 fi
 

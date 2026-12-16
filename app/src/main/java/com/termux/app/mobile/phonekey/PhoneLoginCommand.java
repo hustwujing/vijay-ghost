@@ -4,6 +4,11 @@ public final class PhoneLoginCommand {
 
     private PhoneLoginCommand() {}
 
+    public static String createVerified(boolean healthy, String account, int port, String user) {
+        if (!healthy) throw new IllegalStateException("Phone channel has not been verified");
+        return create(account, port, user);
+    }
+
     public static String create(String relayAccount, int allocatedPort, String phoneUser) {
         if (relayAccount == null || !relayAccount.matches("[A-Za-z0-9._-]{1,64}") ||
             phoneUser == null || !phoneUser.matches("[A-Za-z0-9._-]{1,64}")) {

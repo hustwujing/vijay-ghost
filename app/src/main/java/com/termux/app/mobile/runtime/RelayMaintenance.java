@@ -3,7 +3,7 @@ package com.termux.app.mobile.runtime;
 /** Single-worker maintenance policy. Green is derived only from a verified round trip. */
 public final class RelayMaintenance {
     public enum Auth { CONNECTED, RETRY, CREDENTIAL_REQUIRED }
-    public enum State { CONNECTING, CONNECTED, RETRYING, CREDENTIAL_REQUIRED }
+    public enum State { CONNECTING, CONNECTED, RETRYING, CREDENTIAL_REQUIRED, PAUSED }
     public interface Backend {
         boolean healthy();
         Auth connect();

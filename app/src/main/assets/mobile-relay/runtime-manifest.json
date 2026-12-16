@@ -18,7 +18,7 @@
     },
     {
       "path": "bin/phone-tunnel",
-      "sha256": "9c09388d1a2115608c9e841fa5e482f0b4930c63990f4ebfe8f1921dff0cc25b",
+      "sha256": "e91c3a0655e750c8b61d8c68c65d2f977af710f7e434fd12a97ecc973045d9bf",
       "executable": true
     },
     {
@@ -28,12 +28,17 @@
     },
     {
       "path": "bin/connect-target",
-      "sha256": "0d33408253094ba537fdf96397dc405135ec9934502983b5189a4a636a61204e",
+      "sha256": "5d2354fd8dcd7f2589574689caa1e682b584cddb4138ab912c1c3dd467857b8c",
       "executable": true
     },
     {
       "path": "bin/target-key-enroll",
-      "sha256": "b72dc70c25f107e67b299b5ac0366e3eedd1b395325de9ff9bc2fde39c04a6f4",
+      "sha256": "ded6e3b8cd16b0e58840367f7773c511676bed181494d5ff277b506b70f31895",
+      "executable": true
+    },
+    {
+      "path": "bin/target-connection-check",
+      "sha256": "e07abc576b7774d3baeb1676d1f8ee686e4d55e5d9c0f3f19b57b642a0ec590c",
       "executable": true
     },
     {

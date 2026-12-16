@@ -6,6 +6,70 @@ config_file="${runtime_root}/config/mobile-relay/config.env"
 ssh_config="${runtime_root}/config/mobile-relay/ssh_config"
 state_dir="${runtime_root}/state/mobile-relay"
 port_file="${state_dir}/allocated-port"
+sshd_pid_file="${state_dir}/sshd.pid"
+access_log="${state_dir}/sshd-access.log"
+listener_error_file="${state_dir}/listener-error"
+
+managed_sshd_running() {
+  [[ -r "$sshd_pid_file" ]] || return 1
+  local pid args
+  pid="$(<"$sshd_pid_file")"
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  args="$(ps -p "$pid" -o args= 2>/dev/null)" || return 1
+  [[ "$args" == *sshd* && "$args" == *"-p 8023"* && "$args" == *"PidFile=$sshd_pid_file"* ]]
+}
+
+# Only accepted authentication metadata; never commands or credential material.
+# Two files, each at most roughly 128 KiB. Timestamp is local receipt time.
+record_access() {
+  # Keep stdin connected to sshd, but release the caller's captured output pipes.
+  # RuntimeProvisioner must observe EOF as soon as phone-tunnel itself exits.
+  exec >/dev/null 2>&1
+  local line bytes=0 entry
+  [[ ! -f "$access_log" ]] || bytes="$(wc -c <"$access_log")"
+  touch "$access_log"
+  chmod 600 "$access_log"
+  while IFS= read -r line; do
+    [[ "$line" == 'Accepted publickey for '* && ${#line} -le 2048 ]] || continue
+    entry="$(date -u '+%Y-%m-%dT%H:%M:%SZ') $line"
+    if ((bytes + ${#entry} + 1 > 131072)); then
+      mv -f "$access_log" "$access_log.1"
+      : >"$access_log"
+      chmod 600 "$access_log"
+      bytes=0
+    fi
+    printf '%s\n' "$entry" >>"$access_log"
+    bytes=$((bytes + ${#entry} + 1))
+  done
+}
+
+ensure_managed_sshd() {
+  if managed_sshd_running; then
+    rm -f "$listener_error_file"
+    return
+  fi
+  command -v sshd >/dev/null 2>&1
+  mkdir -p "$state_dir"
+  chmod 700 "$state_dir"
+  umask 077
+  sshd -D -e -p 8023 -o ListenAddress=127.0.0.1 \
+    -o "PidFile=$sshd_pid_file" -o LogLevel=INFO \
+    -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no \
+    > /dev/null 2> >(record_access) < /dev/null &
+  local pid=$!
+  printf '%s\n' "$pid" >"$sshd_pid_file"
+  chmod 600 "$sshd_pid_file"
+  sleep 0.2
+  if ! managed_sshd_running; then
+    rm -f "$sshd_pid_file"
+    printf '%s\n' listener_start_failed >"$listener_error_file"
+    chmod 600 "$listener_error_file"
+    echo 'mobile-relay: managed phone SSH listener could not start on 127.0.0.1:8023' >&2
+    return 1
+  fi
+  rm -f "$listener_error_file"
+}
 
 load_config() {
   if [[ ! -r "$config_file" || ! -r "$ssh_config" ]]; then
@@ -29,11 +93,12 @@ read_port() {
 }
 
 is_running() {
-  relay_is_ready && read_port >/dev/null
+  managed_sshd_running && relay_is_ready && read_port >/dev/null
 }
 
 start_tunnel() {
   load_config
+  ensure_managed_sshd
   if is_running; then
     read_port
     return
@@ -42,9 +107,6 @@ start_tunnel() {
     echo "mobile-relay: relay control connection is unavailable" >&2
     exit 69
   fi
-  # A separate Termux app may already own port 8022. Only reuse our UID's daemon.
-  command -v sshd >/dev/null 2>&1
-  pgrep -u "$(id -u)" -x sshd >/dev/null 2>&1 || sshd -p 8023 -o ListenAddress=127.0.0.1
   local allocated temporary
   allocated="$(ssh -F "$ssh_config" -O forward -R 0:127.0.0.1:8023 relay)"
   allocated="${allocated//[[:space:]]/}"

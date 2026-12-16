@@ -50,6 +50,10 @@
         tools:targetApi="m">
 
         <service android:name=".app.mobile.runtime.RelayTunnelService" android:exported="false" />
+        <activity android:name=".app.mobile.background.BackgroundSettingsActivity" android:exported="false" android:theme="@style/Theme.MobileRelay" />
+        <activity android:name=".app.mobile.diagnostics.ConnectionDiagnosticsActivity" android:exported="false" android:theme="@style/Theme.MobileRelay" />
+        <activity android:name=".app.mobile.backup.BackupActivity" android:exported="false" android:theme="@style/Theme.MobileRelay" />
+        <activity android:name=".app.mobile.terminal.TerminalSettingsActivity" android:exported="false" android:theme="@style/Theme.MobileRelay" />
 
         <activity
             android:name=".app.mobile.MobileRelayActivity"
