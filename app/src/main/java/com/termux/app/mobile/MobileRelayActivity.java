@@ -52,6 +52,12 @@ import com.termux.app.mobile.totp.SensitiveClipboard;
 
 
 public final class MobileRelayActivity extends AppCompatActivity {
+    public static final String ACTION_ENROLLMENT_FINISHED = "com.vghost.ENROLLMENT_FINISHED";
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (ACTION_ENROLLMENT_FINISHED.equals(intent.getAction())) showSettings(false);
+    }
 
     private OnboardingStateRepository stateRepository;
     private ConnectionShortcutRepository shortcutRepository;

@@ -86,7 +86,11 @@ public final class RelayScreens {
         form.addView(text(a,"AD 账号",13,R.color.mr_secondary,true));form.addView(account);
         EditText password=field(a,"输入 AD 密码","");password.setId(R.id.enrollment_password);password.setInputType(129);password.setSaveEnabled(false);label(form,"密码",password);space(form,12);
         CheckBox remember=new CheckBox(a);remember.setId(R.id.enrollment_save_password);remember.setText("在此设备安全保存密码");remember.setTextSize(14);remember.setTextColor(color(a,R.color.mr_text));remember.setButtonTintList(android.content.res.ColorStateList.valueOf(color(a,R.color.mr_blue)));form.addView(remember);body.addView(form);space(body,16);
-        TextView status=text(a,"需要时会引导你完成企业微信确认。",13,R.color.mr_secondary,false);status.setId(R.id.enrollment_status);space(root,16);root.addView(status);space(root,16);
+        space(form,12);
+        Button migrate=button(a,"导入已有动态口令",false);migrate.setTag("import_totp");form.addView(migrate);
+        space(form,8);
+        Button reset=button(a,"丢失配置？通过企微重置",false);reset.setTag("reset_totp");form.addView(reset);
+        TextView status=text(a,"首次绑定请填写账号和密码。换手机可直接导入已有配置，无需重置。",13,R.color.mr_secondary,false);status.setId(R.id.enrollment_status);space(root,16);root.addView(status);space(root,16);
         ViewStub web=new ViewStub(a);web.setId(R.id.enrollment_webview_stub);web.setInflatedId(R.id.enrollment_webview);web.setLayoutResource(R.layout.view_enrollment_webview);root.addView(web,new LinearLayout.LayoutParams(-1,0,1));
         Button action=button(a,"继续",true);action.setId(R.id.enrollment_action);root.addView(action);return root;
     }

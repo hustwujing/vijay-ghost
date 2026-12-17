@@ -23,20 +23,20 @@ public class DashboardResponseParserTest {
     }
 
     @Test
-    public void requestsResetWhenLoginSucceedsWithoutSeed() {
+    public void ordinaryLoginDoesNotRequestReset() {
         EnrollmentResult result = DashboardResponseParser.parseLogin(
             "{\"code\":0,\"message\":\"ok\",\"data\":{}}", "wujing03");
 
-        Assert.assertEquals(EnrollmentResult.Status.RESET_REQUIRED, result.getStatus());
+        Assert.assertEquals("SIGNED_IN", result.getStatus().name());
         Assert.assertNull(result.getOtpauth());
     }
 
     @Test
-    public void requestsResetWhenExistingTokenIsRequired() {
+    public void invalidCodeDoesNotRequestReset() {
         EnrollmentResult result = DashboardResponseParser.parseLogin(
             "{\"code\":-602,\"message\":\"token required\"}", "wujing03");
 
-        Assert.assertEquals(EnrollmentResult.Status.RESET_REQUIRED, result.getStatus());
+        Assert.assertEquals("OTP_REQUIRED", result.getStatus().name());
         Assert.assertNull(result.getOtpauth());
     }
 

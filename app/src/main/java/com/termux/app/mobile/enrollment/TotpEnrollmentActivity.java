@@ -1,6 +1,7 @@
 package com.termux.app.mobile.enrollment;
 
 import android.annotation.SuppressLint;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -70,6 +71,7 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
     private char[] pendingPassword;
     private EnrollmentWebFlow webFlow;
     private boolean dashboardQrOpened;
+    private Button migrate, reset;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -86,13 +88,127 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
         status = findViewById(R.id.enrollment_status);
         actionButton = findViewById(R.id.enrollment_action);
         actionButton.setOnClickListener(view -> beginEnrollment());
+        View root = getWindow().getDecorView();
+        migrate = root.findViewWithTag("import_totp");
+        reset = root.findViewWithTag("reset_totp");
+        migrate.setOnClickListener(view -> showImport());
+        reset.setOnClickListener(view -> confirmReset());
         OnboardingState existing = stateRepository.load();
+        accountInput.setText(existing.getAccount());
         if (!existing.getAccount().isEmpty()) {
-            accountInput.setText(existing.getAccount());
             char[] saved = credentialStore.get(existing.getAccount());
             savePassword.setChecked(saved != null);
             if (saved != null) Arrays.fill(saved, '\0');
         }
+        updateAction();
+        accountInput.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void afterTextChanged(android.text.Editable s) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                passwordInput.setText("");
+                savePassword.setChecked(false);
+                updateAction();
+            }
+        });
+    }
+
+    private boolean currentBinding() {
+        OnboardingState state = stateRepository.load();
+        return state.isTotpConfigured() && state.getAccount().equals(accountInput.getText().toString().trim());
+    }
+
+    private void updateAction() {
+        boolean local = currentBinding();
+        actionButton.setText(local ? "沿用本机动态口令" : "首次绑定");
+        status.setText(local ? "已有动态口令，沿用时无需填写密码。修改密码请到设置中的“登录凭证”。"
+            : "首次绑定请填写账号和密码。换手机可直接导入已有配置，无需重置。");
+    }
+
+    private String selectedAccount() {
+        String account = accountInput.getText().toString().trim();
+        if (account.matches("[A-Za-z0-9._-]{1,64}")) return account;
+        accountInput.setError("请填写正确的 AD 账号");
+        accountInput.requestFocus();
+        return null;
+    }
+
+    private void reuseLocal() {
+        String account = selectedAccount();
+        if (account == null) return;
+        try {
+            OnboardingState existing = stateRepository.load();
+            if (existing.isTotpConfigured() && account.equals(existing.getAccount()) && secretStore.get(account) != null) {
+                returnHome();
+                return;
+            }
+        } catch (RuntimeException unavailable) {
+            status.setText("无法读取本机配置，请解锁设备后重试。");
+            return;
+        }
+        status.setText("此账号没有可沿用的本机配置，请导入已有配置或首次绑定。");
+    }
+
+    private void showImport() {
+        String account = selectedAccount();
+        if (account == null) return;
+        android.widget.LinearLayout body = RelayUi.column(this);
+        int pad = RelayUi.dp(this, 20);
+        body.setPadding(pad, 0, pad, pad);
+        body.addView(RelayUi.text(this, "将已有的动态口令配置保存到 " + account +
+            "。优先使用原设备导出的完整配置，或输入 Base32 密钥（默认 6 位、30 秒、SHA1）。请勿输入一次性验证码。", 14, R.color.mr_secondary, false));
+        EditText input = RelayUi.field(this, "otpauth:// 或 Base32 密钥", "");
+        input.setTag("totp_import_value");
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setSaveEnabled(false);
+        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(4097)});
+        if (android.os.Build.VERSION.SDK_INT >= 26)
+            input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        body.addView(input);
+        RelayUi.space(body, 12);
+        body.addView(RelayUi.text(this, "只更新本机口令配置，保留已存密码。需要设置密码时请使用“登录凭证”。", 13, R.color.mr_secondary, false));
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("导入已有动态口令")
+            .setView(body).setNegativeButton("取消", null).setPositiveButton("下一步", null).create();
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.setOnDismissListener(d -> input.setText(""));
+        RelayUi.sheet(dialog);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            TotpConfiguration config;
+            try { config = LocalEnrollment.parse(account, input.getText().toString()); }
+            catch (IllegalArgumentException invalid) {
+                input.setError("配置格式无效或账号不匹配，请检查完整配置或密钥。");
+                return;
+            }
+            dialog.dismiss();
+            String summary = account + " · " + config.getDigits() + " 位 · " + config.getPeriodSeconds() + " 秒\n\n" +
+                "确认后会替换该账号在本机的动态口令配置。不会重置其他设备的口令。";
+            new AlertDialog.Builder(this).setTitle("确认导入").setMessage(summary)
+                .setNegativeButton("取消", null).setPositiveButton("确认导入", (d, w) -> {
+                    try {
+                        secretStore.put(account, config);
+                        stateRepository.save(new OnboardingState(OnboardingState.Step.RUNTIME, account, 0, true, false));
+                        returnHome();
+                    } catch (RuntimeException unavailable) {
+                        status.setText("保存失败，请检查设备安全存储后重试。");
+                    }
+                }).show();
+        });
+    }
+
+    private void confirmReset() {
+        String account = selectedAccount();
+        if (account == null) return;
+        if (passwordInput.length() == 0) {
+            passwordInput.setError("请填写 AD 密码，以便企微确认后继续绑定");
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("确认重置动态口令？")
+            .setMessage("请在企业微信中确认使用账号 " + account + "。重置后，其他设备上的旧口令可能失效。已有配置时建议直接导入。")
+            .setNegativeButton("取消", null).setPositiveButton("前往企微确认", (d, w) -> openReset()).show();
+    }
+
+    private void setBusy(boolean busy) {
+        for (View view : new View[]{actionButton, accountInput, passwordInput, savePassword, migrate, reset})
+            view.setEnabled(!busy);
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -109,7 +225,12 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
     }
 
     private void beginEnrollment() {
-        String account = accountInput.getText().toString().trim();
+        String account = selectedAccount();
+        if (account == null) return;
+        if (webFlow == null && currentBinding()) {
+            reuseLocal();
+            return;
+        }
         clearPendingPassword();
         pendingPassword = passwordInput.getText().toString().toCharArray();
         if (account.isEmpty() || pendingPassword.length == 0) {
@@ -121,7 +242,7 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         InputMethodManager inputMethod = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
         inputMethod.hideSoftInputFromWindow(passwordInput.getWindowToken(), 0);
-        actionButton.setEnabled(false);
+        setBusy(true);
         status.setText(R.string.enrollment_contacting_dashboard);
         char[] requestPassword = pendingPassword.clone();
         executor.execute(() -> {
@@ -131,25 +252,33 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
     }
 
     private void handleResult(String account, EnrollmentResult result) {
-        actionButton.setEnabled(true);
+        if (isFinishing() || isDestroyed()) return;
+        setBusy(false);
+        webFlow = null;
+        findViewById(R.id.mr_form).setVisibility(View.VISIBLE);
+        findViewById(R.id.mr_enrollment_body).setLayoutParams(new android.widget.LinearLayout.LayoutParams(-1,0,1));
+        updateAction();
         if (result.getStatus() == EnrollmentResult.Status.SUCCESS) {
             saveEnrollment(account, result.getOtpauth());
-        } else if (result.getStatus() == EnrollmentResult.Status.RESET_REQUIRED) {
-            findViewById(R.id.mr_form).setVisibility(View.GONE);
-            findViewById(R.id.mr_enrollment_body).setLayoutParams(new android.widget.LinearLayout.LayoutParams(-1,-2));
-            webFlow = new EnrollmentWebFlow();
-            dashboardQrOpened = false;
-            status.setText(R.string.enrollment_dashboard_login_required);
-            WebView enrollmentWebView = ensureWebView();
-            enrollmentWebView.setVisibility(View.VISIBLE);
-            enrollmentWebView.loadUrl(DASHBOARD_LOGIN_URL);
-            actionButton.setEnabled(false);
-            actionButton.setText(R.string.enrollment_waiting_for_confirmation);
         } else {
-            findViewById(R.id.mr_form).setVisibility(View.VISIBLE);
-            findViewById(R.id.mr_enrollment_body).setLayoutParams(new android.widget.LinearLayout.LayoutParams(-1,0,1));
+            clearPendingPassword();
             status.setText(result.getMessage());
         }
+    }
+
+    private void openReset() {
+        InputMethodManager keyboard = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        keyboard.hideSoftInputFromWindow(passwordInput.getWindowToken(), 0);
+        findViewById(R.id.mr_form).setVisibility(View.GONE);
+        findViewById(R.id.mr_enrollment_body).setLayoutParams(new android.widget.LinearLayout.LayoutParams(-1,-2));
+        webFlow = new EnrollmentWebFlow();
+        dashboardQrOpened = false;
+        status.setText(R.string.enrollment_dashboard_login_required);
+        WebView enrollmentWebView = ensureWebView();
+        enrollmentWebView.setVisibility(View.VISIBLE);
+        enrollmentWebView.loadUrl(DASHBOARD_LOGIN_URL);
+        actionButton.setEnabled(false);
+        actionButton.setText(R.string.enrollment_waiting_for_confirmation);
     }
 
     private void saveEnrollment(String account, String otpauth) {
@@ -163,29 +292,24 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
                 previous.getRelayPort(), true, previous.isRuntimeProvisioned()));
             if (savePassword.isChecked()) credentialStore.put(account, pendingPassword);
             else credentialStore.delete(account);
-            passwordInput.setText("");
-            clearPendingPassword();
-            setResult(RESULT_OK);
-            // Older builds or rapid taps may have stacked enrollment screens.
-            // Return to the existing home screen and remove all stale forms.
-            startActivity(new Intent(this, MobileRelayActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
-            finish();
+            returnHome();
         } catch (RuntimeException invalidSecret) {
             status.setText(R.string.enrollment_invalid_seed);
         }
     }
 
-    private void inspectPageForOtpauth() {
-        String script = "(function(){const s=document.documentElement.innerHTML.match(/otpauth:\\/\\/[^\\s\\\"'<>]+/i);" +
-            "return s?s[0].replace(/&amp;/g,'&'):null;})()";
-        webView.evaluateJavascript(script, value -> {
-            if (value == null || "null".equals(value)) return;
-            String unquoted = value.replaceFirst("^\\\"", "").replaceFirst("\\\"$", "")
-                .replace("\\u0026", "&").replace("\\/", "/");
-            saveEnrollment(accountInput.getText().toString().trim(), unquoted);
-        });
+    private void returnHome() {
+        passwordInput.setText("");
+        clearPendingPassword();
+        setResult(RESULT_OK);
+        // Older builds or rapid taps may have stacked enrollment screens.
+        // Return to the existing home screen and remove all stale forms.
+        startActivity(new Intent(this, MobileRelayActivity.class)
+            .setAction(MobileRelayActivity.ACTION_ENROLLMENT_FINISHED)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        finish();
     }
+
 
     private void inspectEnrollmentPage(String url) {
         webView.evaluateJavascript("(function(){return document.body?document.body.innerText:'';})()", value -> {
@@ -254,16 +378,16 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
         public void onPageFinished(WebView view, String url) {
             super.onPageFinished(view, url);
             if (EnrollmentUrlPolicy.isAllowed(url)) {
+                if (webFlow == null || isFinishing() || isDestroyed()) return;
                 if (!dashboardQrOpened && url.startsWith(DASHBOARD_LOGIN_URL)) {
                     view.postDelayed(() -> {
                         String current = view.getUrl();
-                        if (!dashboardQrOpened && current != null && current.startsWith(DASHBOARD_LOGIN_URL)) {
+                        if (webFlow != null && !dashboardQrOpened && current != null && current.startsWith(DASHBOARD_LOGIN_URL)) {
                             dashboardQrOpened = true;
                             view.loadUrl(DASHBOARD_WECOM_LOGIN_URL);
                         }
                     }, 800);
                 }
-                inspectPageForOtpauth();
                 inspectEnrollmentPage(url);
             }
         }

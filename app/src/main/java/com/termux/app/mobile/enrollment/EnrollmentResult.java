@@ -2,7 +2,7 @@ package com.termux.app.mobile.enrollment;
 
 public final class EnrollmentResult {
 
-    public enum Status { SUCCESS, RESET_REQUIRED, ERROR }
+    public enum Status { SUCCESS, SIGNED_IN, OTP_REQUIRED, ERROR }
 
     private final Status status;
     private final String otpauth;
@@ -18,8 +18,14 @@ public final class EnrollmentResult {
         return new EnrollmentResult(Status.SUCCESS, otpauth, "TOTP registration succeeded");
     }
 
-    public static EnrollmentResult resetRequired() {
-        return new EnrollmentResult(Status.RESET_REQUIRED, null, "Existing TOTP registration must be reset");
+    public static EnrollmentResult signedIn() {
+        return new EnrollmentResult(Status.SIGNED_IN, null,
+            "Dashboard 已登录，未返回新的绑定配置。可沿用本机配置或导入已有动态口令。");
+    }
+
+    public static EnrollmentResult otpRequired() {
+        return new EnrollmentResult(Status.OTP_REQUIRED, null,
+            "Dashboard 需要有效的动态口令。已有配置请直接导入，丢失配置时才需要重置。");
     }
 
     public static EnrollmentResult error(String safeMessage) {

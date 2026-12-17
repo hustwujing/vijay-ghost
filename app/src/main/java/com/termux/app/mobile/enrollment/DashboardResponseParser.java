@@ -31,8 +31,11 @@ public final class DashboardResponseParser {
                 return EnrollmentResult.success("otpauth://totp/" + encodedAccount + suffix +
                     "?secret=" + data.optString("seed"));
             }
-            if ("0".equals(code) || "-602".equals(code)) return EnrollmentResult.resetRequired();
-            return EnrollmentResult.error("Dashboard 拒绝注册请求（code=" + code + "）");
+            if ("0".equals(code)) return EnrollmentResult.signedIn();
+            if ("-602".equals(code)) return EnrollmentResult.otpRequired();
+            if ("-2".equals(code)) return EnrollmentResult.error("请检查 AD 账号和密码。");
+            return EnrollmentResult.error(code.matches("-?[0-9]{1,6}")
+                ? "Dashboard 拒绝注册请求（code=" + code + "）" : "Dashboard 返回了无法识别的结果。");
         } catch (Exception invalid) {
             return EnrollmentResult.error("Dashboard returned an invalid response");
         }

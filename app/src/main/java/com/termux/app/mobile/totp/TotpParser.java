@@ -12,12 +12,20 @@ public final class TotpParser {
     private TotpParser() {}
 
     public static TotpConfiguration parse(String input) {
+        return parse(input, false);
+    }
+
+    public static TotpConfiguration parseImport(String input) {
+        return parse(input, true);
+    }
+
+    private static TotpConfiguration parse(String input, boolean strict) {
         if (input == null || input.trim().isEmpty()) {
             throw new IllegalArgumentException("TOTP secret is required");
         }
         String value = input.trim();
         if (!value.regionMatches(true, 0, "otpauth://", 0, "otpauth://".length())) {
-            return configuration("", value, 6, 30, "SHA1");
+            return configuration("", value, 6, 30, "SHA1", strict);
         }
 
         URI uri;
@@ -29,7 +37,9 @@ public final class TotpParser {
         if (!"otpauth".equalsIgnoreCase(uri.getScheme()) || !"totp".equalsIgnoreCase(uri.getHost())) {
             throw new IllegalArgumentException("Only otpauth TOTP URIs are supported");
         }
-        Map<String, String> query = parseQuery(uri.getRawQuery());
+        if (strict && (uri.getUserInfo() != null || uri.getFragment() != null || uri.getPort() != -1))
+            throw new IllegalArgumentException("Invalid TOTP URI");
+        Map<String, String> query = parseQuery(uri.getRawQuery(), strict);
         String secret = query.get("secret");
         if (secret == null || secret.trim().isEmpty()) {
             throw new IllegalArgumentException("otpauth URI does not contain a secret");
@@ -38,11 +48,11 @@ public final class TotpParser {
         String label = rawPath == null ? "" : decode(rawPath.replaceFirst("^/", ""));
         int digits = parseInteger(query.get("digits"), 6, "digits");
         int period = parseInteger(query.get("period"), 30, "period");
-        return configuration(label, secret, digits, period, query.getOrDefault("algorithm", "SHA1"));
+        return configuration(label, secret, digits, period, query.getOrDefault("algorithm", "SHA1"), strict);
     }
 
     private static TotpConfiguration configuration(String label, String secret, int digits,
-                                                    int period, String algorithm) {
+                                                    int period, String algorithm, boolean strict) {
         if (digits != 6 && digits != 8) {
             throw new IllegalArgumentException("TOTP digits must be 6 or 8");
         }
@@ -56,7 +66,15 @@ public final class TotpParser {
             case "SHA512": macAlgorithm = "HmacSHA512"; break;
             default: throw new IllegalArgumentException("Unsupported TOTP algorithm");
         }
-        return new TotpConfiguration(label, decodeBase32(secret), digits, period, macAlgorithm);
+        TotpConfiguration config = new TotpConfiguration(label, decodeBase32(secret), digits, period, macAlgorithm);
+        if (strict) {
+            String raw = secret.replaceAll("\\s+", "").toUpperCase(Locale.ROOT);
+            String canonical = TotpExport.secret(config);
+            if (canonical.length() < 16 || !canonical.equals(raw.replaceFirst("=+$", "")) ||
+                (raw.contains("=") && (raw.length() % 8 != 0 || raw.length() - canonical.length() > 6)))
+                throw new IllegalArgumentException("Invalid TOTP key");
+        }
+        return config;
     }
 
     private static int parseInteger(String value, int defaultValue, String fieldName) {
@@ -68,12 +86,14 @@ public final class TotpParser {
         }
     }
 
-    private static Map<String, String> parseQuery(String rawQuery) {
+    private static Map<String, String> parseQuery(String rawQuery, boolean strict) {
         Map<String, String> values = new HashMap<>();
         if (rawQuery == null || rawQuery.isEmpty()) return values;
         for (String pair : rawQuery.split("&")) {
             String[] parts = pair.split("=", 2);
-            values.put(decode(parts[0]).toLowerCase(Locale.ROOT), parts.length == 2 ? decode(parts[1]) : "");
+            String name = decode(parts[0]).toLowerCase(Locale.ROOT);
+            if (strict && values.containsKey(name)) throw new IllegalArgumentException("Duplicate parameter");
+            values.put(name, parts.length == 2 ? decode(parts[1]) : "");
         }
         return values;
     }
