@@ -40,6 +40,18 @@ public class RuntimeSetupActivityTest {
         android.view.View root = lifecycle.get().getWindow().getDecorView();
         Assert.assertNull(root.findViewWithTag("desktop_test"));
         Assert.assertTrue(root.findViewWithTag("desktop_mac").isEnabled());
+        root.findViewWithTag("desktop_mac").performClick();
+        android.app.AlertDialog choices=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        Assert.assertTrue(choices.getListView().getItemAtPosition(0).toString().contains("VNC"));
+        choices.getListView().performItemClick(null,0,0);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        android.app.AlertDialog mode=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+        mode.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        android.content.Intent request=Shadows.shadowOf(lifecycle.get()).getNextStartedActivity();
+        Assert.assertEquals(com.termux.app.mobile.runtime.VncActivity.class.getName(), request.getComponent().getClassName());
+        Assert.assertEquals("mac",request.getStringExtra("shortcut"));
+        Assert.assertFalse(request.getBooleanExtra("control",true));
     }
 
     @Test public void freshEnrollmentWaitsForNativeSetupBeforeEnablingConnection() throws Exception {

@@ -1,0 +1,126 @@
+"""Offline VNC UI integration test. Only synthetic frames and a fixed test secret."""
+import base64
+import struct
+import time
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+from Crypto.Cipher import DES
+
+ASSETS = Path(__file__).resolve().parents[1] / "app/src/main/assets/vnc"
+CHALLENGE = bytes(range(16))
+SECRET = 'test1234'
+INIT = (struct.pack(">HHBBBBHHHBBBxxxI", 96, 60, 32, 24, 0, 1, 255,255,255,16,8,0,4)+b'Test')
+FRAME = struct.pack(">BBHHHHHi",0,0,1,0,0,96,60,0)+bytes([180,80,20,0])*96*60
+
+
+def wait(page, condition):
+    deadline=time.monotonic()+10
+    while not page.evaluate(condition):
+        if time.monotonic()>deadline:
+            raise AssertionError((condition,page.locator('body').inner_text()))
+        time.sleep(.04)
+
+
+def viewer(browser, mode):
+    page=browser.new_page(viewport={"width":390,"height":844})
+    page.set_default_timeout(25000)
+    page.on("pageerror",lambda e: print("Script error",e))
+    page.on("console",lambda m: print("Error",m.text) if m.type=="error" else None)
+    def intercept(route):
+        path=route.request.url.partition('https://vnc.invalid/')[2] or "index.html"
+        file=ASSETS/path
+        if file.is_file() and ASSETS in file.resolve().parents:
+            route.fulfill(path=file)
+        else:
+            route.abort()
+    page.route("**/*",intercept)
+    page.goto("https://vnc.invalid/")
+    page.evaluate("""mode=>{
+        const pair = new MessageChannel();
+        window.pipe=pair.port1; window.rx=[];
+        pipe.onmessage=({data})=>rx.push(data);
+        window.postMessage(mode,location.origin,[pair.port2]);
+    }""",mode)
+    wait(page,"rx.includes('start')")
+    return page
+
+
+def send(page,data):
+    page.evaluate("s=>pipe.postMessage(s)",'b:'+base64.b64encode(data).decode() if isinstance(data,bytes) else data)
+
+
+def read(page):
+    wait(page,"rx.some(x=>x.startsWith('b:'))")
+    message=page.evaluate("rx.splice(rx.findIndex(x=>x.startsWith('b:')),1)[0]")
+    return base64.b64decode(message[2:])
+
+
+def handshake(page):
+    send(page,'relay')
+    send(page,'server')
+    send(page,b'RFB 003.')
+    send(page,b'889\n')
+    assert read(page)==b'RFB 003.008\n'
+
+
+def challenge(page, secret=SECRET):
+    handshake(page)
+    send(page,bytes([3,30,1,2]))
+    assert read(page)==bytes([2])
+    send(page,CHALLENGE)
+    page.locator('#secret').fill(secret)
+    page.locator('#login button').click()
+    answer=read(page)
+    expected=DES.new(bytes(int(f'{b:08b}'[::-1],2) for b in SECRET.encode()),DES.MODE_ECB).encrypt(CHALLENGE)
+    assert (answer==expected)==(secret==SECRET)
+
+
+def connected(browser,mode):
+    page=viewer(browser,mode)
+    challenge(page)
+    send(page,bytes(4))
+    assert read(page)==b'\x01'
+    send(page,INIT)
+    wait(page,"rx.filter(x=>x.startsWith('b:')).length>0")
+    page.evaluate("rx.length=0")
+    for i in range(0,len(FRAME),5000): send(page,FRAME[i:i+5000])
+    wait(page,"rx.includes('live')")
+    page.locator('#tools').wait_for(state="visible")
+    assert page.locator('canvas').first.evaluate("e=>Array.from(e.getContext('2d').getImageData(10,10,1,1).data)")[:3]==[180,80,20]
+    page.evaluate("rx.length=0")
+    page.mouse.click(195,394)
+    if mode=='control':
+        page.locator('#keyboard').click()
+        page.locator('#input').fill('a')
+        page.locator('button[data-key="0xff0d"]').click()
+        wait(page,"rx.some(x=>x.startsWith('b:') && atob(x.slice(2)).charCodeAt(0)==4)")
+    else:
+        assert not page.locator('#keyboard').is_visible()
+    events=[base64.b64decode(s[2:])[0] for s in page.evaluate("rx") if s.startswith('b:')]
+    assert (5 in events)==(mode=='control'),events
+    assert (4 in events)==(mode=='control'),events
+    page.locator('#exit').click()
+    wait(page,"rx.includes('exit')")
+    page.close()
+
+
+if __name__=='__main__':
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(channel="chrome")
+        for mode in ('view','control'):
+            connected(browser,mode)
+            print("Frame, input and disconnect passed:",mode)
+        page=viewer(browser,'view')
+        handshake(page)
+        send(page,b'\x01\x01')
+        wait(page,"document.querySelector('#code').textContent.endsWith('SCHEME')")
+        page.close()
+        page=viewer(browser,'view')
+        challenge(page,'incorrect'[:8])
+        send(page,struct.pack(">II",1,4)+b'Nope')
+        wait(page,"document.querySelector('#code').textContent.endsWith('AUTH')")
+        page.locator('#retry').click()
+        wait(page,"rx.includes('retry')")
+        page.close()
+        print("Password failure, no unauthenticated access, retry passed")
+        browser.close()

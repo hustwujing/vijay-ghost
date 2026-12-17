@@ -1,0 +1,23 @@
+:root{color-scheme:dark;--ink:#edf4ff;--dim:#a1b5cf;--sky:#93ccff;--mint:#62e2b5;--rose:#ffb5a3}
+*{box-sizing:border-box}body{margin:0;background:#0b111b;color:var(--ink);font:15px system-ui;height:100vh;height:100dvh;display:flex;flex-direction:column}
+button,input{font:inherit;border:0;border-radius:11px;color:inherit;padding:11px 14px;background:#22334a;white-space:nowrap}
+button:active,button.selected{background:#386493}.primary{background:var(--sky);color:#0b1d34;font-weight:600}
+header,nav,.line{display:flex;align-items:center;gap:9px}header,footer{padding:10px 15px;background:#111c2b}
+header{font-size:16px}header button{margin-left:auto}#close,#exit{color:#ffc8bf;background:#442b32}
+.tag{color:var(--mint);font-size:12px}main{flex:1;min-height:0;overflow:hidden;display:flex;position:relative}
+#panel{position:absolute;inset:62px 0 0;background:#0b111b;overflow:auto;display:flex;padding:22px}
+.sheet{margin:auto;width:100%;max-width:430px}.eyebrow{color:var(--sky);font-size:13px;letter-spacing:1px}
+h1{font-size:26px;letter-spacing:.02em;margin:8px 0 20px}
+ol{list-style:none;padding:10px 20px;background:#152130;border:1px solid #233145;border-radius:19px;margin:0}
+li{display:flex;align-items:center;gap:14px;height:46px;color:var(--dim);position:relative}
+li:before{content:"";width:14px;height:14px;margin:3px;border-radius:50%;border:1px solid #6b819b}
+li:not(:last-child):after{content:"";position:absolute;left:10px;top:34px;height:24px;border-left:1px solid #40536d}
+li.pass{color:var(--mint)}li.pass:before{background:var(--mint);content:"✓";color:#05211b;text-align:center;font:bold 12px/16px system-ui;border-color:transparent}
+li.active{color:var(--sky)}li.active:before{border:2px solid var(--sky);border-right-color:transparent;animation:spin 1s linear infinite}
+li.bad,#code{color:var(--rose)}li.bad:before{border-color:var(--rose);background:#723b32}
+@keyframes spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){li.active:before{animation:none}}
+p{color:var(--dim);font-size:14px;line-height:1.65;margin:18px 0}
+input{min-width:0;flex:1;outline:1px solid #374e69;font-size:16px}input:focus{outline-color:var(--sky)}
+.line{padding:10px 1px}#failure button{flex:1}#code{font:13px monospace}
+nav{overflow-x:auto;scrollbar-width:none}nav button{flex:1;font-size:14px}footer{padding-bottom:max(10px,env(safe-area-inset-bottom))}
+[hidden]{display:none!important}

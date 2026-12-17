@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'">
+<title>VNC · 远程桌面</title>
+<link rel="stylesheet" href="./viewer.css">
+<script src="./viewer.js" defer></script>
+</head><body>
+<header><b>远程桌面</b><span class="tag" id="mode">VNC</span><button id="close">返回</button></header>
+<main id="screen"></main>
+<section id="panel">
+<div class="sheet">
+<div class="eyebrow">VNC　 /　 SSH 加密通道</div>
+<h1 id="title">正在连接 Mac</h1>
+<ol id="steps">
+<li>连接 Relay</li><li>建立 SSH 转发</li><li>协商屏幕共享</li><li>验证 VNC 密码</li><li>接收桌面画面</li>
+</ol>
+<p id="note">正在初始化查看器…</p>
+<form hidden id="login" autocomplete="off">
+<label for="secret">VNC 密码</label>
+<div class="line"><input id="secret" type="password" required autocomplete="new-password" placeholder="屏幕共享中设置的独立密码"><button class="primary">连接</button></div>
+</form>
+<div id="failure" hidden><div id="code"></div><div class="line"><button id="copy">复制诊断</button><button class="primary" id="retry">重新连接</button></div></div>
+</div>
+</section>
+<footer hidden id="tools">
+<div class="line" id="typing" hidden>
+<input id="input" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="按键直接发送至 Mac">
+<button data-key="0xff08">退格</button><button data-key="0xff0d">回车</button>
+</div>
+<nav><button id="fit">原始大小</button><button id="drag" hidden>移动画面</button><button id="keyboard">键盘</button>
+<button data-key="0xff1b">Esc</button><button data-key="0xff09">Tab</button>
+<button id="full">全屏</button><button id="exit">断开</button></nav>
+</footer>
+</body></html>

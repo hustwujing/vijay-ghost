@@ -295,12 +295,12 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 desktop.setTag("desktop_" + shortcut.getId());
                 desktop.setEnabled(connect.isEnabled());
                 desktop.setAlpha(connect.getAlpha());
-                desktop.setOnClickListener(v -> new AlertDialog.Builder(this)
-                    .setTitle(shortcut.getName())
-                    .setMessage("每次连接都需要 Mac 上设置的桌面连接密码。首次申请权限请在 Mac 确认。已信任手机在授权范围内可直接连接。")
-                    .setPositiveButton("仅查看", (dialog, which) -> openDesktop(shortcut, false))
-                    .setNeutralButton("申请控制", (dialog, which) -> openDesktop(shortcut, true))
-                    .setNegativeButton("取消", null).show());
+                desktop.setOnClickListener(v -> {
+                    String[] methods = {"系统屏幕共享 · VNC", "Vijay Ghost Desktop · WebRTC"};
+                    new AlertDialog.Builder(this).setTitle(shortcut.getName())
+                        .setItems(methods, (dialog, index) -> chooseDesktop(shortcut, index == 0))
+                        .setNegativeButton("取消", null).show();
+                });
                 actions.addView(connect, new LinearLayout.LayoutParams(0, RelayUi.dp(this,52),1));
                 actions.addView(new android.widget.Space(this), RelayUi.dp(this,10),1);
                 actions.addView(desktop, new LinearLayout.LayoutParams(0, RelayUi.dp(this,52),1));
@@ -318,8 +318,20 @@ public final class MobileRelayActivity extends AppCompatActivity {
         }
     }
 
-    private void openDesktop(ConnectionShortcut shortcut, boolean control) {
-        Intent intent = new Intent(this, com.termux.app.mobile.runtime.DesktopActivity.class);
+    private void chooseDesktop(ConnectionShortcut shortcut, boolean vnc) {
+        new AlertDialog.Builder(this)
+            .setTitle(vnc ? "系统屏幕共享 · VNC" : "Vijay Ghost Desktop")
+            .setMessage(vnc
+                ? "请先在 Mac 的「系统设置 → 通用 → 共享」开启屏幕共享，并在详情中设置独立的 VNC 密码。首次使用请先通过终端登录这台 Mac。\n\n通过 SSH 连接。仅查看会在手机端禁用操作。"
+                : "每次连接都需要 Mac 上设置的桌面连接密码。已信任手机在授权范围内可直接连接。")
+            .setPositiveButton("仅查看", (d,w) -> openDesktop(shortcut, false, vnc))
+            .setNeutralButton(vnc ? "控制桌面" : "申请控制", (d,w) -> openDesktop(shortcut, true, vnc))
+            .setNegativeButton("取消", null).show();
+    }
+
+    private void openDesktop(ConnectionShortcut shortcut, boolean control, boolean vnc) {
+        Intent intent = new Intent(this, vnc ? com.termux.app.mobile.runtime.VncActivity.class
+            : com.termux.app.mobile.runtime.DesktopActivity.class);
         intent.putExtra("shortcut", shortcut.getId());
         intent.putExtra("control", control);
         startActivity(intent);
