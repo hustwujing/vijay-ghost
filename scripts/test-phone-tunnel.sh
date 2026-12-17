@@ -25,13 +25,20 @@ set -euo pipefail
 case " $* " in
   *" -O check "*) [[ -f "$FAKE_STATE/relay-live" ]] ;;
   *" -O forward "*)
-    [[ " $* " == *" -R 0:127.0.0.1:8023 "* ]] || exit 65
+    printf '%s\n' "$*" >>"$FAKE_STATE/forwards"
+    case " $* " in
+      *" -R 31000:127.0.0.1:8023 "*) exit 255 ;;
+      *" -R 32000:127.0.0.1:8023 "*|*" -R 33000:127.0.0.1:8023 "*) exit 0 ;;
+      *" -R 0:127.0.0.1:8023 "*) ;;
+      *) exit 65 ;;
+    esac
     count=0
     [[ -r "$FAKE_STATE/forward-count" ]] && count="$(<"$FAKE_STATE/forward-count")"
     printf '%s\n' "$((count + 1))" >"$FAKE_STATE/forward-count"
     printf '%s\n' "${FAKE_ALLOCATED_OUTPUT:-43127}"
     ;;
   *" -O cancel "*)
+    printf '%s\n' "$*" >>"$FAKE_STATE/cancels"
     printf '%s\n' cancelled >"$FAKE_STATE/cancelled"
     ;;
   *) exit 64 ;;
@@ -136,5 +143,45 @@ test "$(<"$runtime_root/state/mobile-relay/listener-error")" = "listener_start_f
 # Recovery clears the fixed diagnostic; no stderr or credentials enter state.
 bash "$script" start >/dev/null
 test ! -e "$runtime_root/state/mobile-relay/listener-error"
+
+mkdir -p "$runtime_root/bin"
+cat > "$runtime_root/bin/relay-health" <<'FAKE_HEALTH'
+#!/usr/bin/env bash
+set -eu
+[[ "$1" == --verify-candidate ]]
+[[ "$MOBILE_RELAY_CANDIDATE_PORT" != 33000 ]]
+FAKE_HEALTH
+chmod +x "$runtime_root/bin/relay-health"
+expect_code() {
+  local expected="$1" actual=0
+  shift
+  bash "$script" "$@" >/dev/null || actual=$?
+  [[ "$expected" == "$actual" ]] || { echo "expected $expected, got $actual" >&2; exit 1; }
+}
+state="$runtime_root/state/mobile-relay"
+for value in '' 0008 -1 65536 '22:host' '1;false'; do expect_code 64 apply "$value"; done
+expect_code 73 apply 31000
+test "$(<"$state/allocated-port")" = 43127
+test ! -e "$state/fixed-unavailable"
+expect_code 74 apply 33000
+test "$(<"$state/allocated-port")" = 43127
+grep -q 'cancel -R 33000:' "$test_root/cancels"
+test "$(bash "$script" apply 32000)" = 32000
+test "$(<"$state/allocated-port")" = 32000
+grep -q 'cancel -R 43127:' "$test_root/cancels"
+# Re-checking the current port never releases its reservation.
+test "$(bash "$script" apply 32000)" = 32000
+test "$(grep -c 'forward -R 32000:' "$test_root/forwards")" = 1
+printf "PHONE_RELAY_PORT='32000'\n" >>"$runtime_root/config/mobile-relay/config.env"
+test "$(bash "$script" restart)" = 32000
+test "$(bash "$script" apply 0)" = 43127
+grep -q 'cancel -R 32000:' "$test_root/cancels"
+printf "PHONE_RELAY_PORT='31000'\n" >>"$runtime_root/config/mobile-relay/config.env"
+expect_code 73 restart
+test "$(<"$state/fixed-unavailable")" = 31000
+test ! -e "$state/allocated-port"
+printf "PHONE_RELAY_PORT='32000'\n" >>"$runtime_root/config/mobile-relay/config.env"
+test "$(bash "$script" start)" = 32000
+test ! -e "$state/fixed-unavailable"
 
 echo "phone-tunnel tests passed"

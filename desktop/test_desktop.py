@@ -1,0 +1,84 @@
+"""Local integration smoke test. No recording, phone or input permissions."""
+import subprocess
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(channel="chrome")
+    proc = subprocess.Popen(["uv", "run", "--python", "3.12", "share.py", "--demo", "--local"],
+                            cwd=Path(__file__).parent, stdout=subprocess.PIPE, text=True)
+    try:
+        url = proc.stdout.readline().strip().split()[-1]
+        assert url.startswith("http://127.0.0.1:")
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        page.on("pageerror", lambda error: print("JS error", error))
+        assert page.request.get(url.rsplit("/", 1)[0]).status == 404
+        assert page.request.post(url, data='{"type":"stop"}', headers={"Origin":"https://example.org"}).status == 403
+        page.goto(url)
+        page.wait_for_function("document.querySelector('video').currentTime > 1", timeout=15000)
+        page.wait_for_function("document.querySelector('small').textContent.endsWith(' ms')", timeout=5000)
+        assert page.locator("#keyboard").is_hidden()
+        assert page.request.get(url).status == 404
+        print(page.locator("video").evaluate("v=>[v.videoWidth,v.videoHeight,v.getVideoPlaybackQuality().totalVideoFrames]"),page.locator("small").inner_text())
+        page.locator("#end").click()
+        assert proc.wait(timeout=8) == 0
+    finally:
+        browser.close()
+        if proc.poll() is None:
+            proc.terminate()
+
+# Exercise the app's SSH stdio protocol and capture control events without injecting OS input.
+import json
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(channel="chrome")
+    root = Path(__file__).resolve().parent
+    proc = subprocess.Popen(["uv","run","--python","3.12","share.py","--stdio","--demo"],
+                            cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        offer = proc.stdout.readline()
+        assert offer.startswith("VG1 ")
+        config = dict(json.loads(offer[4:]), embedded=True, control=True)
+        html = (root.parent / "app/src/main/assets/desktop/index.html").read_text()
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        def signal(dialog):
+            assert dialog.message == "vghost-signal"
+            if json.loads(dialog.default_value)["type"] == "answer":
+                proc.stdin.write(dialog.default_value + "\n")
+                proc.stdin.flush()
+            dialog.accept("ok")
+        page.on("dialog",signal)
+        page.route("https://desktop.invalid/",lambda route:route.fulfill(content_type="text/html; charset=utf-8",
+            body=html.replace("__CONFIG__",json.dumps(config))))
+        page.goto("https://desktop.invalid/")
+        page.wait_for_function("document.querySelector('small').textContent.endsWith(' ms')",timeout=10000)
+        page.evaluate("""() => {
+          window.messages=[];
+          const send = RTCDataChannel.prototype.send;
+          RTCDataChannel.prototype.send=function(data){
+            if(data.startsWith('{'))messages.push(JSON.parse(data));else send.call(this,data)
+          }
+        }""")
+        box = page.locator("video").bounding_box()
+        x,y = box['x']+box['width']/2,box['y']+box['height']/2
+        page.mouse.click(x,box['y']+5)
+        page.mouse.click(x,y)
+        page.mouse.click(x,y,delay=600)
+        page.mouse.move(x,y)
+        page.mouse.down()
+        page.mouse.move(x,y-30)
+        page.mouse.up()
+        page.locator("#keyboard").click()
+        page.locator("input").fill("你好 Mac")
+        page.locator("form button").click()
+        page.locator('[data-key="Enter"]').click()
+        messages = page.evaluate("window.messages")
+        assert [m["kind"] for m in messages] == ["click","right","scroll","text","key"], messages
+        assert abs(messages[0]['x']-.5)<.01 and abs(messages[0]['y']-.5)<.01
+        assert messages[-2]["value"]=="你好 Mac" and messages[-1]["value"]=="Enter"
+        print("Embedded video, coordinate mapping, right click, scroll, Chinese text and Enter passed")
+        page.locator("#end").click()
+        assert proc.wait(timeout=8)==0
+    finally:
+        browser.close()
+        if proc.poll() is None:
+            proc.terminate()

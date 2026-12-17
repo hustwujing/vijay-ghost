@@ -32,6 +32,16 @@ public class RuntimeSetupActivityTest {
         if (lifecycle != null) lifecycle.pause().stop().destroy();
     }
 
+    @Test public void desktopIsOfferedOnlyForSshMachines() {
+        Readiness.ready = true;
+        new ConnectionShortcutRepository(RuntimeEnvironment.getApplication()).save(
+            new ConnectionShortcut("mac", "Office Mac", "office", "tester"));
+        open(OnboardingState.Step.COMPLETE, true);
+        android.view.View root = lifecycle.get().getWindow().getDecorView();
+        Assert.assertNull(root.findViewWithTag("desktop_test"));
+        Assert.assertTrue(root.findViewWithTag("desktop_mac").isEnabled());
+    }
+
     @Test public void freshEnrollmentWaitsForNativeSetupBeforeEnablingConnection() throws Exception {
         open(OnboardingState.Step.RUNTIME, false);
         Assert.assertTrue("Home must start native setup without visiting a terminal", Setup.started.await(3, TimeUnit.SECONDS));

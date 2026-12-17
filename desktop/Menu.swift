@@ -1,0 +1,749 @@
+import AppKit
+import ServiceManagement
+import LocalAuthentication
+import CoreServices
+import ScreenCaptureKit
+
+@main @MainActor final class Desktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let menu = NSMenu()
+    private let status = NSTextField(labelWithString: "")
+    private let detail = NSTextField(labelWithString: "")
+    private var refreshTimer: Timer?
+    private var rendered: [ObjectIdentifier: Indicator] = [:]
+    private var restartItem = NSMenuItem()
+    private var cancelControlItem = NSMenuItem()
+    private var fresh: Permissions?
+    private var probing = false
+    private var lastProbe = Date.distantPast
+    private var guide: PermissionGuide?
+    private var watchUntil = Date.distantPast
+    private var forgetItem = NSMenuItem()
+    private var trusted: [TrustedPhone] = []
+    private var connectionsItem = NSMenuItem()
+    private var historyItem = NSMenuItem()
+    private var history: [String] {
+        get { UserDefaults.standard.stringArray(forKey:"desktopHistory") ?? [] }
+        set { UserDefaults.standard.set(Array(newValue.prefix(50)),forKey:"desktopHistory") }
+    }
+    private var asking = false
+    private var passwordItem = NSMenuItem()
+    private var resetItem = NSMenuItem()
+    private var hasPassword = false
+    private var keychainBlocked = false
+    private var passwordOnlyItem = NSMenuItem()
+    private var passwordOnly:Bool {
+        #if VG_LOCAL_DEVELOPMENT
+        return UserDefaults.standard.bool(forKey:"developmentPasswordOnly")
+        #else
+        return false
+        #endif
+    }
+    private var editingPassword = false
+    private var attempts = 0
+    private var cooldown = Date.distantPast
+    private var launchItem = NSMenuItem()
+    private var controlItem = NSMenuItem()
+    private var disconnectItem = NSMenuItem()
+    private var screenItem = NSMenuItem()
+    private var inputItem = NSMenuItem()
+    private let sessions = Sessions()
+    private let hub = CaptureHub()
+    private var active:Bool { !sessions.all.isEmpty }
+    private var allowControl: Bool {
+        get { UserDefaults.standard.bool(forKey: "acceptControlRequests") }
+        set { UserDefaults.standard.set(newValue, forKey: "acceptControlRequests") }
+    }
+
+    static func main() {
+        if CommandLine.arguments.contains("--permission-probe") { exit(Permissions.current().code) }
+        signal(SIGPIPE, SIG_IGN)
+        let app = NSApplication.shared
+        let delegate = Desktop()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        withExtendedLifetime(delegate) { app.run() }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let image = NSImage(named: "MenuGhost")!
+        image.isTemplate = true
+        image.size = NSSize(width: 19, height: 19)
+        item.button?.image = image
+        item.button?.imagePosition = .imageLeading
+        menu.delegate = self
+        menu.autoenablesItems = false
+        let header = NSView(frame: NSRect(x:0,y:0,width:320,height:88))
+        let icon = NSImageView(frame: NSRect(x:14,y:20,width:48,height:48))
+        icon.image = NSApp.applicationIconImage
+        header.addSubview(icon)
+        let title = NSTextField(labelWithString:"Vijay Ghost Desktop")
+        title.font = .systemFont(ofSize:14, weight:.semibold)
+        title.frame = NSRect(x:72,y:57,width:222,height:20)
+        status.font = .systemFont(ofSize:13, weight:.medium)
+        status.frame = NSRect(x:72,y:34,width:220,height:20)
+        detail.font = .monospacedDigitSystemFont(ofSize:11, weight:.regular)
+        detail.textColor = .secondaryLabelColor
+        detail.frame = NSRect(x:72,y:13,width:242,height:18)
+        for label in [title,status,detail] {
+            label.lineBreakMode = .byTruncatingTail
+            header.addSubview(label)
+        }
+        let first = NSMenuItem()
+        first.view = header
+        menu.addItem(first)
+        connectionsItem = add("当前连接", "display.2", #selector(refreshLists))
+        disconnectItem = add("断开全部连接", "stop.circle", #selector(disconnect))
+        menu.addItem(.separator())
+        #if VG_LOCAL_DEVELOPMENT
+        passwordOnlyItem = add("仅密码验证 · 开发版","key.viewfinder",#selector(togglePasswordOnly))
+        #endif
+        passwordItem = add("设置连接密码…","key",#selector(setPassword))
+        resetItem = add("忘记连接密码…","lock.rotation",#selector(resetPassword))
+        controlItem = add("允许手机申请控制", "cursorarrow.click", #selector(toggleControl))
+        cancelControlItem = add("关闭控制请求", "xmark.circle", #selector(cancelControl))
+        forgetItem = add("已信任手机","iphone",#selector(refreshLists))
+        historyItem = add("连接记录","clock",#selector(refreshLists))
+        trusted = TrustedPhone.loadAll(interactive:false)
+        do { hasPassword = try ConnectionPassword.load(interactive:false) != nil }
+        catch { keychainBlocked = true }
+        launchItem = add("登录时自动启动", "power", #selector(toggleLogin))
+        menu.addItem(.separator())
+        screenItem = add("录屏权限", "display", #selector(screenSettings))
+        inputItem = add("辅助功能权限", "keyboard", #selector(inputSettings))
+        add("权限设置指南", "questionmark.circle", #selector(showGuide))
+        restartItem = add("重新启动以应用权限", "arrow.clockwise", #selector(restart))
+        menu.addItem(.separator())
+        add("退出 Vijay Ghost Desktop", "power.circle", #selector(quit)).keyEquivalent = "q"
+        item.menu = menu
+        refresh()
+        refreshLists()
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector:#selector(systemChanged),
+            name:NSWorkspace.didActivateApplicationNotification, object:nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector:#selector(systemChanged),
+            name:NSWorkspace.didWakeNotification, object:nil)
+        let timer = Timer(timeInterval:1, repeats:true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.menuVisible || self.guide?.isVisible == true || self.active || self.watchUntil > Date() else { return }
+                self.refresh()
+                if self.menuVisible || self.guide?.isVisible == true || self.watchUntil > Date() { self.verifyFreshPermissions() }
+            }
+        }
+        RunLoop.main.add(timer, forMode:.common)
+        refreshTimer = timer
+        if CommandLine.arguments.contains("--check") {
+            for _ in 0..<4 { refresh() }
+            for enabled in [false,true] {
+                for screen in [false,true] {
+                    for ax in [false,true] {
+                        let result = Indicator.control(requested:enabled, screen:screen, accessibility:ax)
+                        precondition((result == .enabled) == (enabled && screen && ax))
+                    }
+                }
+            }
+            precondition(Indicator.login(.requiresApproval) == .pending)
+            precondition(Indicator.login(.enabled) == .enabled)
+            print("screen=\(CGPreflightScreenCaptureAccess()) accessibility=\(AXIsProcessTrusted()) login=\(SMAppService.mainApp.status.rawValue) requested=\(allowControl)")
+            for entry in [controlItem, launchItem, screenItem, inputItem] {
+                precondition(entry.title.filter { $0 == "●" }.count == 1)
+                print(entry.title.replacingOccurrences(of:"\u{fffc}", with:" "))
+            }
+            print("passwordOnly=\(passwordOnly) configured=\(hasPassword) keychainUnavailable=\(keychainBlocked)")
+            print(detail.stringValue)
+            NSApp.terminate(nil)
+            return
+        }
+        if !UserDefaults.standard.bool(forKey:"permissionGuideDismissed") && !active {
+            showGuide()
+        }
+    }
+
+    @objc private func showGuide() {
+        if guide == nil {
+            let panel = PermissionGuide()
+            panel.screenAction = { [weak self] in self?.screenSettings() }
+            panel.inputAction = { [weak self] in self?.inputSettings() }
+            panel.restartAction = { [weak self] in self?.restart() }
+            guide = panel
+        }
+        refresh()
+        NSApp.activate(ignoringOtherApps:true)
+        guide?.makeKeyAndOrderFront(nil)
+    }
+
+    @discardableResult private func add(_ name:String, _ symbol:String, _ action:Selector) -> NSMenuItem {
+        let entry = NSMenuItem(title:name, action:action, keyEquivalent:"")
+        entry.identifier = NSUserInterfaceItemIdentifier(name)
+        entry.target = self
+        entry.image = NSImage(systemSymbolName:symbol, accessibilityDescription:nil)
+        menu.addItem(entry)
+        return entry
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        item.button?.performClick(nil)
+        return false
+    }
+
+    func menuNeedsUpdate(_ menu:NSMenu) { refresh(); refreshLists() }
+
+    private var menuVisible = false
+    func menuWillOpen(_ menu:NSMenu) { menuVisible = true; refresh(); verifyFreshPermissions() }
+    func menuDidClose(_ menu:NSMenu) { menuVisible = false }
+    @objc private func systemChanged(_ note: Notification) {
+        refresh()
+        if watchUntil > Date() { verifyFreshPermissions() }
+    }
+
+    private func verifyFreshPermissions() {
+        let current = Permissions.current()
+        guard !probing, !current.screen || !current.accessibility,
+              Date().timeIntervalSince(lastProbe) >= 3 else { return }
+        lastProbe = Date()
+        probing = true
+        Permissions.probe { [weak self] result in
+            guard let self else { return }
+            self.probing = false
+            self.fresh = result
+            self.refresh()
+        }
+    }
+
+    private enum Indicator {
+        case enabled, disabled, authorized, missing, pending, unavailable, blocked, manual, notFound, restart
+
+        var label: String {
+            switch self {
+            case .enabled: return "已开启"
+            case .disabled: return "已关闭"
+            case .authorized: return "已授权"
+            case .missing: return "未授权"
+            case .pending: return "待批准"
+            case .unavailable: return "未确认"
+            case .blocked: return "未生效"
+            case .manual: return "已添加"
+            case .notFound: return "未找到"
+            case .restart: return "待重启"
+            }
+        }
+
+        var color: NSColor {
+            switch self {
+            case .enabled, .authorized, .manual: return .systemGreen
+            case .disabled: return .secondaryLabelColor
+            default: return .systemOrange
+            }
+        }
+
+        // SMAppService does not own login items added manually in System Settings.
+        // Only consult the session login list if the service itself is absent.
+        private static func manuallyAdded() -> Bool? {
+            guard let list = LSSharedFileListCreate(nil, kLSSharedFileListSessionLoginItems.takeUnretainedValue(), nil)?.takeRetainedValue(),
+                  let items = LSSharedFileListCopySnapshot(list,nil)?.takeRetainedValue() as? [LSSharedFileListItem] else { return nil }
+            let bundle = Bundle.main.bundleURL.standardizedFileURL
+            let flags = UInt32(kLSSharedFileListNoUserInteraction | kLSSharedFileListDoNotMountVolumes)
+            for entry in items {
+                guard let url = LSSharedFileListItemCopyResolvedURL(entry,flags,nil)?.takeRetainedValue() as URL? else { continue }
+                if url.standardizedFileURL == bundle { return true }
+            }
+            return false
+        }
+
+        static func login(_ state: SMAppService.Status) -> Self {
+            switch state {
+            case .enabled: return .enabled
+            case .requiresApproval: return .pending
+            case .notRegistered, .notFound:
+                guard let added = manuallyAdded() else { return .unavailable }
+                if added { return .manual }
+                return state == .notRegistered ? .disabled : .notFound
+            @unknown default: return .unavailable
+            }
+        }
+
+        static func control(requested: Bool, screen: Bool, accessibility: Bool) -> Self {
+            guard requested else { return .disabled }
+            return screen && accessibility ? .enabled : .blocked
+        }
+    }
+
+    // Preserve native menu navigation, hit targets and keyboard activation.
+    private func show(_ entry: NSMenuItem, _ state: Indicator, hint: String) {
+        let key = ObjectIdentifier(entry)
+        guard rendered[key] != state, let label = entry.identifier?.rawValue else { return }
+        rendered[key] = state
+        let text = NSMutableAttributedString(string:label, attributes:[.font:NSFont.menuFont(ofSize:13)])
+        let spacer = NSTextAttachment()
+        spacer.bounds = NSRect(x:0, y:0, width:max(12, 192 - text.size().width), height:1)
+        spacer.image = NSImage(size:spacer.bounds.size)
+        text.append(NSAttributedString(attachment:spacer))
+        text.append(NSAttributedString(string:"●  " + state.label, attributes:[
+            .font:NSFont.systemFont(ofSize:12,weight:.semibold), .foregroundColor:state.color
+        ]))
+        entry.attributedTitle = text
+        entry.setAccessibilityLabel(label + "，" + state.label)
+        entry.toolTip = hint
+    }
+
+    private func refresh() {
+        let permissions = Permissions.current()
+        let ready = permissions.screen
+        let trusted = permissions.accessibility
+        if ready && trusted { fresh = nil }
+        let screenRestart = !ready && fresh?.screen == true
+        let inputRestart = !trusted && fresh?.accessibility == true
+        restartItem.isHidden = !screenRestart && !inputRestart
+        restartItem.isEnabled = !active
+        guide?.update(permissions, fresh:fresh, active:active)
+        cancelControlItem.isHidden = !allowControl || (ready && trusted)
+        let login = Indicator.login(SMAppService.mainApp.status)
+        let controlState = Indicator.control(requested:allowControl, screen:ready, accessibility:trusted)
+        let live = sessions.all.values.filter { $0.connected && !$0.stopping }
+        for peer in live where !ready || (peer.control && controlState != .enabled) { peer.stop() }
+        let hasController = live.contains(where: { $0.control })
+        if active {
+            let waiting = sessions.all.count - live.count
+            status.stringValue = "已连接 " + String(live.count) + " 台" + (waiting > 0 ? " · 连接中 " + String(waiting) : "")
+            if live.isEmpty {
+                detail.stringValue = sessions.all.values.first?.status ?? "准备中"
+            } else {
+                let rate = live.reduce(0.0) { $0 + $1.rate }
+                let latency = live.map { $0.latency }.max() ?? -1
+                let delay = latency >= 0 ? String(format:"%.0f ms",latency) : "测量中"
+                detail.stringValue = String(format:"↑ %.0f kbps  ·  ", rate) + (live.count > 1 ? "最高 " : "") + delay
+            }
+        } else { status.stringValue = ready ? "待连接" : "需要录屏权限" }
+        status.textColor = active ? .systemGreen : (ready ? .secondaryLabelColor : .systemOrange)
+        #if VG_LOCAL_DEVELOPMENT
+        show(passwordOnlyItem, passwordOnly ? .enabled : .disabled, hint:"仍需通过 SSH 和每次连接密码验证，不再要求配对确认。")
+        passwordOnlyItem.isEnabled = !active && !editingPassword
+        #endif
+        passwordItem.title = keychainBlocked ? "授权读取连接密码…" : hasPassword ? "修改连接密码…" : "设置连接密码…"
+        resetItem.isHidden = !hasPassword
+        passwordItem.isEnabled = !active && !editingPassword
+        resetItem.isEnabled = !active && !editingPassword
+        connectionsItem.title = "当前连接 · " + String(live.count) + " 台在线"
+        refreshLive()
+        forgetItem.title = "已信任手机 · " + String(self.trusted.count)
+        historyItem.title = "连接记录 · " + String(history.count)
+        if !active {
+            if !restartItem.isHidden { detail.stringValue = "权限已更新，请重新启动本应用" }
+            else if !ready { detail.stringValue = "请在系统设置中允许录屏" }
+            else if keychainBlocked { detail.stringValue = "需要本机钥匙串授权" }
+            else if !hasPassword { detail.stringValue = "请先设置桌面连接密码" }
+            else if passwordOnly { detail.stringValue = "开发版 · 每次验密，无需设备配对" }
+            else if !self.trusted.isEmpty {
+                detail.stringValue = "已信任 " + String(self.trusted.count) + " 台 · " + (trusted && allowControl ? "允许申请控制" : "仅查看")
+            }
+            else if !allowControl { detail.stringValue = "仅查看 · 已关闭控制请求" }
+            else if !trusted { detail.stringValue = "可查看 · 控制需要辅助功能权限" }
+            else { detail.stringValue = "可查看和控制 · 每次连接需确认" }
+        }
+        item.button?.title = active ? (hasController ? " 控制中" : live.isEmpty ? " 连接中" : " 共享中") : ""
+        item.button?.toolTip = "Vijay Ghost Desktop · " + status.stringValue
+        disconnectItem.isHidden = !active
+        disconnectItem.isEnabled = active
+        show(controlItem, controlState,
+             hint:controlState == .enabled ? "关闭控制请求并结束当前控制会话" : "点击检查录屏和辅助功能权限")
+        show(launchItem, login, hint:[Indicator.pending, .manual, .unavailable].contains(login) ? "请在系统设置中核对登录项" : "点击切换登录时自动启动")
+        show(screenItem, ready ? .authorized : (screenRestart ? .restart : .missing), hint:"打开系统设置中的录屏权限")
+        show(inputItem, trusted ? .authorized : (inputRestart ? .restart : .missing), hint:"打开系统设置中的辅助功能权限")
+    }
+
+    private func alert(_ title:String, _ text:String, confirm:String? = nil) -> Bool {
+        NSApp.activate(ignoringOtherApps:true)
+        let dialog = NSAlert()
+        dialog.messageText = title
+        dialog.informativeText = text
+        dialog.addButton(withTitle: confirm == nil ? "知道了" : "取消")
+        if let confirm { dialog.addButton(withTitle:confirm) }
+        return dialog.runModal() == .alertSecondButtonReturn
+    }
+
+    @objc private func screenSettings() {
+        watchUntil = Date().addingTimeInterval(120)
+        NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+    }
+
+    @objc private func inputSettings() {
+        watchUntil = Date().addingTimeInterval(120)
+        NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+    }
+
+    @objc private func cancelControl() {
+        allowControl = false
+        if let owner = sessions.controller { sessions.all[owner]?.stop() }
+        refresh()
+    }
+
+    @objc private func toggleControl() {
+        let permissions = Permissions.current()
+        if let message = permissions.notice(fresh:fresh) {
+            _ = alert("暂时无法允许手机控制", message)
+        } else if allowControl {
+            cancelControl()
+        } else {
+            allowControl = true
+        }
+        refresh()
+    }
+
+    @objc private func restart() {
+        guard !active, !restartItem.isHidden else { return }
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at:Bundle.main.bundleURL, configuration:config) { app, error in
+            Task { @MainActor in
+                if app != nil { NSApp.terminate(nil) }
+                else { _ = self.alert("重新启动失败", error?.localizedDescription ?? "请退出后再次打开应用。") }
+            }
+        }
+    }
+
+    @objc private func toggleLogin() {
+        watchUntil = Date().addingTimeInterval(60)
+        do {
+            switch Indicator.login(SMAppService.mainApp.status) {
+            case .enabled:
+                try SMAppService.mainApp.unregister()
+            case .disabled, .notFound:
+                try SMAppService.mainApp.register()
+            default:
+                SMAppService.openSystemSettingsLoginItems()
+            }
+        } catch {
+            _ = alert("无法更改登录项", "请在系统设置的登录项中检查 Vijay Ghost Desktop。")
+        }
+        refresh()
+    }
+
+    #if VG_LOCAL_DEVELOPMENT
+    @objc private func togglePasswordOnly() {
+        guard !active && !editingPassword else { return }
+        if !passwordOnly && !alert("开启仅密码验证？","通过 SSH 登录且输入正确连接密码的手机无需配对即可访问。控制仍受 Mac 控制开关限制。",confirm:"开启") {return}
+        UserDefaults.standard.set(!passwordOnly,forKey:"developmentPasswordOnly")
+        refresh()
+    }
+    #endif
+    @objc private func setPassword() {
+        if keychainBlocked {
+            do {
+                hasPassword = try ConnectionPassword.load() != nil
+                keychainBlocked = false
+                refresh()
+            } catch { _ = alert("钥匙串未放行","请在 Mac 上检查登录钥匙串授权。") }
+            return
+        }
+        editPassword(reset:false)
+    }
+    @objc private func resetPassword() { editPassword(reset:true) }
+
+    private func editPassword(reset:Bool) {
+        guard !editingPassword, !active else { return }
+        editingPassword = true
+        Task {
+            defer { editingPassword = false; refresh() }
+            do {
+                let previous = try ConnectionPassword.load()
+                if reset {
+                    let reason = "验证 Mac 用户后重置桌面连接密码并撤销手机信任"
+                    guard try await LAContext().evaluatePolicy(.deviceOwnerAuthentication,localizedReason:reason) else { return }
+                }
+                guard let password = ConnectionPassword.edit(previous:previous,reset:reset) else { return }
+                if reset {
+                    guard TrustedPhone.revoke() else {
+                        _ = alert("无法撤销手机信任","请检查钥匙串，连接密码未变更。")
+                        return
+                    }
+                    trusted = []
+                }
+                guard password.save(replacing:previous != nil) else {
+                    _ = alert("未能保存密码","请确认登录钥匙串可用。")
+                    return
+                }
+                hasPassword = true
+                attempts = 0
+                cooldown = .distantPast
+                _ = alert("桌面连接密码已保存","下次查看或控制桌面时，请在手机上输入新密码。")
+            } catch is LAError { return }
+            catch { _ = alert("未能读取连接密码","请检查登录钥匙串。") }
+        }
+    }
+
+    private func row(_ menu:NSMenu,_ title:String,_ action:Selector? = nil,_ value:Any? = nil) {
+        let row = NSMenuItem(title:title,action:action,keyEquivalent:"")
+        row.target = self
+        row.representedObject = value
+        row.isEnabled = action != nil
+        menu.addItem(row)
+    }
+
+    private func refreshLive() {
+        let peers = sessions.all.values.sorted { $0.started < $1.started }
+        let live = connectionsItem.submenu ?? NSMenu()
+        if connectionsItem.submenu == nil { connectionsItem.submenu = live }
+        let existing = live.items.compactMap { $0.representedObject as? UUID }
+        if peers.map({ $0.id }) != existing || live.items.isEmpty {
+            live.removeAllItems()
+            if peers.isEmpty { row(live,"暂无连接") }
+            for peer in peers {
+                row(live,peer.label)
+                row(live,"断开此连接",#selector(dropSession(_:)),peer.id)
+            }
+        }
+        for (i,peer) in peers.enumerated() {
+            let speed = String(format:"↑ %.0f kbps",peer.rate)
+            let latency = peer.latency < 0 ? " · 测量中" : String(format:" · %.0f ms",peer.latency)
+            let elapsed = max(0,Int(Date().timeIntervalSince(peer.started)))
+            let duration = String(format:"%02d:%02d",elapsed/60,elapsed%60)
+            let info = peer.stopping ? "正在断开" : (peer.connected ? speed + latency : peer.status)
+            live.item(at:2*i)?.title = peer.label + " · " + duration + " · " + info
+            live.item(at:2*i+1)?.title = "断开 " + (peer.phone?.code ?? "待验证连接")
+            live.item(at:2*i+1)?.isEnabled = !peer.stopping
+        }
+    }
+
+    @objc private func refreshLists() {
+        refreshLive()
+        let saved = NSMenu()
+        if trusted.isEmpty { row(saved,"暂无信任设备") }
+        for phone in trusted {
+            row(saved,phone.code + (phone.control ? " · 查看和控制" : " · 仅查看"))
+            row(saved,"撤销信任 · " + phone.code,#selector(forgetPhone(_:)),phone.fingerprint)
+        }
+        forgetItem.submenu = saved
+        let records = NSMenu()
+        if history.isEmpty { row(records,"暂无记录") }
+        else {
+            row(records,"清空本机记录",#selector(clearHistory))
+            records.addItem(.separator())
+            for line in history { row(records,line) }
+        }
+        historyItem.submenu = records
+    }
+
+    @objc private func dropSession(_ sender:NSMenuItem) {
+        if let id = sender.representedObject as? UUID { sessions.all[id]?.stop() }
+    }
+    @objc private func clearHistory() {
+        if alert("清空连接记录？","仅删除本机最近的连接记录，不影响设备信任。",confirm:"清空") {
+            history = []
+            refresh()
+        }
+    }
+    @objc private func forgetPhone(_ sender:NSMenuItem) {
+        guard let fingerprint = sender.representedObject as? Data,
+              let phone = trusted.first(where: { $0.fingerprint == fingerprint }),
+              alert("撤销 " + phone.code + " 的信任？","此手机的连接会断开。其他手机不受影响。",confirm:"撤销") else { return }
+        let updated = trusted.filter { $0.fingerprint != fingerprint }
+        guard TrustedPhone.saveAll(updated) else {
+            _ = alert("撤销失败","请检查登录钥匙串是否可用。")
+            return
+        }
+        trusted = updated
+        sessions.revoke(fingerprint)
+        refresh()
+    }
+
+    private func record(_ peer: DesktopSession) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm:ss"
+        let duration = max(0,Int(Date().timeIntervalSince(peer.started)))
+        let result = peer.connected ? "已结束 · \(duration) 秒" : peer.status
+        let label = peer.phone == nil ? "未验证设备" : peer.label
+        history = [formatter.string(from:peer.started) + "  " + label + " · " + result] + history
+    }
+
+    private func approve(_ phone: TrustedPhone, stream: FileHandle) -> Bool {
+        guard stream.awaitingApproval else { return false }
+        trusted = TrustedPhone.loadAll()
+        if trusted.contains(where: { $0.permits(phone) }) { return true }
+        guard !asking else { return false }
+        asking = true
+        defer { asking = false }
+        NSApp.activate(ignoringOtherApps:true)
+        let dialog = NSAlert()
+        dialog.messageText = "核对手机配对码  " + phone.code
+        let scope = phone.control ? "查看并控制" : "查看"
+        dialog.informativeText = "仅在手机上显示相同配对码时批准。本次请求可" + scope + "主屏幕。信任后，这台手机每次输入正确的连接密码即可再次" + scope + "，Mac 不再逐次询问。可从菜单栏撤销。"
+        dialog.addButton(withTitle:"拒绝")
+        dialog.addButton(withTitle:"仅本次")
+        dialog.addButton(withTitle:"信任这台手机")
+        let deadline = ProcessInfo.processInfo.systemUptime + 110
+        let timer = Timer(timeInterval:0.3, repeats:true) { _ in
+            if !stream.awaitingApproval || ProcessInfo.processInfo.systemUptime >= deadline {
+                NSApp.abortModal()
+            }
+        }
+        RunLoop.main.add(timer, forMode:.modalPanel)
+        let decision = dialog.runModal()
+        timer.invalidate()
+        guard stream.awaitingApproval, ProcessInfo.processInfo.systemUptime < deadline else { return false }
+        switch decision {
+        case .alertSecondButtonReturn: return true
+        case .alertThirdButtonReturn:
+            let updated = trusted.filter { $0.fingerprint != phone.fingerprint } + [phone]
+            guard TrustedPhone.saveAll(updated) else {
+                _ = alert("未保存信任","请检查登录钥匙串，当前连接已取消。")
+                return false
+            }
+            trusted = updated
+            return true
+        default: return false
+        }
+    }
+
+    @objc private func disconnect() {
+        for peer in sessions.all.values { peer.stop() }
+        refresh()
+    }
+    @objc private func quit() { disconnect(); NSApp.terminate(nil) }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            guard let socket = Self.channel(for:url) else { continue }
+            let command = url.deletingPathExtension().lastPathComponent
+            guard command.hasPrefix("password-") else {
+                try? socket.write(contentsOf:Data("ERROR version\n".utf8))
+                try? socket.close()
+                continue
+            }
+            if editingPassword {
+                try? socket.write(contentsOf: Data("ERROR busy\n".utf8))
+                try? socket.close()
+                continue
+            }
+            let peer = DesktopSession(socket, control:command.hasSuffix("-control"))
+            sessions.add(peer)
+            Task { await self.run(peer) }
+        }
+    }
+
+    // The document is just a marker in a private, per-session temp directory.
+    private static func channel(for url:URL) -> FileHandle? {
+        let file = url.resolvingSymlinksInPath()
+        let folder = file.deletingLastPathComponent()
+        guard file.isFileURL, file.pathExtension == "vgsession",
+              ["app-view","app-control","web-view","web-control","password-view","password-control"].contains(file.deletingPathExtension().lastPathComponent),
+              ["/tmp", "/private/tmp"].contains(folder.deletingLastPathComponent().path),
+              let attr = try? FileManager.default.attributesOfItem(atPath:folder.path),
+              (attr[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
+              (attr[.posixPermissions] as? NSNumber)?.intValue == 0o700 else { return nil }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let path = folder.appendingPathComponent("screen.sock").path.utf8CString
+        guard path.count <= MemoryLayout.size(ofValue: address.sun_path) else { return nil }
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from:path.map { UInt8(bitPattern:$0) }) }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        let size = socklen_t(MemoryLayout<sockaddr_un>.size)
+        let result = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to:sockaddr.self, capacity:1) { connect(fd,$0,size) }
+        }
+        guard result == 0 else { close(fd); return nil }
+        return FileHandle(fileDescriptor:fd, closeOnDealloc:true)
+    }
+
+    private func run(_ peer: DesktopSession) async {
+        let output = peer.output
+        let controlling = peer.control
+        defer {
+            peer.stop()
+            hub.detach(peer.id)
+            try? output.close()
+            sessions.remove(peer)
+            record(peer)
+            refresh()
+        }
+        func reject(_ reason:String) {
+            switch reason {
+            case "locked": peer.status = "暂时锁定"
+            case "proof": peer.status = "验证失败"
+            case "controller-busy": peer.status = "控制权占用"
+            case "cancelled": peer.status = "未批准"
+            case "expired": peer.status = "已超时"
+            case "keychain": peer.status = "钥匙串未授权"
+            case "unset": peer.status = "未设置密码"
+            default: peer.status = "连接未完成"
+            }
+            try? output.write(contentsOf:Data("ERROR \(reason)\n".utf8))
+        }
+        refresh()
+        guard cooldown <= Date() else { reject("locked"); return }
+        let password: ConnectionPassword
+        do {
+            guard let saved = try ConnectionPassword.load(interactive:false) else { reject("unset"); return }
+            password = saved
+            hasPassword = true
+            keychainBlocked = false
+        } catch {
+            keychainBlocked = true
+            reject("keychain")
+            return
+        }
+        peer.status = "等待验证桌面连接密码"
+        let requestedAt = ProcessInfo.processInfo.systemUptime
+        guard let phone = await TrustedPhone.authenticate(output,control:controlling,password:password), !peer.stopping else {
+            if ProcessInfo.processInfo.systemUptime - requestedAt >= 90 { reject("expired"); return }
+            attempts += 1
+            if attempts >= 5 { cooldown = Date().addingTimeInterval(60); attempts = 0 }
+            reject("proof")
+            return
+        }
+        attempts = 0
+        guard ProcessInfo.processInfo.systemUptime - requestedAt < 90, output.awaitingApproval else {
+            reject("expired"); return
+        }
+        do { try output.write(contentsOf:Data("VG-VERIFIED\n".utf8)) } catch { return }
+        peer.phone = phone
+        peer.status = "核对设备授权"
+        let permissions = Permissions.current()
+        guard permissions.screen else { reject("screen"); return }
+        guard !controlling || allowControl else { reject("control-disabled"); return }
+        guard !controlling || permissions.accessibility else { reject("accessibility"); return }
+        guard sessions.reserve(peer) else { reject("controller-busy"); return }
+        // This branch is reached only after a fresh password proof and device signature.
+        let approved = passwordOnly || approve(phone, stream:output)
+        guard approved && output.awaitingApproval && !peer.stopping && CGPreflightScreenCaptureAccess() &&
+            (!controlling || (allowControl && AXIsProcessTrusted())) else { reject("cancelled"); return }
+        do {
+            peer.status = "正在建立 WebRTC 连接"
+            let source = try await hub.attach(peer)
+            let deadline = Task {
+                try await Task.sleep(nanoseconds:1_200_000_000_000)
+                peer.stop()
+            }
+            defer { deadline.cancel() }
+            await Task.detached {
+                var pending = Data()
+                while let chunk = output.receiveChunk(limit:4096) {
+                    pending.append(chunk)
+                    while let end = pending.firstIndex(of:10) {
+                        let line = pending[..<end]
+                        pending.removeSubrange(...end)
+                        if let input = try? JSONDecoder().decode(Input.self,from:line) {
+                            await self.receive(input, peer:peer, id:source.display, bounds:source.bounds)
+                        }
+                    }
+                    if pending.count > 16384 { break }
+                }
+            }.value
+            if !peer.connected { peer.status = "连接已断开" }
+        } catch {
+            reject("capture")
+        }
+    }
+
+    private func receive(_ input:Input, peer:DesktopSession, id:CGDirectDisplayID, bounds:CGRect) {
+        guard !peer.stopping else { return }
+        guard CGMainDisplayID() == id, CGDisplayBounds(id) == bounds else { peer.stop(); return }
+        if input.kind == "stats", let kbps = input.x, let ms = input.y {
+            peer.connected = true
+            peer.rate = kbps
+            peer.latency = ms
+            refresh()
+        } else if sessions.acceptsInput(peer) && allowControl && AXIsProcessTrusted() {
+            input.send(to:bounds)
+        }
+    }
+}

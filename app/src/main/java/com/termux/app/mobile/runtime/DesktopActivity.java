@@ -1,0 +1,389 @@
+package com.termux.app.mobile.runtime;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.os.Build;
+import android.app.AlertDialog;
+import android.widget.EditText;
+import android.text.InputType;
+import com.termux.app.mobile.sshkey.DeviceSshKeyManager;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Base64;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.webkit.*;
+import android.widget.FrameLayout;
+import com.termux.app.mobile.runtime.DesktopProgress.Step;
+
+import com.termux.app.mobile.OnboardingState;
+import com.termux.app.mobile.OnboardingStateRepository;
+import com.termux.app.mobile.shortcut.ConnectionShortcut;
+import com.termux.app.mobile.shortcut.ConnectionShortcutRepository;
+import com.termux.shared.termux.TermuxConstants;
+
+import org.json.JSONObject;
+
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Receives only SDP from an existing SSH session. The viewer always comes from the APK. */
+public final class DesktopActivity extends Activity {
+    private static final String ORIGIN = "https://desktop.invalid/";
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final ExecutorService signals = Executors.newSingleThreadExecutor();
+    private AlertDialog passwordDialog;
+    private char[] pendingPassword;
+    private boolean waitingForChallenge;
+    private volatile Process ssh;
+    private volatile boolean closed;
+    private WebView viewer;
+    private DesktopProgress progress;
+    private FrameLayout root;
+    private boolean answered;
+    private final Runnable waitingHint = () -> {
+        if (!closed && waitingForChallenge)
+            progress.hint("Mac 仍在准备验证。请检查 Mac 上是否有钥匙串授权提示，无需再次输入连接密码。");
+    };
+    private final Runnable timeout = () -> fail("TIMEOUT", waitingForChallenge ? "Mac 未返回验证请求，请检查 Mac 上的钥匙串授权提示后重试。"
+        : progress.current==Step.PASSWORD ? "等待 Mac 验证密码超时，请重试。" : progress.current==Step.APPROVE
+        ? "等待 Mac 确认超时，请重新连接并在 Mac 上同意共享。" : "连接超时，请检查网络后重试。");
+
+    private void advance(Step step) {
+        if (closed || step.ordinal() < progress.current.ordinal()) return;
+        progress.advance(step);
+        ui.removeCallbacks(timeout);
+        if (step==Step.LIVE) {
+            ui.postDelayed(() -> { if(!closed) progress.setVisibility(View.GONE); },350);
+        } else ui.postDelayed(timeout, (step==Step.APPROVE || step==Step.PASSWORD) ? 130000 : 30000);
+    }
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        boolean control = getIntent().getBooleanExtra("control", false);
+        root = new FrameLayout(this);
+        progress = new DesktopProgress(this, control);
+        root.addView(progress);
+        setContentView(root);
+        String id = getIntent().getStringExtra("shortcut");
+        for (ConnectionShortcut machine : new ConnectionShortcutRepository(this).list()) {
+            if (machine.getType() != ConnectionShortcut.Type.SSH || !machine.getId().equals(id)) continue;
+            requestPassword(machine, control);
+            return;
+        }
+        fail("CONFIG","机器配置不可用");
+    }
+
+    private void connect(ConnectionShortcut machine, boolean control) {
+        String identity;
+        DeviceSshKeyManager keys = new DeviceSshKeyManager(this);
+        boolean staged = false;
+        try {
+            synchronized (RelayConnectionLock.INSTANCE) {
+                if (closed) return;
+                OnboardingState state = new OnboardingStateRepository(this).load();
+                if (!state.isComplete()) throw new IOException();
+                identity = state.getAccount()+"|"+machine.getUser()+"@"+machine.getHost();
+                new RuntimeProvisioner(this).configureConnection(state.getAccount(), machine);
+                if (!new RelayAuthenticator(this).isConnected()) {
+                    ui.post(() -> fail("RELAY","手机 Relay 暂未连接，请回到首页检查通道状态。"));
+                    return;
+                }
+                keys.prepareForConnection();
+                staged = true;
+            }
+            File config = new File(TermuxConstants.TERMUX_HOME_DIR,
+                ".local/config/mobile-relay/targets/" + machine.getId() + ".conf");
+            // OpenSSH reuses a live target master, otherwise the target config routes via relay-proxy.
+            ProcessBuilder builder = new ProcessBuilder(new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH,"ssh").getPath(),
+                "-T", "-F", config.getPath(), "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", "-o", "IdentitiesOnly=yes",
+                "-o", "StrictHostKeyChecking=yes", "-o", "ControlMaster=no", "target",
+                "echo VG-SSH && exec ~/.local/bin/vijay-desktop --" + "password-" + (control ? "control" : "view"));
+            builder.environment().putAll(RuntimeProvisioner.termuxCommandEnvironment());
+            Process child = builder.redirectErrorStream(true).start();
+            ssh = child;
+            if (closed) { child.destroy(); return; }
+            try (InputStream input = new BufferedInputStream(child.getInputStream())) {
+                String line;
+                boolean challenged=false;
+                while ((line = readLine(input)) != null) {
+                    if (line.contains("Host key verification failed") || line.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")) {
+                        ui.post(() -> fail("HOST","Mac 主机身份未验证或已更改，请先在终端中核实主机身份。"));
+                        return;
+                    }
+                    if (line.contains("Permission denied (")) {
+                        ui.post(() -> fail("KEY","Mac 尚未接受此手机的登录密钥。请在终端登录一次并完成公钥授权。"));
+                        return;
+                    }
+                    if (!challenged && line.startsWith("VG-CHALLENGE ")) {
+                        challenged=true;
+                        String challenge=line.substring("VG-CHALLENGE ".length());
+                        ui.post(() -> verifyPassword(identity, challenge, control));
+                        continue;
+                    }
+                    if ("VG-VERIFIED".equals(line) && challenged) {
+                        ui.post(() -> {
+                            if (closed) return;
+                            advance(Step.APPROVE);
+                            progress.hint("密码正确 · 配对码 " + pairingCode + "\n如 Mac 弹出授权框，请核对配对码。无需授权时会自动继续。");
+                        });
+                        continue;
+                    }
+                    if ("VG-SSH".equals(line)) { keys.clearStagedPrivateKey(); staged=false; ui.post(() -> advance(Step.MAC)); continue; }
+                    if ("VG-WAIT".equals(line)) {
+                        ui.post(() -> {
+                            if (closed || proofSent) return;
+                            waitingForChallenge=true;
+                            advance(Step.PREPARE);
+                            ui.postDelayed(waitingHint,4000);
+                        });
+                        continue;
+                    }
+                    if (line.startsWith("ERROR ")) {
+                        String error = line.substring(6).trim();
+                        ui.post(() -> macError(error));
+                        return;
+                    }
+                    if (!line.startsWith("VG1 ")) continue;
+                    if (!challenged || !proofSent) {
+                        ui.post(() -> fail("VERSION","Mac 端需要更新，请安装支持连接密码的版本。"));
+                        return;
+                    }
+                    ui.post(() -> advance(Step.ANSWER));
+                    String page = buildPage(line.substring(4), control);
+                    ui.post(() -> showViewer(page));
+                    while (readLine(input) != null) { /* drain diagnostics without logging SDP */ }
+                    ui.post(() -> fail("ENDED","Mac 已结束共享，请在手机上重新连接。"));
+                    return;
+                }
+            }
+        } catch (Exception unavailable) {
+            // Never display SSH diagnostics or the remote SDP in the UI.
+        } finally {
+            if(staged)keys.clearStagedPrivateKey();
+        }
+        ui.post(() -> fail("SESSION", waitingForChallenge ? "Mac 未完成验证准备，请检查钥匙串授权后再试。" : progress.current==Step.SSH ? "SSH 连接未建立，请检查 Mac 电源、远程登录和网络。" : progress.current==Step.MAC
+            ? progress.current.hint : "共享会话意外结束，请检查 Mac 后重试。"));
+    }
+
+    private volatile boolean proofSent;
+    private String pairingCode;
+
+    private void requestPassword(ConnectionShortcut machine, boolean control) {
+        progress.setVisibility(View.INVISIBLE);
+        EditText input=new EditText(this);
+        input.setHint("桌面连接密码");
+        input.setTag("desktop_password");
+        input.setSingleLine(true);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO |
+            android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setSaveEnabled(false);
+        if(Build.VERSION.SDK_INT>=26) input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        FrameLayout box=new FrameLayout(this);
+        int pad=(int)(22*getResources().getDisplayMetrics().density);
+        box.setPadding(pad,0,pad,0);
+        box.addView(input);
+        passwordDialog=new AlertDialog.Builder(this)
+            .setTitle(control?"验证密码 · 申请控制":"验证密码 · 仅查看")
+            .setMessage("连接 "+machine.getName()+"，请输入 Mac 上设置的桌面连接密码。手机不会保存密码。")
+            .setView(box).setNegativeButton("取消",(d,w)->finish())
+            .setOnCancelListener(d->finish()).setPositiveButton("连接",null).create();
+        passwordDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        passwordDialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        passwordDialog.setOnDismissListener(d -> input.getText().clear());
+        passwordDialog.show();
+        input.setOnEditorActionListener((view, action, event) -> {
+            if(action!=android.view.inputmethod.EditorInfo.IME_ACTION_GO)return false;
+            return passwordDialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        });
+        input.requestFocus();
+        passwordDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(input.length()==0 || input.length()>128){input.setError("请输入连接密码");return;}
+            pendingPassword=new char[input.length()];
+            input.getText().getChars(0,pendingPassword.length,pendingPassword,0);
+            input.getText().clear();
+            passwordDialog.dismiss();
+            progress.setVisibility(View.VISIBLE);
+            advance(Step.SSH);
+            new Thread(() -> connect(machine, control), "desktop-session").start();
+        });
+    }
+
+    private void verifyPassword(String identity, String challenge, boolean control) {
+        if(closed)return;
+        waitingForChallenge=false;
+        ui.removeCallbacks(waitingHint);
+        if(pendingPassword==null){fail("AUTH","请重新连接并输入桌面连接密码。");return;}
+        advance(Step.PASSWORD);
+        char[] password=pendingPassword;
+        pendingPassword=null;
+        signals.execute(()->{
+            try {
+                DesktopIdentity.Proof proof=DesktopIdentity.sign(identity,challenge,control,password);
+                ui.post(()->{
+                    if(closed)return;
+                    pairingCode=proof.code;
+                    progress.hint("正在等待 Mac 返回密码验证结果…");
+                    proofSent=true;
+                    writeSignal(proof.response);
+                });
+            } catch(Exception invalid){
+                ui.post(()->fail("SIGN","本机无法生成验证信息，请检查系统密钥库。"));
+            } finally { java.util.Arrays.fill(password,'\0'); }
+        });
+    }
+
+    private void macError(String reason) {
+        switch (reason) {
+            case "expired": fail("TIMEOUT","本次请求已过期，请在手机上重新连接。"); break;
+            case "proof": fail("PASSWORD","连接密码不正确或验证已过期，请重新输入。"); break;
+            case "keychain": fail("KEYCHAIN","Mac 钥匙串未放行。请在 Mac 菜单栏选择「授权读取连接密码」后重试。"); break;
+            case "unset": fail("UNSET","请先从 Mac 菜单栏设置桌面连接密码。"); break;
+            case "locked": fail("LIMIT","验证失败次数过多，请一分钟后重试。"); break;
+            case "version": fail("VERSION","请更新手机和 Mac 的远程桌面版本。"); break;
+            case "controller-busy": fail("OCCUPIED","已有一台手机正在控制。可以改为仅查看，或等待对方断开后重新申请。"); break;
+            case "busy": fail("BUSY","Mac 正在共享，请先断开之前的会话。"); break;
+            case "screen": fail("SCREEN","请在 Mac 上授予录屏权限。"); break;
+            case "accessibility": fail("INPUT","请授予辅助功能权限，或改用仅查看模式。"); break;
+            case "control-disabled": fail("CONTROL","请在 Mac 菜单栏允许手机申请控制。"); break;
+            case "cancelled": fail("CANCEL","本次共享未获确认，请在手机上重新连接。"); break;
+            default: fail("CAPTURE","Mac 无法采集屏幕，请检查显示器和录屏权限。");
+        }
+    }
+
+    private static String readLine(InputStream in) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        for (int ch; (ch = in.read()) != -1; ) {
+            if (ch == '\n') return bytes.toString("UTF-8");
+            if (bytes.size() >= 65536) throw new IOException();
+            bytes.write(ch);
+        }
+        return null;
+    }
+
+    String buildPage(String data, boolean control) throws Exception {
+        JSONObject source = new JSONObject(data);
+        JSONObject offer = source.getJSONObject("offer");
+        if (!"offer".equals(offer.getString("type")) || source.getBoolean("control") != control)
+            throw new IOException();
+        JSONObject config = new JSONObject().put("embedded", true).put("control",control)
+            .put("offer", new JSONObject().put("type","offer").put("sdp", offer.getString("sdp")));
+        String payload = Base64.encodeToString(config.toString().getBytes(StandardCharsets.UTF_8),Base64.NO_WRAP);
+        try (InputStream in = getAssets().open("desktop/index.html")) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            for (int n; (n = in.read(buffer)) != -1;) out.write(buffer,0,n);
+            return out.toString("UTF-8").replace("__CONFIG__",
+                "JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('" + payload + "'),c=>c.charCodeAt(0))))");
+        }
+    }
+
+    private void showViewer(String page) {
+        if (closed) return;
+        viewer = new WebView(this);
+        WebSettings settings = viewer.getSettings();
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setJavaScriptEnabled(true);
+        viewer.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return true;
+            }
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (request.isForMainFrame() && ORIGIN.equals(request.getUrl().toString())) {
+                    return new WebResourceResponse("text/html", "utf-8",
+                        new ByteArrayInputStream(page.getBytes(StandardCharsets.UTF_8)));
+                }
+                return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
+            }
+        });
+        viewer.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onJsPrompt(WebView view, String url, String message, String value, JsPromptResult result) {
+                if (ORIGIN.equals(url) && "vghost-signal".equals(message) && handleMessage(value))
+                    result.confirm("ok");
+                else {
+                    result.cancel();
+                    ui.post(() -> fail("BRIDGE","手机未能提交连接信息，请检查应用和 WebView 版本。"));
+                }
+                return true;
+            }
+        });
+        root.addView(viewer, 0);
+        viewer.loadUrl(ORIGIN);
+    }
+
+    private boolean handleMessage(String value) {
+        if (closed || value == null || value.length() > 65536) return false;
+        try {
+            JSONObject data = new JSONObject(value);
+            String type = data.getString("type");
+            if ("connected".equals(type) && answered) { advance(Step.VIDEO); return true; }
+            if ("playing".equals(type) && answered) { advance(Step.LIVE); return true; }
+            if ("stop".equals(type)) {
+                if (data.optBoolean("failed"))
+                    ui.post(() -> {
+                        switch (progress.current) {
+                            case ANSWER: fail("SDP","WebRTC 协商失败，请检查手机 WebView 版本。"); break;
+                            case ICE: fail("P2P","两端无法直连，请检查手机和 Mac 的网络。"); break;
+                            case VIDEO: fail("FRAME","未收到首帧，请检查 Mac 的屏幕共享状态。"); break;
+                            default: fail("LOST","网络连接中断，请在手机上重新连接。");
+                        }
+                    });
+                else ui.post(this::finish);
+                return true;
+            }
+            if (answered || !"answer".equals(type)) return false;
+            String answer = new JSONObject().put("type","answer").put("sdp",data.getString("sdp")).toString();
+            answered = true;
+            writeSignal(answer);
+            return true;
+        } catch (Exception invalid) { return false; }
+    }
+
+    private void writeSignal(String line) {
+        signals.execute(() -> {
+            try {
+                OutputStream out = ssh.getOutputStream();
+                out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                if(answered)ui.post(() -> advance(Step.ICE));
+            } catch (IOException error) { ui.post(() -> fail("WRITE","连接信息未能发送到 Mac，请重试。")); }
+        });
+    }
+
+    private void fail(String code,String message) {
+        if (closed) return;
+        closeSession();
+        progress.failure(this,code,message);
+    }
+
+    private void closeSession() {
+        closed = true;
+        if(passwordDialog!=null)passwordDialog.dismiss();
+        if(pendingPassword!=null) {
+            java.util.Arrays.fill(pendingPassword,'\0');
+            pendingPassword=null;
+        }
+        ui.removeCallbacks(waitingHint);
+        ui.removeCallbacks(timeout);
+        signals.shutdownNow();
+        if (ssh != null) ssh.destroy();
+        if (viewer != null) {
+            if (viewer.getParent() instanceof ViewGroup)
+                ((ViewGroup)viewer.getParent()).removeView(viewer);
+            viewer.stopLoading();
+            viewer.destroy();
+        }
+    }
+
+    @Override protected void onDestroy() {
+        if (!closed) closeSession();
+        super.onDestroy();
+    }
+}

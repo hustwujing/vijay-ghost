@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>远程桌面 · Vijay Ghost</title>
+<style>
+*{box-sizing:border-box}body{margin:0;height:100dvh;background:#0b1018;color:#ebf3ff;font:14px system-ui;display:flex;flex-direction:column}
+header,footer,form{display:flex;align-items:center;gap:8px;padding:10px 14px;background:#131c29}
+header{padding-top:max(10px,env(safe-area-inset-top))}b{font-size:16px}span{color:#83e5c5;font-size:12px}
+button,input{border:0;border-radius:11px;background:#23334b;color:inherit;font:inherit;padding:11px 14px;white-space:nowrap}
+button:active{background:#365476}#end{margin-left:auto;color:#ffb9b5;background:#42282f}
+main{flex:1;min-height:0;display:grid;place-items:center;position:relative;overflow:hidden}
+video{position:absolute;width:100%;height:100%;object-fit:contain;touch-action:pinch-zoom}
+p{color:#aec1dc;text-align:center;line-height:1.8;padding:18px;pointer-events:none}
+footer{padding-bottom:max(10px,env(safe-area-inset-bottom));overflow:auto}
+input{min-width:0;flex:1;font-size:16px}form button{background:#96c6ff;color:#08182c}
+[hidden]{display:none!important}small{color:#b2c1d9;margin-left:auto}
+</style>
+<header><b>远程桌面</b><span id="mode"></span><button id="end">断开</button></header>
+<main><video id="screenVideo" autoplay muted playsinline></video><p id="statusText">正在连接 Mac…</p></main>
+<form hidden><input placeholder="输入文字后发送" maxlength="512" autocomplete="off"><button>发送</button></form>
+<footer><button id="full">全屏</button><button id="keyboard" hidden>键盘</button>
+<button data-key="Enter" hidden>回车</button><button data-key="Backspace" hidden>退格</button>
+<button data-key="Escape" hidden>Esc</button><button data-key="Tab" hidden>Tab</button>
+<small id="stats">等待画面</small></footer>
+<script>
+const config=__CONFIG__, pc=new RTCPeerConnection({iceServers:[]});
+const $=q=>document.querySelector(q), video=$('video'), statusText=$('p');
+$('#mode').textContent=config.demo?'测试画面':config.control?'允许控制':'仅查看';
+let channel, timer, ended=false, gesture;
+const post=async body=>config.embedded
+  ? {ok:window.prompt('vghost-signal',JSON.stringify(body))==='ok'}
+  : fetch(location.href,{method:'POST',body:JSON.stringify(body),keepalive:true});
+function stop(reason){
+  if(ended)return;
+  ended=true;clearInterval(timer);
+  if(channel?.readyState==='open')channel.send('stop');
+  post({type:'stop',failed:reason!=='已断开连接' && reason!=='已结束'}).catch(()=>{});
+  $('header').hidden=false;
+  pc.close();video.srcObject=null;statusText.hidden=false;statusText.textContent=reason;
+  $('footer').hidden=$('form').hidden=$('#end').hidden=true;
+}
+$('#end').onclick=()=>stop('已断开连接');
+window.addEventListener('pagehide',()=>stop('已结束'));
+$('#full').onclick=async()=>{
+  if(config.embedded){
+    document.querySelector('header').hidden=!document.querySelector('header').hidden;
+    $('#full').textContent=document.querySelector('header').hidden?'还原':'全屏';
+    return;
+  }
+  try{if(document.fullscreenElement)await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen()}
+  catch{$('#full').textContent='请横屏'}
+};
+function send(obj){
+  if(config.control && channel?.readyState==='open')channel.send(JSON.stringify(obj));
+}
+function point(e){
+  const box=video.getBoundingClientRect();
+  const scale=Math.min(box.width/video.videoWidth,box.height/video.videoHeight);
+  return {x:(e.clientX-box.left-box.width/2)/(video.videoWidth*scale)+.5,
+          y:(e.clientY-box.top-box.height/2)/(video.videoHeight*scale)+.5};
+}
+if(config.control){
+  video.oncontextmenu=e=>e.preventDefault();
+  video.onpointerdown=e=>{
+    gesture=e.isPrimary?{x:e.clientX,y:e.clientY,time:performance.now(),scroll:false}:null;
+  };
+  video.onpointercancel=()=>gesture=null;
+  video.onpointerup=e=>{
+    if(!gesture)return;
+    const g=gesture;gesture=null;
+    const pos=point(e);
+    if(!g.scroll&&Math.hypot(e.clientX-g.x,e.clientY-g.y)<10&&pos.x>=0&&pos.x<=1&&pos.y>=0&&pos.y<=1)
+      send({kind:performance.now()-g.time>550?'right':'click',...pos});
+  };
+  video.onpointermove=e=>{
+    if(!gesture)return;
+    const y=e.clientY-gesture.y;
+    if(Math.abs(y)>8){gesture.scroll=true;gesture.y=e.clientY;send({kind:'scroll',y:Math.round(y*2)})}
+  };
+  $('#keyboard').hidden=false;
+  $('#keyboard').onclick=()=>{const f=$('form');f.hidden=!f.hidden;if(!f.hidden)$('input').focus()};
+  for(const key of document.querySelectorAll('[data-key]')){
+    key.hidden=false;key.onclick=()=>send({kind:'key',value:key.dataset.key});
+  }
+  $('form').onsubmit=e=>{e.preventDefault();send({kind:'text',value:$('input').value});$('input').value=''};
+}
+pc.ontrack=e=>video.srcObject=new MediaStream([e.track]);
+let reported=false;
+video.onplaying=()=>{
+  statusText.hidden=true;
+  if(config.embedded && !reported){
+    reported=true;
+    const notify=()=>{if(!ended)post({type:'playing'})};
+    if(video.requestVideoFrameCallback)video.requestVideoFrameCallback(notify);
+    else notify();
+  }
+};
+pc.onconnectionstatechange=()=>{
+  if(config.embedded && pc.connectionState==='connected')post({type:'connected'});
+  if(['failed','disconnected','closed'].includes(pc.connectionState))stop(config.embedded?'连接已断开，请在手机上重试。':'连接已断开，请从 Mac 重新发起。');
+};
+pc.ondatachannel=e=>{
+  channel=e.channel;
+  channel.onmessage=m=>$('#stats').textContent=Math.round(performance.now()-Number(m.data.slice(5)))+' ms';
+  setTimeout(()=>{if(channel.readyState==='open' && video.getVideoPlaybackQuality)
+    channel.send('frames:'+video.getVideoPlaybackQuality().totalVideoFrames)},5000);
+  timer=setInterval(()=>{if(channel.readyState==='open')channel.send('ping:'+performance.now())},1000);
+};
+async function start(){
+  await pc.setRemoteDescription(config.offer);
+  await pc.setLocalDescription(await pc.createAnswer());
+  if(pc.iceGatheringState!=='complete')await new Promise(resolve=>{
+    pc.onicegatheringstatechange=()=>{if(pc.iceGatheringState==='complete')resolve()};
+    setTimeout(resolve,3000);
+  });
+  if(!(await post(pc.localDescription)).ok)throw Error();
+  setTimeout(()=>{if(!video.videoWidth)stop('没有收到画面，请检查网络后重试。')},25000);
+}
+start().catch(()=>stop('无法连接，请重新发起共享。'));
+</script></html>

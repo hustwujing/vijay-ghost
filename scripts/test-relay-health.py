@@ -17,6 +17,8 @@ assert 'PubkeyAuthentication=no' in sys.argv
 assert 'PasswordAuthentication=no' in sys.argv
 assert 'StrictHostKeyChecking=yes' in sys.argv
 assert 'PreferredAuthentications=none' in sys.argv
+if mode=='candidate':
+    assert any("127.0.0.1:32000" in arg for arg in sys.argv)
 if mode=='timeout': time.sleep(10)
 if mode=='wrong-key':
     print('REMOTE HOST IDENTIFICATION HAS CHANGED!',file=sys.stderr); sys.exit(255)
@@ -62,6 +64,22 @@ class HealthTest(unittest.TestCase):
     def test_missing_phone_key_cannot_be_green(self):
         self.key.unlink()
         self.assertEqual('partial',self.probe('healthy')['state'])
+    def test_rejected_fixed_port_is_distinct_from_missing_port(self):
+        (self.root/'state/mobile-relay/fixed-unavailable').write_text('32000')
+        self.assertEqual('port_unavailable', self.probe('healthy')['reason'])
+        self.assertEqual('relay_unavailable', self.probe('offline')['reason'])
+
+    def test_candidate_verification_uses_requested_port_without_publishing_it(self):
+        (self.root/'state/mobile-relay/fixed-unavailable').write_text('31000')
+        env=dict(os.environ, MOBILE_RELAY_ROOT=str(self.root), MOBILE_RELAY_PHONE_HOST_KEY=str(self.key),
+                 PATH=str(self.root)+os.pathsep+os.environ['PATH'], MOBILE_RELAY_CANDIDATE_PORT='32000')
+        for mode,expected in [('candidate',0),('wrong-key',1),('offline',1)]:
+            result=subprocess.run(['python3',str(SCRIPT),'--verify-candidate'],
+                                  env=dict(env,TEST_HEALTH=mode),capture_output=True,timeout=12)
+            self.assertEqual(expected,result.returncode)
+            self.assertEqual(b'',result.stdout)
+        self.assertEqual('43127',(self.root/'state/mobile-relay/allocated-port').read_text().strip())
+
     def test_probe_timeout_is_bounded(self):
         self.assertEqual('partial',self.probe('timeout')['state'])
 

@@ -54,6 +54,11 @@ public final class OnboardingStateRepository {
         storage.putBoolean(KEY_RUNTIME_PROVISIONED, state.isRuntimeProvisioned());
     }
 
+    public void setRelayPort(int port) {
+        if (port < 0 || port > 65535) throw new IllegalArgumentException("回连端口超出范围");
+        storage.putInt(KEY_RELAY_PORT, port);
+    }
+
     public boolean isComplete() {
         return load().isComplete();
     }

@@ -34,6 +34,7 @@ public final class RuntimeProvisioner {
     public interface CompletionGate { boolean isComplete(); }
     public interface CommandRunner {
         boolean start();
+        default int applyPort(int port) { return 1; }
         void stop();
         Status status();
     }
@@ -42,12 +43,14 @@ public final class RuntimeProvisioner {
     private final RuntimeFiles files;
     private final CompletionGate completionGate;
     private final CommandRunner commandRunner;
+    private OnboardingStateRepository stateRepository;
 
     public RuntimeProvisioner(Context context) {
         this(new AndroidAssetSource(context.getAssets()),
             new HomeRuntimeFiles(new File(TermuxConstants.TERMUX_HOME_DIR, ".local")),
             new OnboardingStateRepository(context)::isComplete,
             new ProcessCommandRunner(new File(TermuxConstants.TERMUX_HOME_DIR, ".local/bin/phone-tunnel")));
+        stateRepository = new OnboardingStateRepository(context);
     }
 
     public RuntimeProvisioner(AssetSource assets, RuntimeFiles files,
@@ -108,7 +111,8 @@ public final class RuntimeProvisioner {
     }
 
     public void configureRelay(String relayAccount) {
-        configure(relayAccount, 0);
+        com.termux.app.mobile.OnboardingState state = stateRepository == null ? null : stateRepository.load();
+        configure(relayAccount, state != null && state.getAccount().equals(relayAccount) ? state.getRelayPort() : 0);
         if (relayAccount == null || !relayAccount.matches("[A-Za-z0-9._-]+")) {
             throw new IllegalArgumentException("Invalid relay account");
         }
@@ -174,6 +178,11 @@ public final class RuntimeProvisioner {
     public int getActiveAllocatedPort() {
         int port = getAllocatedPort();
         return port != 0 && status() == Status.RUNNING ? port : 0;
+    }
+
+    int applyPort(int port) {
+        if (port < 0 || port > 65535 || !completionGate.isComplete()) return 64;
+        return commandRunner.applyPort(port);
     }
 
     public boolean start() {
@@ -293,6 +302,7 @@ public final class RuntimeProvisioner {
 
         @Override
         public boolean start() { return run("start") == 0; }
+        @Override public int applyPort(int port) { return run("apply",Integer.toString(port)); }
         @Override
         public void stop() { run("stop"); }
         @Override
@@ -301,13 +311,14 @@ public final class RuntimeProvisioner {
             return run("status") == 0 ? Status.RUNNING : Status.STOPPED;
         }
 
-        private int run(String action) {
+        private int run(String... args) {
             if (!command.isFile()) return 127;
             try {
                 ProcessBuilder builder = new ProcessBuilder(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + "/timeout",
-                    "-k", "3s", "15s", command.getAbsolutePath(), action)
+                    "-k", "3s", "20s", command.getAbsolutePath())
                     .directory(TermuxConstants.TERMUX_HOME_DIR)
                     .redirectErrorStream(true);
+                builder.command().addAll(Arrays.asList(args));
                 builder.environment().putAll(termuxCommandEnvironment());
                 Process process = builder.start();
                 try (InputStream input = process.getInputStream()) {

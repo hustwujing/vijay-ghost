@@ -18,6 +18,11 @@ public class DiagnosticRefreshTest {
     }
     @Implements(RelayTunnelService.class) public static class Service {
         static RelayMaintenance.State state;
+        static volatile boolean pending;
+        static volatile long revision;
+        @Implementation public static boolean retryPending(){return pending;}
+        @Implementation public static long retryRevision(){return revision;}
+        @Implementation public static void retryNow(Context c){pending=true;}
         @Implementation public static RelayMaintenance.State currentState(){return state;}
         @Implementation public static int retrySeconds(){return 0;}
         @Implementation public static boolean isPaused(Context c){return false;}
@@ -33,6 +38,41 @@ public class DiagnosticRefreshTest {
             waitFor(card,"通过");
         }finally{activity.pause().stop().destroy();}
     }
+    @Test public void manualRetryWaitsForCompletionEvenWhenStateIsUnchanged() throws Exception {
+        Probe.healthy=false;Service.state=RelayMaintenance.State.CONNECTED;
+        ActivityController<ConnectionDiagnosticsActivity> activity=Robolectric.buildActivity(ConnectionDiagnosticsActivity.class).setup();
+        try{
+            android.view.View root=activity.get().getWindow().getDecorView();
+            StatusCard card=findCard(root);
+            waitFor(card,"关注");
+            android.widget.Button retry=findRetry(root);
+            Assert.assertNotNull(retry);
+            retry.performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(1,TimeUnit.SECONDS);
+            waitFor(card,"检测中");
+            Assert.assertFalse(retry.isEnabled());
+            Probe.healthy=true;
+            Service.revision++;
+            Service.pending=false;
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(1,TimeUnit.SECONDS);
+            waitFor(card,"通过");
+            Assert.assertTrue(retry.isEnabled());
+        }finally{Service.pending=false;Service.revision=0;activity.pause().stop().destroy();}
+    }
+
+    private android.widget.Button findRetry(android.view.View v) {
+        if(v instanceof android.widget.Button && "立即重试".contentEquals(((android.widget.Button)v).getText()))
+            return (android.widget.Button)v;
+        if(v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group=(android.view.ViewGroup)v;
+            for(int i=0;i<group.getChildCount();i++) {
+                android.widget.Button found=findRetry(group.getChildAt(i));
+                if(found!=null)return found;
+            }
+        }
+        return null;
+    }
+
     private StatusCard findCard(android.view.View v){
         if(v instanceof StatusCard&&v.getContentDescription().toString().startsWith("手机回连"))return (StatusCard)v;
         if(v instanceof android.view.ViewGroup){android.view.ViewGroup g=(android.view.ViewGroup)v;for(int i=0;i<g.getChildCount();i++){StatusCard c=findCard(g.getChildAt(i));if(c!=null)return c;}}

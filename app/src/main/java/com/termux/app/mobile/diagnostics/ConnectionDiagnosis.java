@@ -14,6 +14,7 @@ public final class ConnectionDiagnosis {
             case "otp_unavailable":return "收到动态口令提示后无法生成当前口令，请检查 App 中的动态口令配置。";
             case "credential_missing":return "没有可用的已保存登录密码，自动重连需要先保存登录凭证。";
             case "otp_rejected":return "动态口令未通过或已过期，请检查手机自动时间及动态口令配置；不会继续自动尝试认证。";
+            case "port_unavailable":return "固定回连端口申请失败，可能被占用或被 Relay 拒绝。请更换端口或改用动态分配。";
             case "forward_unavailable":return "已登录 Relay，但手机回连端口尚未建立。";
             case "listener_start_failed":return "手机 SSH 监听无法启动，可能被旧进程占用。请在系统应用详情中强制停止 vijay ghost 后重新打开；已有终端会话会断开，配置和密钥会保留。";
             case "verification_failed":return "手机回连检查失败，正在尝试重建通道。";

@@ -7,6 +7,7 @@ import re
 import shlex
 import signal
 import subprocess
+import sys
 import tempfile
 
 
@@ -33,7 +34,14 @@ def probe():
         if code != 0:
             return result
         result.update(state='partial', reason='forward_unavailable')
-        value = (root/'state/mobile-relay/allocated-port').read_text().strip()
+        if sys.argv[1:] == ['--verify-candidate']:
+            value = os.environ.get('MOBILE_RELAY_CANDIDATE_PORT','')
+        else:
+            conflict = root/'state/mobile-relay/fixed-unavailable'
+            if conflict.is_file():
+                result.update(reason='port_unavailable')
+                return result
+            value = (root/'state/mobile-relay/allocated-port').read_text().strip()
         if not re.fullmatch(r'[0-9]{1,5}', value) or not 1 <= int(value) <= 65535:
             return result
         result['port'] = int(value)
@@ -76,4 +84,7 @@ def probe():
 
 
 if __name__ == '__main__':
-    print(json.dumps(probe()))
+    result = probe()
+    if sys.argv[1:] == ['--verify-candidate']:
+        sys.exit(0 if result['state'] == 'healthy' else 1)
+    print(json.dumps(result))

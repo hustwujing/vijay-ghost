@@ -13,12 +13,12 @@
   "files": [
     {
       "path": "bin/relay-health",
-      "sha256": "476df1fccb93f08dc694a95ffacdbf228e6961179c9a6899fd66592e59a7903e",
+      "sha256": "fabe988b52b361f7766bd50a2b777fbab6f24d3706d699f440804db4bf5694c8",
       "executable": true
     },
     {
       "path": "bin/phone-tunnel",
-      "sha256": "e91c3a0655e750c8b61d8c68c65d2f977af710f7e434fd12a97ecc973045d9bf",
+      "sha256": "ed48fbea990a209c3202a31d3fd472b148808a8c430da65b721afd358951e2a2",
       "executable": true
     },
     {

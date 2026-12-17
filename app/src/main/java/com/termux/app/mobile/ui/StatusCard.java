@@ -10,7 +10,7 @@ import com.termux.R;
 
 /** Shared semantic status treatment; text remains meaningful without color perception. */
 public final class StatusCard extends LinearLayout {
-    public enum Tone { PASS, WARNING, FAIL, CHECKING, UNKNOWN }
+    public enum Tone { INFO, PASS, WARNING, FAIL, CHECKING, UNKNOWN }
     private final String icon,title;
     private final LinearLayout iconSlot;
     private final TextView detail,badge;
@@ -31,6 +31,7 @@ public final class StatusCard extends LinearLayout {
     public void setStatus(String message,Tone tone) {
         Context c=getContext();int color;String label;
         switch(tone){case PASS:color=RelayUi.color(c,R.color.mr_green);label="通过";break;
+            case INFO:color=RelayUi.color(c,R.color.mr_secondary);label="参考";break;
             case WARNING:color=RelayUi.color(c,R.color.mr_orange);label="关注";break;
             case FAIL:color=RelayUi.color(c,R.color.mr_danger);label="异常";break;
             case CHECKING:color=RelayUi.color(c,R.color.mr_blue);label="检测中";break;

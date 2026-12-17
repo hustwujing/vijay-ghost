@@ -288,7 +288,26 @@ public final class MobileRelayActivity extends AppCompatActivity {
             connect.setEnabled(stateRepository.isComplete() && !CONNECTING.get());
             connect.setAlpha(connect.isEnabled() ? 1f : .5f);
             connect.setOnClickListener(v -> { shortcutRepository.select(shortcut.getId()); connect(shortcut, null, false); });
-            card.addView(connect);
+            if (shortcut.getType() == ConnectionShortcut.Type.SSH) {
+                LinearLayout actions = RelayUi.row(this);
+                connect.setText("终端");
+                Button desktop = RelayUi.button(this, "远程桌面", false);
+                desktop.setTag("desktop_" + shortcut.getId());
+                desktop.setEnabled(connect.isEnabled());
+                desktop.setAlpha(connect.getAlpha());
+                desktop.setOnClickListener(v -> new AlertDialog.Builder(this)
+                    .setTitle(shortcut.getName())
+                    .setMessage("每次连接都需要 Mac 上设置的桌面连接密码。首次申请权限请在 Mac 确认。已信任手机在授权范围内可直接连接。")
+                    .setPositiveButton("仅查看", (dialog, which) -> openDesktop(shortcut, false))
+                    .setNeutralButton("申请控制", (dialog, which) -> openDesktop(shortcut, true))
+                    .setNegativeButton("取消", null).show());
+                actions.addView(connect, new LinearLayout.LayoutParams(0, RelayUi.dp(this,52),1));
+                actions.addView(new android.widget.Space(this), RelayUi.dp(this,10),1);
+                actions.addView(desktop, new LinearLayout.LayoutParams(0, RelayUi.dp(this,52),1));
+                card.addView(actions);
+            } else {
+                card.addView(connect);
+            }
             TextView feedback = RelayUi.text(this, shortcut.getId().equals(activeShortcutId) ?
                 statusView.getText().toString() : "", 13, R.color.mr_secondary, false);
             feedback.setTag("connection_feedback_" + shortcut.getId());
@@ -297,6 +316,13 @@ public final class MobileRelayActivity extends AppCompatActivity {
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);params.bottomMargin = RelayUi.dp(this, 16);
             machineList.addView(card, params);
         }
+    }
+
+    private void openDesktop(ConnectionShortcut shortcut, boolean control) {
+        Intent intent = new Intent(this, com.termux.app.mobile.runtime.DesktopActivity.class);
+        intent.putExtra("shortcut", shortcut.getId());
+        intent.putExtra("control", control);
+        startActivity(intent);
     }
 
     private void showShortcutDialog(ConnectionShortcut existing) {
@@ -543,7 +569,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
         provisioning = true;
         // Migrate older false COMPLETE records without changing credentials or shortcuts.
         stateRepository.save(new OnboardingState(OnboardingState.Step.RUNTIME,
-            state.getAccount(), 0, state.isTotpConfigured(), false));
+            state.getAccount(), state.getRelayPort(), state.isTotpConfigured(), false));
         renderState(stateRepository.load());
         renderShortcuts();
         setConnectionControlsEnabled(false);
@@ -553,7 +579,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
             try {
                 new RuntimeSetup(this).prepare(state.getAccount());
                 stateRepository.save(new OnboardingState(OnboardingState.Step.COMPLETE,
-                    state.getAccount(), 0, true, true));
+                    state.getAccount(), state.getRelayPort(), true, true));
                 runOnUiThread(() -> {
                     provisioning = false;
                     if (isFinishing() || isDestroyed()) return;

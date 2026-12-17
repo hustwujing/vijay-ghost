@@ -42,7 +42,7 @@ public final class RelayHealthProbe {
 
     private static String safeReason(String reason) {
         if(reason==null)return "unknown";
-        switch(reason){case "runtime_missing":case "verified":case "relay_unavailable":case "forward_unavailable":case "verification_failed":case "timeout":case "listener_start_failed":return reason;default:return "unknown";}
+        switch(reason){case "runtime_missing":case "verified":case "relay_unavailable":case "port_unavailable":case "forward_unavailable":case "verification_failed":case "timeout":case "listener_start_failed":return reason;default:return "unknown";}
     }
 
     public Snapshot check() {

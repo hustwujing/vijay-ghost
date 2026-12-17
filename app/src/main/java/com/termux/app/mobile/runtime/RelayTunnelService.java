@@ -18,6 +18,14 @@ public final class RelayTunnelService extends Service {
     private static volatile String connectedAccount="";
     private static volatile long nextCheckAt;
     private static volatile String failureReason="relay_unavailable";
+    private static volatile long retryRequested, retryFinished;
+    private static volatile long retryStarted;
+    private long scheduledRetry;
+    public static boolean retryPending() {
+        return retryRequested != retryFinished && SystemClock.elapsedRealtime()-retryStarted < 90000;
+    }
+    public static long retryRevision() { return retryFinished; }
+
     private ChannelControls controls;
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -31,13 +39,16 @@ public final class RelayTunnelService extends Service {
     public static String failureReason() { return failureReason; }
     public static int retrySeconds() { return (int)Math.max(0,(nextCheckAt-SystemClock.elapsedRealtime()+999)/1000); }
     public static boolean isPaused(Context context) { return new ChannelControls(context).isPaused(); }
-    public static void retryNow(Context context) {
+    public static synchronized void retryNow(Context context) {
         if(isPaused(context))return;
-        Intent i=new Intent(context,RelayTunnelService.class).setAction("retry");
+        retryStarted=SystemClock.elapsedRealtime();
+        Intent i=new Intent(context,RelayTunnelService.class).setAction("retry")
+            .putExtra("retryTicket",++retryRequested);
         if(Build.VERSION.SDK_INT>=26)context.startForegroundService(i);else context.startService(i);
     }
     public static void setPaused(Context context,boolean paused) {
         new ChannelControls(context).setPaused(paused);
+        if(paused)retryFinished=retryRequested;
         if(!paused){ensureStarted(context,false);return;}
         Intent i=new Intent(context,RelayTunnelService.class).setAction("pause");
         if(Build.VERSION.SDK_INT>=26)context.startForegroundService(i);else context.startService(i);
@@ -103,6 +114,7 @@ public final class RelayTunnelService extends Service {
                 current=RelayMaintenance.State.PAUSED;failureReason="paused";nextCheckAt=0;
                 main.post(()->{if(controls.isPaused())stopSelf();});return;
             }
+            if (retry) scheduledRetry=intent.getLongExtra("retryTicket",0);
             if (refresh) maintenance.credentialsChanged();
             if (next == null || next.isDone() || refresh || retry) {
                 if (next != null) next.cancel(false);
@@ -120,6 +132,8 @@ public final class RelayTunnelService extends Service {
     }
 
     private void check() {
+        long ticket=scheduledRetry;
+        scheduledRetry=0;
         int delay = 15;
         try {
         synchronized (RelayConnectionLock.INSTANCE) {
@@ -144,6 +158,8 @@ public final class RelayTunnelService extends Service {
             case CREDENTIAL_REQUIRED: message = "需要更新登录凭证 · 打开 App 设置"; break;
             default: message = "通道未连通 · " + delay + " 秒后自动重试，请确认公司 VPN 已开启";
         }
+        if ("port_unavailable".equals(failureReason) && current==RelayMaintenance.State.RETRYING)
+            message="固定回连端口 "+new OnboardingStateRepository(this).load().getRelayPort()+" 申请失败，可能已占用。请在连接与诊断中更换端口。";
         if (!destroyed) {
             ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(NOTIFICATION, notification(message));
         }
@@ -151,6 +167,7 @@ public final class RelayTunnelService extends Service {
             current = RelayMaintenance.State.RETRYING;
             failureReason="runtime_error";
         } finally {
+            if(ticket>0)retryFinished=ticket;
             schedule(delay);
         }
     }

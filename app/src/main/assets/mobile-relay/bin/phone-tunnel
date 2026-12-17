@@ -9,6 +9,7 @@ port_file="${state_dir}/allocated-port"
 sshd_pid_file="${state_dir}/sshd.pid"
 access_log="${state_dir}/sshd-access.log"
 listener_error_file="${state_dir}/listener-error"
+port_error_file="${state_dir}/fixed-unavailable"
 
 managed_sshd_running() {
   [[ -r "$sshd_pid_file" ]] || return 1
@@ -96,30 +97,73 @@ is_running() {
   managed_sshd_running && relay_is_ready && read_port >/dev/null
 }
 
+valid_port() {
+  [[ "$1" =~ ^(0|[1-9][0-9]{0,4})$ ]] && (( $1 <= 65535 ))
+}
+
+reserve() {
+  local requested="$1" result
+  if ! result="$(ssh -F "$ssh_config" -O forward -R "${requested}:127.0.0.1:8023" relay)"; then
+    relay_is_ready || return 69
+    if [[ "$requested" != 0 ]]; then return 73; fi
+    return 1
+  fi
+  # OpenSSH prints the allocated port for -R 0 only.
+  if [[ "$requested" == 0 ]]; then
+    result="${result//[[:space:]]/}"
+    valid_port "$result" && [[ "$result" != 0 ]] || return 1
+    allocated="$result"
+  else
+    allocated="$requested"
+  fi
+}
+
+release() {
+  ssh -F "$ssh_config" -O cancel -R "$1:127.0.0.1:8023" relay >/dev/null 2>&1
+}
+
+verify_port() {
+  MOBILE_RELAY_CANDIDATE_PORT="$1" "${runtime_root}/bin/relay-health" --verify-candidate
+}
+
 start_tunnel() {
   load_config
+  local requested="${PHONE_RELAY_PORT:-0}" old allocated failure mode="${1:-start}"
+  if [[ "$mode" == apply ]]; then requested="${2:-}"; fi
+  valid_port "$requested" || return 64
   ensure_managed_sshd
-  if is_running; then
-    read_port
-    return
+  relay_is_ready || return 69
+  old="$(read_port || true)"
+  if [[ -n "$old" && ( "$old" == "$requested" || ( "$requested" == 0 && "$mode" == start ) ) ]]; then
+    if [[ "$mode" == start ]] || verify_port "$old"; then
+      rm -f "$port_error_file"
+      printf '%s\n' "$old"
+      return
+    fi
   fi
-  if ! relay_is_ready; then
-    echo "mobile-relay: relay control connection is unavailable" >&2
-    exit 69
+  if reserve "$requested"; then
+    :
+  else
+    failure=$?
+    if [[ "$mode" == start && "$failure" == 73 ]]; then
+      printf '%s\n' "$requested" >"$port_error_file"
+    fi
+    return "$failure"
   fi
-  local allocated temporary
-  allocated="$(ssh -F "$ssh_config" -O forward -R 0:127.0.0.1:8023 relay)"
-  allocated="${allocated//[[:space:]]/}"
-  if [[ ! "$allocated" =~ ^[0-9]+$ ]] || ((allocated < 1 || allocated > 65535)); then
-    echo "mobile-relay: relay returned an invalid allocated port" >&2
-    exit 1
+  # Hold the new reservation while verifying this phone's pinned SSH host key.
+  # Never cancel the old forward on rejection or a failed round trip.
+  if [[ "$mode" == apply ]] && ! verify_port "$allocated"; then
+    release "$allocated" || true
+    return 74
   fi
-  mkdir -p "$state_dir"
   umask 077
-  temporary="${port_file}.new"
-  printf '%s\n' "$allocated" >"$temporary"
-  chmod 600 "$temporary"
-  mv -f "$temporary" "$port_file"
+  if ! printf '%s\n' "$allocated" >"${port_file}.new" ||
+     ! mv -f "${port_file}.new" "$port_file"; then
+    release "$allocated" || true
+    return 1
+  fi
+  rm -f "$port_error_file"
+  if [[ -n "$old" && "$old" != "$allocated" ]]; then release "$old" || true; fi
   printf '%s\n' "$allocated"
 }
 
@@ -136,8 +180,9 @@ stop_tunnel() {
 
 case "${1:-start}" in
   start) start_tunnel ;;
+  apply) start_tunnel apply "${2:-}" ;;
   stop) stop_tunnel ;;
   restart) stop_tunnel >/dev/null; start_tunnel ;;
   status) if is_running; then read_port; else echo "stopped"; exit 1; fi ;;
-  *) echo "usage: phone-tunnel {start|stop|restart|status}" >&2; exit 2 ;;
+  *) echo "usage: phone-tunnel {start|stop|restart|status|apply PORT}" >&2; exit 2 ;;
 esac

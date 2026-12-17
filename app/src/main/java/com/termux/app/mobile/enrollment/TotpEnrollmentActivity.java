@@ -185,7 +185,9 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
                 .setNegativeButton("取消", null).setPositiveButton("确认导入", (d, w) -> {
                     try {
                         secretStore.put(account, config);
-                        stateRepository.save(new OnboardingState(OnboardingState.Step.RUNTIME, account, 0, true, false));
+                        OnboardingState prior=stateRepository.load();
+                        int preferredPort=account.equals(prior.getAccount()) ? prior.getRelayPort() : 0;
+                        stateRepository.save(new OnboardingState(OnboardingState.Step.RUNTIME, account, preferredPort, true, false));
                         returnHome();
                     } catch (RuntimeException unavailable) {
                         status.setText("保存失败，请检查设备安全存储后重试。");
@@ -289,7 +291,7 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
             OnboardingState.Step nextStep = previous.isComplete() ?
                 OnboardingState.Step.COMPLETE : OnboardingState.Step.RELAY;
             stateRepository.save(new OnboardingState(nextStep, account,
-                previous.getRelayPort(), true, previous.isRuntimeProvisioned()));
+                account.equals(previous.getAccount()) ? previous.getRelayPort() : 0, true, previous.isRuntimeProvisioned()));
             if (savePassword.isChecked()) credentialStore.put(account, pendingPassword);
             else credentialStore.delete(account);
             returnHome();

@@ -1,0 +1,289 @@
+"""Run with uv run share.py --demo -- myphone"""
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#   "aiortc==1.17.2",
+#   "av==15.1.0; sys_platform == 'darwin' and platform_release < '23'",
+#   "av==19.1.0; sys_platform != 'darwin' or platform_release >= '23'",
+# ]
+# ///
+import argparse
+import contextlib
+import asyncio
+import json
+import shlex
+import sys
+import tempfile
+from fractions import Fraction
+from pathlib import Path
+
+import av
+from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
+from aiortc.contrib.media import MediaPlayer
+from aiortc.codecs import vpx
+
+ROOT = Path(__file__).resolve().parent
+PIPE = asyncio.subprocess.PIPE
+
+
+class Screen(VideoStreamTrack):
+    def __init__(self, reader, width, height):
+        super().__init__()
+        self.reader, self.width, self.height = reader, width, height
+        self.ready = asyncio.Event()
+        self.latest = None
+        self.started = self.last_sent = None
+        scale = min(1, 1024 / max(width, height))
+        self.size = (round(width * scale / 2) * 2, round(height * scale / 2) * 2)
+        self.scaler = av.video.reformatter.VideoReformatter()
+
+    async def read(self):
+        while True:
+            self.latest = await self.reader.readexactly(self.width * self.height * 4)
+            self.ready.set()
+
+    async def recv(self):
+        loop = asyncio.get_running_loop()
+        if self.started is None:
+            await self.ready.wait()
+            self.started = loop.time()
+        else:
+            # A slow encoder must never accumulate a queue of stale desktop frames.
+            await asyncio.sleep(max(0, self.last_sent + 1 / 20 - loop.time()))
+            if not self.ready.is_set():
+                try:
+                    await asyncio.wait_for(self.ready.wait(), timeout=0.45)
+                except asyncio.TimeoutError:
+                    pass  # Two refresh frames/s when ScreenCaptureKit stops delivering.
+        self.last_sent = loop.time()
+        self.ready.clear()
+        raw = self.latest
+        pts = round((self.last_sent - self.started) * 90000)
+        return await asyncio.to_thread(self.convert, raw, pts)
+
+    def convert(self, raw, pts):
+        frame = av.VideoFrame(self.width, self.height, "bgra")
+        plane = frame.planes[0]
+        row = self.width * 4
+        if plane.line_size != row:
+            raw = b"".join(raw[i:i+row].ljust(plane.line_size, b"\0") for i in range(0, len(raw), row))
+        plane.update(raw)
+        frame = self.scaler.reformat(frame, width=self.size[0], height=self.size[1],
+                                     format="yuv420p", interpolation="FAST_BILINEAR")
+        frame.pts, frame.time_base = pts, Fraction(1, 90000)
+        return frame
+
+
+async def signal(pc, stream):
+    async for line in stream:
+        data = json.loads(line)
+        if data["type"] == "stop":
+            return
+        if data["type"] != "answer" or pc.remoteDescription is not None:
+            raise ValueError("Invalid signaling message")
+        await pc.setRemoteDescription(RTCSessionDescription(type="answer", sdp=data["sdp"]))
+
+
+async def wait_for_end(tasks):
+    finished, _ = await asyncio.wait(tasks, timeout=1200, return_when=asyncio.FIRST_COMPLETED)
+    for task in finished:
+        task.result()
+
+
+async def send_stats(pc, capture):
+    """Report measured outgoing payload kbps and RTCP round-trip time."""
+    loop = asyncio.get_running_loop()
+    before, previous = loop.time(), 0
+    while True:
+        await asyncio.sleep(1)
+        if pc.connectionState != "connected":
+            before = loop.time()
+            continue
+        stats = (await pc.getStats()).values()
+        sent = sum(r.bytesSent for r in stats if r.type == "outbound-rtp" and r.kind == "video")
+        rtt = next((r.roundTripTime for r in stats if r.type == "remote-inbound-rtp"
+                    and r.kind == "video" and r.roundTripTime is not None), None)
+        now = loop.time()
+        data = dict(kind="stats", x=(sent-previous)*8/1000/(now-before),
+                    y=-1 if rtt is None else 1000*rtt)
+        previous, before = sent, now
+        capture.write((json.dumps(data) + "\n").encode())
+        await capture.drain()
+
+
+async def main(args):
+    pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
+    stop = asyncio.Event()
+    children, tasks = [], []
+    capture = None
+    transport = None
+    try:
+        if args.demo:
+            track = MediaPlayer("testsrc2=size=1280x720:rate=30", format="lavfi").video
+        else:
+            app = Path.home() / "Applications/Vijay Ghost Desktop.app"
+            if not app.exists():
+                raise SystemExit("请先运行 ./build-mac.sh")
+            connected = asyncio.get_running_loop().create_future()
+            def accept(reader, writer):
+                if connected.done():
+                    writer.close()
+                else:
+                    connected.set_result((reader, writer))
+
+            with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+                path = directory + "/screen.sock"
+                server = await asyncio.start_unix_server(accept, path)
+                source = "password" if args.password else ("app" if args.stdio else "web")
+                mode = "control" if args.control else "view"
+                request = Path(directory) / f"{source}-{mode}.vgsession"
+                request.touch(mode=0o600)
+                cmd = ["open", "-g", "-a", str(app), str(request)]
+                launcher = await asyncio.create_subprocess_exec(*cmd)
+                if await launcher.wait():
+                    raise SystemExit("Mac 采集程序启动失败。")
+                print("等待 Mac 端确认共享", flush=True)
+                try:
+                    reader, capture = await asyncio.wait_for(connected, 120)
+                finally:
+                    server.close()
+                if args.stdio:
+                    print("VG-WAIT", file=sys.__stdout__, flush=True)
+                print("等待用户授权", flush=True)
+            header = await asyncio.wait_for(reader.readline(), 120)
+            if args.password and header.startswith(b"VG-CHALLENGE "):
+                print(header.decode("ascii").strip(), file=sys.__stdout__, flush=True)
+                stream = asyncio.StreamReader(limit=65536)
+                transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+                    lambda: asyncio.StreamReaderProtocol(stream), sys.stdin.buffer)
+                try:
+                    proof = await asyncio.wait_for(stream.readline(), 90)
+                except asyncio.TimeoutError:
+                    raise SystemExit("ERROR expired")
+                if not proof.endswith(b"\n"):
+                    raise SystemExit("ERROR proof")
+                capture.write(proof)
+                await capture.drain()
+                header = await asyncio.wait_for(reader.readline(), 120)
+                if header == b"VG-VERIFIED\n":
+                    print("VG-VERIFIED", file=sys.__stdout__, flush=True)
+                    # Stop waiting for Mac approval immediately if the phone goes away.
+                    decision = asyncio.create_task(reader.readline())
+                    disconnected = asyncio.create_task(stream.read(1))
+                    tasks.extend([decision, disconnected])
+                    done, _ = await asyncio.wait([decision,disconnected],timeout=115,
+                                                 return_when=asyncio.FIRST_COMPLETED)
+                    if disconnected in done or decision not in done:
+                        raise SystemExit("ERROR expired")
+                    disconnected.cancel()
+                    await asyncio.gather(disconnected, return_exceptions=True)
+                    tasks.remove(disconnected)
+                    tasks.remove(decision)
+                    header = decision.result()
+            if header.startswith(b"ERROR "):
+                raise SystemExit(header.decode())
+            if not header:
+                raise SystemExit("未能启动屏幕采集，请检查 Mac 权限。")
+            print("主屏尺寸", json.loads(header), flush=True)
+            track = Screen(reader, *json.loads(header))
+            tasks.append(asyncio.create_task(track.read()))
+            tasks.append(asyncio.create_task(send_stats(pc, capture)))
+        sender = pc.addTrack(track)
+        if not args.demo:
+            # aiortc 1.17.2 uses this process-wide ceiling when applying receiver feedback.
+            # Each share runs in its own process. Keep RTX available for retransmissions.
+            vpx.MAX_BITRATE = 850_000
+            codecs = sender.getCapabilities("video").codecs
+            pc.getTransceivers()[0].setCodecPreferences([
+                c for c in codecs if c.mimeType.lower() in ("video/vp8", "video/rtx")
+            ])
+            print("发送尺寸", track.size, "20 fps / 850 kbps", flush=True)
+        channel = pc.createDataChannel("desktop")
+
+        @channel.on("message")
+        def message(raw):
+            if not isinstance(raw, str) or len(raw) > 4096:
+                return
+            if raw.startswith("frames:") and raw[7:].isdigit():
+                print("手机解码帧数", int(raw[7:16]), flush=True)
+            elif raw == "stop":
+                stop.set()
+            elif raw.startswith("ping:"):
+                channel.send(raw)
+            elif args.control and "\n" not in raw and "\r" not in raw:
+                if capture.transport.get_write_buffer_size() < 8192:
+                    try:
+                        event = json.loads(raw)
+                    except ValueError:
+                        return
+                    if isinstance(event, dict) and event.get("kind") in ("click", "right", "text", "key", "scroll"):
+                        capture.write((raw + "\n").encode())
+
+        @pc.on("connectionstatechange")
+        def state():
+            print("WebRTC", pc.connectionState, flush=True)
+            if pc.connectionState in ("failed", "closed", "disconnected"):
+                stop.set()
+
+        await pc.setLocalDescription(await pc.createOffer())
+        cfg = dict(offer=vars(pc.localDescription), control=args.control, demo=args.demo)
+        if args.stdio:
+            print("VG1 " + json.dumps(cfg), file=sys.__stdout__, flush=True)
+            if transport is None:
+                stream = asyncio.StreamReader(limit=65536)
+                transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+                    lambda: asyncio.StreamReaderProtocol(stream), sys.stdin.buffer)
+            tasks.extend([asyncio.create_task(signal(pc, stream)), asyncio.create_task(stop.wait())])
+            await wait_for_end(tasks)
+            return
+        page = (ROOT.parent / "app/src/main/assets/desktop/index.html").read_text().replace("__CONFIG__", json.dumps(cfg))
+        script = (ROOT / "phone.py").read_text()
+        cmd = ([sys.executable, "-u", "-c", script, "--local"] if args.local else
+               [*args.ssh, "python3 -u -c " + shlex.quote(script)])
+        phone = await asyncio.create_subprocess_exec(*cmd, stdin=PIPE, stdout=PIPE)
+        children.append(phone)
+        phone.stdin.write((json.dumps(page) + "\n").encode())
+        await phone.stdin.drain()
+        url = (await asyncio.wait_for(phone.stdout.readline(), 30)).decode().strip()
+        if not url.startswith("http://127.0.0.1:"):
+            raise SystemExit("手机端未能启动，请检查 SSH 登录和 Python 环境。")
+        print("浏览器地址", url, flush=True)
+        print("按 Ctrl+C 结束共享。最长 20 分钟。", flush=True)
+
+        tasks.extend([asyncio.create_task(signal(pc, phone.stdout)), asyncio.create_task(stop.wait())])
+        await wait_for_end(tasks)
+    finally:
+        if transport is not None:
+            transport.close()
+        if capture is not None:
+            capture.close()
+        for task in tasks:
+            task.cancel()
+        for child in children:
+            if child.returncode is None:
+                child.stdin.close()
+                child.terminate()
+        await pc.close()
+        await asyncio.gather(*(child.communicate() for child in children))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    for name in ("demo", "view", "control"):
+        mode.add_argument("--" + name, action="store_true")
+    parser.add_argument("--password",action="store_true")
+    transport = parser.add_mutually_exclusive_group()
+    transport.add_argument("--local", action="store_true")
+    transport.add_argument("--stdio", action="store_true")
+    parser.add_argument("ssh", nargs="*")
+    opts = parser.parse_args()
+    if opts.password and (not opts.stdio or opts.demo):
+        parser.error("Password verification requires a desktop session over SSH")
+    if not opts.local and not opts.stdio and not opts.ssh:
+        parser.error("请指定手机 SSH 命令，例如 -- myphone")
+    try:
+        with contextlib.redirect_stdout(sys.stderr if opts.stdio else sys.stdout):
+            asyncio.run(main(opts))
+    except KeyboardInterrupt:
+        pass
