@@ -65,9 +65,10 @@ def handshake(page):
 
 def challenge(page, secret=SECRET):
     handshake(page)
-    send(page,bytes([3,30,1,2]))
+    send(page,bytes([2,1,2]))
     assert read(page)==bytes([2])
     send(page,CHALLENGE)
+    assert page.locator("#username").is_hidden()
     page.locator('#secret').fill(secret)
     page.locator('#login button').click()
     answer=read(page)
@@ -75,9 +76,31 @@ def challenge(page, secret=SECRET):
     assert (answer==expected)==(secret==SECRET)
 
 
-def connected(browser,mode):
+def apple_challenge(page):
+    handshake(page)
+    send(page,'user:office')
+    # Password-only VNC is offered first. ARD should still be preferred.
+    send(page,bytes([3,2]))
+    send(page,bytes([1,30]))
+    assert read(page)==bytes([30])
+    # Synthetic server parameters. No connection to a real Mac or credentials.
+    from Crypto.Util.number import getPrime
+    prime=getPrime(512)
+    send(page,struct.pack(">HH",2,64)+prime.to_bytes(64,'big')+pow(2,1234567,prime).to_bytes(64,'big'))
+    page.locator('#username').wait_for(state='visible')
+    assert page.locator('#username').input_value()=='office'
+    page.locator('#username').fill('test-user')
+    page.locator('#secret').fill('example-only-测试')
+    page.locator('#login button').click()
+    response=read(page)
+    assert len(response)==192 and b'test-user' not in response and b'example-only' not in response
+    assert page.locator('#secret').input_value()==''
+
+
+def connected(browser,mode,apple=False):
     page=viewer(browser,mode)
-    challenge(page)
+    if apple: apple_challenge(page)
+    else: challenge(page)
     send(page,bytes(4))
     assert read(page)==b'\x01'
     send(page,INIT)
@@ -107,6 +130,8 @@ def connected(browser,mode):
 if __name__=='__main__':
     with sync_playwright() as pw:
         browser=pw.chromium.launch(channel="chrome")
+        connected(browser,'control',apple=True)
+        print("ARD preference, username, encrypted response and first frame passed")
         for mode in ('view','control'):
             connected(browser,mode)
             print("Frame, input and disconnect passed:",mode)

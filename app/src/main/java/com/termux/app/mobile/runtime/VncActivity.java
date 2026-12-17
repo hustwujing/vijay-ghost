@@ -125,6 +125,7 @@ public final class VncActivity extends Activity {
                 started=true;
                 ui.removeCallbacks(timeout);
                 ui.postDelayed(timeout,35000);
+                post("user:"+machine.getUser());
                 io.execute(()->connect(machine));
                 break;
             case "ack": if(window.availablePermits()<8)window.release(); break;

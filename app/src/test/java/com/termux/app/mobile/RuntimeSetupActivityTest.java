@@ -42,16 +42,27 @@ public class RuntimeSetupActivityTest {
         Assert.assertTrue(root.findViewWithTag("desktop_mac").isEnabled());
         root.findViewWithTag("desktop_mac").performClick();
         android.app.AlertDialog choices=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
-        Assert.assertTrue(choices.getListView().getItemAtPosition(0).toString().contains("VNC"));
-        choices.getListView().performItemClick(null,0,0);
-        Shadows.shadowOf(Looper.getMainLooper()).idle();
-        android.app.AlertDialog mode=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
-        mode.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+        android.view.View panel=choices.getWindow().getDecorView();
+        android.widget.RadioButton vnc=panel.findViewWithTag("method_vnc");
+        android.widget.RadioButton rtc=panel.findViewWithTag("method_webrtc");
+        Assert.assertTrue(vnc.isChecked());
+        rtc.performClick();
+        Assert.assertFalse(vnc.isChecked());
+        Assert.assertTrue(rtc.isChecked());
+        vnc.performClick();
+        panel.findViewWithTag("desktop_view").performClick();
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         android.content.Intent request=Shadows.shadowOf(lifecycle.get()).getNextStartedActivity();
         Assert.assertEquals(com.termux.app.mobile.runtime.VncActivity.class.getName(), request.getComponent().getClassName());
         Assert.assertEquals("mac",request.getStringExtra("shortcut"));
         Assert.assertFalse(request.getBooleanExtra("control",true));
+        root.findViewWithTag("desktop_mac").performClick();
+        panel=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getWindow().getDecorView();
+        panel.findViewWithTag("method_webrtc").performClick();
+        panel.findViewWithTag("desktop_control").performClick();
+        request=Shadows.shadowOf(lifecycle.get()).getNextStartedActivity();
+        Assert.assertEquals(com.termux.app.mobile.runtime.DesktopActivity.class.getName(), request.getComponent().getClassName());
+        Assert.assertTrue(request.getBooleanExtra("control",false));
     }
 
     @Test public void freshEnrollmentWaitsForNativeSetupBeforeEnablingConnection() throws Exception {

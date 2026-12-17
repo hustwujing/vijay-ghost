@@ -8,9 +8,10 @@ const errors = {
   KEY:'Mac 没有接受手机公钥，请先到终端完成 SSH 登录授权。',
   HOST:'主机身份未验证或已经变化，请先在终端核实这台 Mac。',
   POLICY:'SSH 服务不允许本次转发，请联系管理员确认访问策略。',
-  SERVICE:'无法访问屏幕共享。请在 Mac 的「系统设置 → 通用 → 共享」中检查屏幕共享及 VNC 密码。',
+  SERVICE:'无法访问屏幕共享。请在 Mac 的「系统设置 → 通用 → 共享」中检查屏幕共享是否已开启。',
   AUTH:'VNC 密码未通过，请核对 Mac 屏幕共享设置中的独立密码。',
-  SCHEME:'服务器未提供标准 VNC 密码验证。请在 Mac 屏幕共享详情中检查 VNC 访问选项。',
+  ACCOUNT:'Mac 账号认证失败，请检查用户名、登录密码和屏幕共享的用户权限。',
+  SCHEME:'服务器未提供 Mac 账号或标准 VNC 密码认证。',
   PROTOCOL:'屏幕共享协议协商失败，请确认目标是兼容的 VNC 服务。',
   CLOSED:'共享已结束或网络已断开。可从手机重新连接。',
   CLIENT:'查看器未能运行，请检查系统 WebView 版本。',
@@ -18,6 +19,7 @@ const errors = {
   QUEUE:'当前网络传输过慢，请重新连接。',
   TIMEOUT:'等待响应超时，请检查网络和 Mac 共享状态。'
 };
+let appleLogin=false;
 let port, rfb, ended=false, index=0, live=false, readOnly=true, firstRect=false;
 function stage(n,hint) {
   index=n;
@@ -35,6 +37,8 @@ function stop(code) {
   $('close').textContent='返回';
   $('title').textContent=live?'连接已结束':'连接未完成';
   if(index<steps.length)steps[index].className='bad';
+  if(appleLogin && code==='AUTH')code='ACCOUNT';
+  if(rfb)rfb._rfbCredentials={};
   $('note').textContent=errors[code] || errors.PROTOCOL;
   $('failure').hidden=false;
   $('code').textContent='VNC-'+Math.min(index+1,5)+'-'+code;
@@ -56,13 +60,27 @@ window.addEventListener('message',async event=>{
   try {
     const {default:RFB}=await import('./novnc/core/rfb.js');
     const {default:keysyms}=await import('./novnc/core/input/keysymdef.js');
-    // Restrict negotiation to password authentication, including RFB 3.3
-    // where the server selects the method. Never accept None or request OS credentials.
+    // RFB 3.7+ offers a list. Pick Apple Remote Desktop when present,
+    // even when the server advertises classic VNC first. Never retry credentials.
     class Viewer extends RFB {
-      _isSupportedSecurityType(type){return type===2}
+      _negotiateSecurity(){
+        if(this._rfbVersion>=3.7){
+          if(this._sock.rQwait('count',1))return false;
+          const count=this._sock.rQpeek8();
+          if(this._sock.rQwait('types',count+1))return false;
+          this.preferred=this._sock.rQpeekBytes(count+1).subarray(1).includes(30)?30:2;
+        }
+        return super._negotiateSecurity();
+      }
+      _isSupportedSecurityType(type){return type===this.preferred}
       _negotiateAuthentication(){
-        if(this._rfbAuthScheme!==2){stop('SCHEME');return false}
+        // RFB 3.3 allows the server to pick the scheme.
+        if(![2,30].includes(this._rfbAuthScheme)){stop('SCHEME');return false}
         return super._negotiateAuthentication();
+      }
+      async _negotiateARDAuthAsync(...args){
+        try{await super._negotiateARDAuthAsync(...args)}
+        catch(e){stop('PROTOCOL')}
       }
       _handleDataRect(){
         const complete=super._handleDataRect();
@@ -92,25 +110,38 @@ window.addEventListener('message',async event=>{
     rfb.viewOnly=readOnly;
     rfb.qualityLevel=5;
     rfb.compressionLevel=6;
-    rfb.addEventListener('credentialsrequired',()=>{
-      stage(3,'请输入屏幕共享中的 VNC 密码，不要使用 Mac 登录密码或 Relay 密码。');
-      $('title').textContent='验证屏幕共享';
+    rfb.addEventListener('credentialsrequired',event=>{
+      appleLogin=event.detail.types.includes('username');
+      $('account').hidden=!appleLogin;
+      $('username').required=appleLogin;
+      $('title').textContent=appleLogin?'登录 Mac':'验证 VNC 密码';
+      $('secretLabel').textContent=appleLogin?'Mac 登录密码':'独立 VNC 密码';
+      $('secret').placeholder=appleLogin?'输入此 Mac 的登录密码':'输入屏幕共享设置中的密码';
+      stage(3,appleLogin?'使用获准共享屏幕的 Mac 本机账号。密码仅用于本次连接。':
+          '这台机器只提供 VNC 密码验证。请勿使用 Mac 登录密码或 Relay 密码。');
       $('login').hidden=false;
       port.postMessage('credentials');
-      $('secret').focus();
+      $(appleLogin&&!$('username').value?'username':'secret').focus();
     });
     $('login').onsubmit=e=>{
       e.preventDefault();
       const password=$('secret').value;
-      if(!/^[\x20-\x7e]{1,8}$/.test(password)){
-        $('note').textContent='标准 VNC 密码只使用前 8 个字节。请输入 1 至 8 个可打印 ASCII 字符。';
+      const username=$('username').value.trim();
+      if(appleLogin){
+        const length=value=>new TextEncoder().encode(value).length;
+        if(!username || !password || length(username)>63 || length(password)>63){
+          $('note').textContent='Mac 用户名和密码不能为空，每项最多 63 个 UTF-8 字节。';
+          return;
+        }
+      }else if(!/^[\x20-\x7e]{1,8}$/.test(password)){
+        $('note').textContent='独立 VNC 密码限 1 至 8 个可打印 ASCII 字符。';
         return;
       }
       $('secret').value='';
       $('login').hidden=true;
       $('note').textContent='正在验证…';
       port.postMessage('auth');
-      rfb.sendCredentials({password});
+      rfb.sendCredentials(appleLogin?{username,password}:{password});
     };
     rfb.addEventListener('securityfailure',()=>stop('AUTH'));
     rfb.addEventListener('connect',()=>{
@@ -121,6 +152,7 @@ window.addEventListener('message',async event=>{
     port.onmessage=({data})=>{
       if(data==='copied'){$('copy').textContent='已复制';return}
       if(ended)return;
+      if(data.startsWith('user:') && !$('username').value)$('username').value=data.slice(5);
       if(data==='relay')stage(1,'正在通过 SSH 访问这台 Mac 的屏幕共享…');
       if(data==='server')stage(2,'已收到 Mac 的响应，正在协商 VNC 协议…');
       if(data.startsWith('error:'))stop(data.slice(6));

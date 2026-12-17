@@ -22,6 +22,6 @@ python3 scripts/test-vnc.py
 uv run --python 3.12 scripts/test-vnc-transport.py
 ```
 
-Python 用例需要安装 Playwright、pycryptodome 和 Chrome。用固定测试数据模拟 RFB 003.889，检查应答、分片帧像素、只读和控制模式、密码错误、拒绝无验证服务和重试。不会读取真实桌面。
+Python 用例需要安装 Playwright、pycryptodome 和 Chrome。用固定测试数据模拟 RFB 003.889，检查 ARD 优先选择、用户名预填、加密应答、传统 VNC 密码应答、分片帧像素、只读和控制模式、密码错误、拒绝无验证服务和重试。不会读取真实桌面。
 
 实机验收应覆盖 Mac 开启屏幕共享、服务关闭、输入错误密码、锁屏和显示器休眠、断线恢复、经公司网络授权的 SSH 转发及蜂窝网络体验。测试前先确认目标电脑和共享范围。客户端只读选项无法替代服务端权限设置。
