@@ -58,6 +58,8 @@ public final class MobileRelayActivity extends AppCompatActivity {
     private TextView statusView;
     private LinearLayout machineList;
     private boolean showingSettings;
+    private boolean homeResumed;
+    private com.termux.app.mobile.ui.HomeTotpCard homeTotpCard;
     private String activeShortcutId;
     private boolean provisioning;
     private RelayCredentialStore credentialStore;
@@ -116,6 +118,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
         RelayUi.prepare(this);
         setContentView(RelayScreens.home(this, () -> showShortcutDialog(null),
             () -> showSettings(true), () -> showSettings(false), this::continueSetup));
+        homeTotpCard=getWindow().getDecorView().findViewWithTag("home_totp_card");
         stateRepository = new OnboardingStateRepository(this);
         shortcutRepository = new ConnectionShortcutRepository(this);
         credentialStore = new AndroidKeystoreRelayCredentialStore(this);
@@ -166,6 +169,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        homeResumed=true;
         SensitiveClipboard.clearExpired(this);
         OnboardingState state = stateRepository.load();
         renderState(state);
@@ -177,12 +181,14 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 (state.needsRuntimeProvisioning() || !RuntimeReadiness.isReady())) configureRuntime(state);
         else if (state.isComplete()) RelayTunnelService.ensureStarted(this, false);
         ((TunnelStatusView) findViewById(R.id.mr_tunnel)).start();
+        if(!showingSettings)homeTotpCard.start();
     }
 
     private void showSettings(boolean show) {
         showingSettings = show;
         findViewById(R.id.mr_home).setVisibility(show ? View.GONE : View.VISIBLE);
         findViewById(R.id.mr_settings).setVisibility(show ? View.VISIBLE : View.GONE);
+        if(homeTotpCard!=null){if(show||!homeResumed)homeTotpCard.stop();else homeTotpCard.start();}
     }
 
     @Override public void onBackPressed() {
@@ -203,6 +209,8 @@ public final class MobileRelayActivity extends AppCompatActivity {
     }
 
     @Override protected void onPause() {
+        homeResumed=false;
+        homeTotpCard.stop();
         ((TunnelStatusView) findViewById(R.id.mr_tunnel)).stop();
         connectionOperation.detach();
         super.onPause();

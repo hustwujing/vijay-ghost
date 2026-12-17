@@ -90,6 +90,9 @@ public final class TunnelStatusView extends View {
         canvas.restore();
     }
     private void showDetails(){
+        boolean paused=RelayTunnelService.isPaused(getContext());
+        boolean healthy=snapshot.state==RelayHealthProbe.State.HEALTHY;
+        boolean blocked=new com.termux.app.mobile.runtime.ChannelControls(getContext()).isAuthBlocked();
         String detail=snapshot.state==RelayHealthProbe.State.HEALTHY?"已通过 Relay 验证到本手机的回连通道。":
             snapshot.state==RelayHealthProbe.State.RUNTIME_UNAVAILABLE?"连接组件尚未准备完成。请等待初始化；若准备失败，可返回设置点击“重试准备环境”。无需重新注册账号。":
             snapshot.state==RelayHealthProbe.State.CHECKING?"正在检查连接，请稍候。":
@@ -97,10 +100,21 @@ public final class TunnelStatusView extends View {
         detail+="\n\n这条通道用于让其他设备通过 Relay 回连本手机，需要先在“访问这台手机”中授权。手机访问堡垒机是另一条连接，成功进入堡垒机不代表回连通道一定可用。";
         detail+="\n\n保持后台运行和通知权限有助于维持连接。若华为系统强制结束 App，请重新打开，通道会自动恢复。";
         if(snapshot.port>0)detail+="\n\nRelay 端口  "+snapshot.port;
+        if(!healthy&&!paused){
+            String reason=blocked?new com.termux.app.mobile.runtime.ChannelControls(getContext()).blockReason():
+                snapshot.state==RelayHealthProbe.State.PARTIAL?snapshot.reason:RelayTunnelService.failureReason();
+            detail+="\n\n最近状态："+com.termux.app.mobile.diagnostics.ConnectionDiagnosis.message(reason);
+        }
         if(snapshot.state!=RelayHealthProbe.State.CHECKING)detail+="\n最近检查  "+DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(snapshot.checkedAt));
         new AlertDialog.Builder(getContext()).setTitle("Relay · "+label()).setMessage(detail)
             .setNegativeButton("关闭",null).setNeutralButton("诊断与控制",(d,w)->getContext().startActivity(new android.content.Intent(getContext(),com.termux.app.mobile.diagnostics.ConnectionDiagnosticsActivity.class)))
-            .setPositiveButton("重新检查",(d,w)->monitor.refresh()).show();
+            .setPositiveButton(paused?"恢复回连":blocked?"查看认证诊断":healthy?"重新检查":"立即重试",(d,w)->{
+                if(paused)RelayTunnelService.setPaused(getContext(),false);
+                else if(blocked){getContext().startActivity(new android.content.Intent(getContext(),com.termux.app.mobile.diagnostics.ConnectionDiagnosticsActivity.class));return;}
+                else if(!healthy)RelayTunnelService.retryNow(getContext());
+                monitor.refresh();
+                if(!healthy)android.widget.Toast.makeText(getContext(),"已请求重连；若已有连接任务，将在其结束后立即重试",android.widget.Toast.LENGTH_SHORT).show();
+            }).show();
     }
     @Override protected void onDetachedFromWindow(){stop();super.onDetachedFromWindow();}
 }

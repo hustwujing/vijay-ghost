@@ -15,6 +15,7 @@ public final class RelayTunnelService extends Service {
     private static final int NOTIFICATION = 10041;
     private static final String REFRESH_CREDENTIAL = "refresh_credential";
     private static volatile RelayMaintenance.State current;
+    private static volatile String connectedAccount="";
     private static volatile long nextCheckAt;
     private static volatile String failureReason="relay_unavailable";
     private ChannelControls controls;
@@ -26,6 +27,7 @@ public final class RelayTunnelService extends Service {
     private String account = "";
 
     public static RelayMaintenance.State currentState() { return current; }
+    public static boolean isConnectedFor(String account) { return current==RelayMaintenance.State.CONNECTED && account!=null && account.equals(connectedAccount); }
     public static String failureReason() { return failureReason; }
     public static int retrySeconds() { return (int)Math.max(0,(nextCheckAt-SystemClock.elapsedRealtime()+999)/1000); }
     public static boolean isPaused(Context context) { return new ChannelControls(context).isPaused(); }
@@ -53,6 +55,7 @@ public final class RelayTunnelService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         controls=new ChannelControls(this);
+        connectedAccount="";
         NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= 26)
             manager.createNotificationChannel(new NotificationChannel(CHANNEL, "手机回连通道", NotificationManager.IMPORTANCE_LOW));
@@ -60,7 +63,9 @@ public final class RelayTunnelService extends Service {
         startForeground(NOTIFICATION, notification("正在连接 Relay"));
         maintenance = new RelayMaintenance(new RelayMaintenance.Backend() {
             public boolean healthy() {
-                return new RelayHealthProbe().check().state == RelayHealthProbe.State.HEALTHY;
+                RelayHealthProbe.Snapshot snapshot=new RelayHealthProbe().check();
+                if(snapshot.state!=RelayHealthProbe.State.HEALTHY)failureReason=snapshot.reason;
+                return snapshot.state == RelayHealthProbe.State.HEALTHY;
             }
             public RelayMaintenance.Auth connect() {
                 if(controls.isPaused())return RelayMaintenance.Auth.RETRY;
@@ -130,6 +135,7 @@ public final class RelayTunnelService extends Service {
             }
             delay = maintenance.tick();
             current = maintenance.state();
+            connectedAccount=current==RelayMaintenance.State.CONNECTED?account:"";
             if(current==RelayMaintenance.State.CONNECTED)failureReason="verified";
         }
         String message;
@@ -143,6 +149,7 @@ public final class RelayTunnelService extends Service {
         }
         } catch (RuntimeException unavailable) {
             current = RelayMaintenance.State.RETRYING;
+            failureReason="runtime_error";
         } finally {
             schedule(delay);
         }
@@ -159,7 +166,7 @@ public final class RelayTunnelService extends Service {
 
     @Override public IBinder onBind(Intent intent) { return null; }
     @Override public void onDestroy() {
-        destroyed = true; current = controls.isPaused()?RelayMaintenance.State.PAUSED:null;nextCheckAt=0;
+        destroyed = true; current = controls.isPaused()?RelayMaintenance.State.PAUSED:null;connectedAccount="";nextCheckAt=0;
         worker.shutdownNow(); stopForeground(true);
         super.onDestroy();
     }

@@ -5,6 +5,7 @@ public final class ConnectionDiagnosis {
         switch(reason==null?"":reason) {
             case "verified":return "手机回连通道已验证，已授权设备可访问手机。";
             case "runtime_missing":return "连接环境未就绪，请返回首页完成初始化。";
+            case "runtime_error":return "连接组件执行异常，请打开连接诊断检查运行环境后重试。";
             case "network_offline":return "手机没有可用网络，请检查 Wi-Fi 或移动数据。";
             case "dns_failed":return "无法解析 Relay 域名，请检查公司 VPN 和 DNS 设置。";
             case "tcp_failed":return "无法连接 Relay SSH 端口，请确认公司 VPN 已开启且允许此应用联网。";

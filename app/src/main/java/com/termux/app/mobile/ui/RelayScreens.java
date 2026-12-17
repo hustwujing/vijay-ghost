@@ -26,6 +26,7 @@ public final class RelayScreens {
         View gear=iconButton(a,"settings","设置");gear.setTag("open_settings");gear.setOnClickListener(v->settings.run());
         home.addView(heading(a,"连接",plus,gear));space(home,12);
         TextView account=text(a,"连接公司账号以开始",13,R.color.mr_secondary,false);account.setId(R.id.mr_account);home.addView(account);space(home,24);
+        home.addView(new HomeTotpCard(a));
         LinearLayout setupCard=card(a);setupCard.setId(R.id.mr_setup_card);setupCard.setTag("setup_card");
         setupCard.addView(text(a,"先连接你的公司账号",20,R.color.mr_text,true));space(setupCard,10);
         setupCard.addView(text(a,"完成一次设置，之后自动登录 Relay。",14,R.color.mr_secondary,false));space(setupCard,18);

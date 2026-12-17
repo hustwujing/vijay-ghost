@@ -17,15 +17,19 @@ public final class SensitiveClipboard {
     private static final String EXPIRY="vijay-ghost.clipboard.expiry";
     private SensitiveClipboard(){ }
     public static void copy(Context context,String value){
+        copy(context,value,"vijay ghost · 动态口令密钥",60_000);
+    }
+    public static void copy(Context context,String value,String label,long lifetimeMillis){
+        long lifetime=Math.max(1,Math.min(60_000,lifetimeMillis));
         Context application=context.getApplicationContext();
         ClipboardManager manager=(ClipboardManager)application.getSystemService(Context.CLIPBOARD_SERVICE);
-        ClipData data=ClipData.newPlainText("vijay ghost · 动态口令密钥",value);
+        ClipData data=ClipData.newPlainText(label,value);
         PersistableBundle extras=new PersistableBundle();
         String identity=UUID.randomUUID().toString();
         extras.putBoolean("android.content.extra.IS_SENSITIVE",true);
-        extras.putString(OWNER,identity);extras.putLong(EXPIRY,SystemClock.elapsedRealtime()+60_000);
+        extras.putString(OWNER,identity);extras.putLong(EXPIRY,SystemClock.elapsedRealtime()+lifetime);
         data.getDescription().setExtras(extras);manager.setPrimaryClip(data);
-        new Handler(Looper.getMainLooper()).postDelayed(()->clearExpired(application,identity),60_000);
+        new Handler(Looper.getMainLooper()).postDelayed(()->clearExpired(application,identity),lifetime);
     }
     public static void clearExpired(Context context){clearExpired(context,null);}
     private static void clearExpired(Context context,String identity){
