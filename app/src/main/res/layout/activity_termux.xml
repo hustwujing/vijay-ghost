@@ -119,7 +119,8 @@
         android:id="@id/mr_terminal_controls"
         android:layout_width="match_parent"
         android:layout_height="32dp"
-        android:paddingHorizontal="12dp"
+        android:paddingStart="12dp"
+        android:paddingEnd="8dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:visibility="gone"
@@ -135,14 +136,26 @@
             android:text="手机回连"
             android:textSize="11sp"
             android:textColor="#A9B8CE" />
-        <TextView
+        <Space
             android:layout_width="0dp"
-            android:layout_weight="1"
-            android:layout_height="wrap_content"
-            android:gravity="end"
-            android:text="点按查看状态"
-            android:textSize="11sp"
-            android:textColor="#8090A8" />
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/mr_footer_commands"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:background="@drawable/mr_command_chip"
+            android:drawableStart="@drawable/mr_ic_prompt"
+            android:drawablePadding="6dp"
+            android:gravity="center"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:singleLine="true"
+            android:text="常用命令"
+            android:textColor="#C4DFFF"
+            android:textSize="12sp"
+            android:fontFamily="sans-serif-medium"
+            android:stateListAnimator="@null" />
     </LinearLayout>
 
     <View
