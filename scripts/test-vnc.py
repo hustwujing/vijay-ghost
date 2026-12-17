@@ -114,9 +114,32 @@ def connected(browser,mode,apple=False):
     page.mouse.click(195,394)
     if mode=='control':
         page.locator('#keyboard').click()
-        page.locator('#input').fill('a')
+        field=page.locator('#input')
+        field.press_sequentially('abc')
+        assert field.input_value()=='abc' and field.get_attribute('type')=='password'
+        page.locator('#reveal').click()
+        assert field.input_value()=='abc' and field.get_attribute('type')=='text'
+        field.press('Backspace')
+        assert field.input_value()=='ab'
+        page.locator('button[data-key="0xff08"]').click()
+        assert field.input_value()=='a'
+        # A committed IME value may be reported by both compositionend and input.
+        field.evaluate('''el=>{
+          el.dispatchEvent(new CompositionEvent('compositionstart'));
+          el.value='aeb';el.dispatchEvent(new InputEvent('input',{isComposing:true}));
+          el.value='a中';el.dispatchEvent(new CompositionEvent('compositionend'));
+          el.dispatchEvent(new InputEvent('input'));
+        }''')
+        assert field.input_value()=='a中'
         page.locator('button[data-key="0xff0d"]').click()
-        wait(page,"rx.some(x=>x.startsWith('b:') && atob(x.slice(2)).charCodeAt(0)==4)")
+        assert field.input_value()=='' and field.get_attribute('type')=='password'
+        wait(page,"rx.some(x=>x.startsWith('b:') && atob(x.slice(2)).charCodeAt(0)==4 && atob(x.slice(2)).charCodeAt(7)==13)")
+        packets=[base64.b64decode(s[2:]) for s in page.evaluate("rx") if s.startswith('b:')]
+        down=[int.from_bytes(s[4:8],'big') for s in packets if s[:2]==bytes([4,1])]
+        assert down==[97,98,99,0xff08,0xff08,0x1004e2d,0xff0d],down
+        field.fill('xyz')
+        page.locator('#keyboard').click()
+        assert field.input_value()==''
     else:
         assert not page.locator('#keyboard').is_visible()
     events=[base64.b64decode(s[2:])[0] for s in page.evaluate("rx") if s.startswith('b:')]

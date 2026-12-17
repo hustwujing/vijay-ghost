@@ -21,3 +21,5 @@ input{min-width:0;flex:1;outline:1px solid #374e69;font-size:16px}input:focus{ou
 .line{padding:10px 1px}#failure button{flex:1}#code{font:13px monospace}
 nav{overflow-x:auto;scrollbar-width:none}nav button{flex:1;font-size:14px}footer{padding-bottom:max(10px,env(safe-area-inset-bottom))}
 [hidden]{display:none!important}
+
+#typing{gap:6px}#typing button{padding:12px 10px;font-size:14px}#typing input{padding:11px 9px}#reveal{color:var(--sky)}

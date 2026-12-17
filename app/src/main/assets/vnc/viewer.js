@@ -20,6 +20,19 @@ const errors = {
   TIMEOUT:'等待响应超时，请检查网络和 Mac 共享状态。'
 };
 let appleLogin=false;
+let echo='', composing=false;
+function resetEcho(mask=true){
+  echo='';
+  composing=false;
+  $('input').value='';
+  if(mask){
+    $('input').type='password';
+    $('reveal').textContent='显示';
+    $('reveal').setAttribute('aria-pressed','false');
+  }
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)resetEcho()});
+window.addEventListener('pagehide',()=>resetEcho());
 let port, rfb, ended=false, index=0, live=false, readOnly=true, firstRect=false;
 function stage(n,hint) {
   index=n;
@@ -30,7 +43,8 @@ stage(0,'正在检查 Relay 通道…');
 function stop(code) {
   if(ended)return;
   ended=true;
-  $('secret').value=$('input').value='';
+  $('secret').value='';
+  resetEcho();
   $('login').hidden=$('tools').hidden=true;
   $('panel').hidden=false;
   document.querySelector('header').hidden=false;
@@ -167,26 +181,66 @@ window.addEventListener('message',async event=>{
       }
     };
     const input=$('input');
-    const sendText=()=>{
-      if(!live||readOnly)return;
-      const value=input.value;
-      input.value='';
-      for(const c of value) rfb.sendKey(keysyms.lookup(c.codePointAt(0)),null);
+    // Retain only the current typing segment. Send edits once, after IME commit.
+    const commit=()=>{
+      if(!live || ended || readOnly || composing)return;
+      const before=Array.from(echo), after=Array.from(input.value);
+      let prefix=0;
+      while(prefix<before.length && before[prefix]===after[prefix])prefix++;
+      let suffix=0;
+      while(suffix<before.length-prefix && suffix<after.length-prefix &&
+            before[before.length-1-suffix]===after[after.length-1-suffix])suffix++;
+      if(prefix===before.length && prefix===after.length)return;
+      // Remote caret rests at the end, even after an edit in the middle.
+      for(let i=0;i<suffix;i++)rfb.sendKey(0xff51,null);
+      for(let i=prefix;i<before.length-suffix;i++)rfb.sendKey(0xff08,null);
+      for(const c of after.slice(prefix,after.length-suffix))rfb.sendKey(keysyms.lookup(c.codePointAt(0)),null);
+      for(let i=0;i<suffix;i++)rfb.sendKey(0xff53,null);
+      echo=after.slice(-128).join('');
+      if(input.value!==echo)input.value=echo;
     };
-    input.oninput=e=>{if(!e.isComposing)sendText()};
-    input.oncompositionend=()=>setTimeout(sendText,0);
-    input.onkeydown=e=>{
-      if(!e.isComposing && ['Enter','Backspace'].includes(e.key)){
-        e.preventDefault();
-        rfb.sendKey(e.key==='Enter'?0xff0d:0xff08,null);
+    const special=key=>{
+      if(!live || ended || readOnly || composing)return;
+      if(key===0xff08){
+        echo=Array.from(echo).slice(0,-1).join('');
+        input.value=echo;
+      }else resetEcho();
+      rfb.sendKey(key,null);
+    };
+    input.oncompositionstart=()=>{composing=true};
+    input.oncompositionend=()=>{composing=false;commit()};
+    input.oninput=e=>{if(!e.isComposing)commit()};
+    input.onbeforeinput=e=>{
+      if(composing||e.isComposing)return;
+      if(e.inputType==='deleteContentBackward' && !input.value){
+        e.preventDefault();special(0xff08);
+      }else if(e.inputType==='insertLineBreak'){
+        e.preventDefault();special(0xff0d);
       }
     };
+    input.onkeydown=e=>{
+      if(composing || e.isComposing)return;
+      if(e.key==='Enter'||(e.key==='Backspace'&&!input.value)){
+        e.preventDefault();
+        special(e.key==='Enter'?0xff0d:0xff08);
+      }
+    };
+    $('reveal').onclick=()=>{
+      const visible=input.type==='password';
+      input.type=visible?'text':'password';
+      $('reveal').textContent=visible?'隐藏':'显示';
+      $('reveal').setAttribute('aria-pressed',String(visible));
+      input.focus();
+    };
+    $('screen').addEventListener('pointerdown',()=>resetEcho(),true);
     $('keyboard').onclick=()=>{
       $('typing').hidden=!$('typing').hidden;
-      if(!$('typing').hidden)input.focus();
+      if($('typing').hidden)resetEcho();
+      else input.focus();
     };
     document.querySelectorAll('[data-key]').forEach(b=>b.onclick=()=>{
-      if(live&&!readOnly)rfb.sendKey(Number(b.dataset.key),null);
+      special(Number(b.dataset.key));
+      if(!$('typing').hidden)input.focus();
     });
     $('fit').onclick=()=>{
       rfb.scaleViewport=!rfb.scaleViewport;
