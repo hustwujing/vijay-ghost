@@ -253,6 +253,21 @@ public class DesktopCredentialControllerTest {
         assertEquals(VALID, vault.status(ARD));
     }
 
+    @Test public void corruptStoredRecordReportsRecoveryAndNeverPromptsOrMutates() {
+        for (DesktopCredentialScope scope : new DesktopCredentialScope[]{WEB, ARD, VNC}) {
+            for (String bad : new String[]{"", scope.id()+":VALID:", scope.id()+":BROKEN:opaque"}) {
+                store.values.put(scope.storageKey(), bad);
+                request(scope);
+                assertEquals(Failure.RECOVERY, problem);
+                assertNull(entry);
+                assertNull(unlock);
+                assertNull(lease);
+                assertTrue(bad.equals(store.values.get(scope.storageKey())));
+            }
+        }
+        assertEquals(0, store.commits);
+    }
+
     @Test public void recoveryAndExpiredAuthenticationAreReportedWithoutDeleting() {
         seed(WEB);
         cipher.failure = new DesktopCredentialCrypto.RecoveryRequiredException();

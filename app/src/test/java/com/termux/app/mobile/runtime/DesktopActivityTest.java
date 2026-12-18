@@ -28,6 +28,13 @@ import org.robolectric.annotation.Config;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.util.ReflectionHelpers;
 import java.time.Duration;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -91,7 +98,25 @@ public class DesktopActivityTest {
         }
     }
 
-    private CredentialFixture afterProof(DesktopActivity activity, boolean saved) {
+    @Test public void finishDropsPasswordEditorWithoutWaitingForDestroy() {
+        Context context = RuntimeEnvironment.getApplication();
+        new ConnectionShortcutRepository(context).save(new ConnectionShortcut("office","Office","host","tester"));
+        try (ActivityController<DesktopActivity> owner = Robolectric.buildActivity(DesktopActivity.class,
+                new Intent(context, DesktopActivity.class).putExtra("shortcut","office")).setup()) {
+            CredentialFixture.awaitVault();
+            DesktopCredentialPrompt prompt = ReflectionHelpers.getField(owner.get(), "prompt");
+            EditText input = ReflectionHelpers.getField(prompt, "input");
+            input.append("sample");
+            android.text.Editable previous = input.getText();
+            owner.get().finish();
+            assertTrue(previous != input.getText());
+            assertTrue(ReflectionHelpers.getField(prompt, "input") == null);
+            assertTrue(ReflectionHelpers.getField(prompt, "dialog") == null);
+            assertEquals(0, input.length());
+        }
+    }
+
+    private static CredentialFixture beforeProof(DesktopActivity activity, boolean saved) {
         DesktopCredentialController previous = ReflectionHelpers.getField(activity,"credentials");
         previous.close();
         CredentialFixture fixture = new CredentialFixture(activity);
@@ -103,8 +128,118 @@ public class DesktopActivityTest {
                 ReflectionHelpers.setField(activity,"password",lease);
                 ReflectionHelpers.setField(activity,"saveRequested",save);
             });
-        ReflectionHelpers.setField(activity,"proofSent",true);
         return fixture;
+    }
+
+    private static CredentialFixture afterProof(DesktopActivity activity, boolean saved) throws Exception {
+        CredentialFixture fixture = beforeProof(activity, saved);
+        ProofPipe pipe = new ProofPipe();
+        pipe.release.countDown();
+        write(activity, pipe);
+        awaitWrite(activity);
+        return fixture;
+    }
+
+    private static final class ProofPipe extends Process {
+        final CountDownLatch flushing = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        boolean failWrite, failFlush;
+        @Override public OutputStream getOutputStream() {
+            return new OutputStream() {
+                @Override public void write(int data) throws IOException {
+                    if (failWrite) throw new IOException();
+                }
+                @Override public void flush() throws IOException {
+                    flushing.countDown();
+                    try {
+                        if (!release.await(5, TimeUnit.SECONDS) || failFlush) throw new IOException();
+                    } catch (InterruptedException cancelled) {
+                        throw new IOException();
+                    }
+                }
+            };
+        }
+        @Override public void destroy() { release.countDown(); }
+        @Override public InputStream getInputStream() { throw new AssertionError(); }
+        @Override public InputStream getErrorStream() { throw new AssertionError(); }
+        @Override public int waitFor() { throw new AssertionError(); }
+        @Override public int exitValue() { throw new AssertionError(); }
+    }
+
+    private static void write(DesktopActivity activity, ProofPipe pipe) {
+        ReflectionHelpers.setField(activity, "ssh", pipe);
+        ReflectionHelpers.callInstanceMethod(activity, "writeSignal",
+            ReflectionHelpers.ClassParameter.from(String.class, "synthetic-proof"));
+    }
+
+    private static void awaitWrite(DesktopActivity activity) throws Exception {
+        ExecutorService worker = ReflectionHelpers.getField(activity, "signals");
+        worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
+    }
+
+    private static void queueResult(DesktopActivity activity, boolean reject) throws Exception {
+        // Force the SSH reader to return before the main looper processes this result.
+        FutureTask<Boolean> record = new FutureTask<>(() -> activity.handleMacLine(
+            reject ? "VG-ERROR 1 PASSWORD_REJECTED" : "VG-STATUS 1 AUTHENTICATED", false));
+        new Thread(record).start();
+        record.get(5, TimeUnit.SECONDS);
+    }
+
+    @Test public void earlyAndBlockedResultsDoNotBecomeEligibleWhenUiRunsAfterFlush() throws Exception {
+        for (boolean reject : new boolean[]{false, true}) {
+            for (boolean blocked : new boolean[]{false, true}) {
+                try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
+                    DesktopActivity activity = owner.get();
+                    CredentialFixture fixture = beforeProof(activity, reject);
+                    ProofPipe pipe = new ProofPipe();
+                    if (blocked) {
+                        write(activity, pipe);
+                        assertTrue(pipe.flushing.await(5, TimeUnit.SECONDS));
+                    }
+                    queueResult(activity, reject);
+                    if (!blocked) write(activity, pipe);
+                    pipe.release.countDown();
+                    awaitWrite(activity);
+                    shadowOf(Looper.getMainLooper()).idle();
+                    assertEquals(reject ? VALID : MISSING, fixture.vault.status(WEB));
+                    fixture.vault.delete(WEB);
+                }
+            }
+        }
+    }
+
+    @Test public void failedProofWritesAndFlushesNeverAuthorizeAResult() throws Exception {
+        for (boolean reject : new boolean[]{false,true}) {
+            for (boolean flush : new boolean[]{false,true}) {
+                try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
+                    DesktopActivity activity = owner.get();
+                    CredentialFixture fixture = beforeProof(activity, reject);
+                    ProofPipe pipe = new ProofPipe();
+                    pipe.failWrite = !flush;
+                    pipe.failFlush = flush;
+                    pipe.release.countDown();
+                    write(activity, pipe);
+                    awaitWrite(activity);
+                    macLine(activity, reject ? "VG-ERROR 1 PASSWORD_REJECTED" : "VG-STATUS 1 AUTHENTICATED");
+                    assertEquals(reject ? VALID : MISSING, fixture.vault.status(WEB));
+                    fixture.vault.delete(WEB);
+                }
+            }
+        }
+    }
+
+    @Test public void queuedResultCannotApplyToAnotherCredentialGeneration() throws Exception {
+        for (boolean reject : new boolean[]{false,true}) {
+            try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
+                DesktopActivity activity = owner.get();
+                afterProof(activity, reject);
+                queueResult(activity, reject);
+                CredentialFixture current = afterProof(activity, reject);
+                shadowOf(Looper.getMainLooper()).idle();
+                assertEquals(reject ? VALID : MISSING, current.vault.status(WEB));
+                current.vault.delete(WEB);
+            }
+        }
     }
 
     @Test public void onlyTypedRejectionAfterProofStalesTheSavedCredential() throws Exception {
@@ -331,7 +466,7 @@ public class DesktopActivityTest {
         try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
             DesktopActivity activity = controller.get();
             macLine(activity, "VG-SSH");
-            ReflectionHelpers.setField(activity, "proofSent", true);
+            afterProof(activity, false);
             macLine(activity, record);
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(130));
 
@@ -346,7 +481,7 @@ public class DesktopActivityTest {
             DesktopActivity activity = controller.get();
             macLine(activity, "VG-SSH");
             // Represent the proof already sent by the SSH handshake, without opening a live session.
-            ReflectionHelpers.setField(activity, "proofSent", true);
+            afterProof(activity, false);
             ReflectionHelpers.setField(activity, "pairingCode", "123456");
             macLine(activity, "VG-VERIFIED");
             assertTrue(labels(activity).stream().anyMatch(text -> text.contains("配对码 123456")));

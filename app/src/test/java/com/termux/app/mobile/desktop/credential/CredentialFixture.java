@@ -20,13 +20,19 @@ public final class CredentialFixture {
     public final DesktopCredentialRepository vault;
     public DesktopCredentialUnlock.Completion confirmation;
     public DesktopCredentialController.Failure error;
+    public boolean legacy;
+    public DesktopCredentialUnlock.Prompt host;
 
     public CredentialFixture(Activity activity) {
         shadowOf(activity.getSystemService(KeyguardManager.class)).setIsDeviceSecure(true);
         vault = new DesktopCredentialRepository(activity, new DesktopCredentialCrypto(activity,
             (spec, create) -> new SecretKeySpec(new byte[32], "AES")));
         controller = new DesktopCredentialController(activity, vault, new DesktopCredentialUnlock(
-            (host, signal, done) -> confirmation = done), Runnable::run, failure -> error = failure);
+            (prompt, signal, done) -> {
+                confirmation = done;
+                host = prompt;
+                if (legacy) prompt.confirmCredential(new android.content.Intent("test.confirm"));
+            }), Runnable::run, failure -> error = failure);
     }
 
     public void seed(DesktopCredentialScope scope) {

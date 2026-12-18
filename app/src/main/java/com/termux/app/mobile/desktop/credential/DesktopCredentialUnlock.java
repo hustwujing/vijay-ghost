@@ -87,6 +87,12 @@ public final class DesktopCredentialUnlock implements AutoCloseable {
         }
     }
 
+    /** Only API 24–29 launches a separate system Activity for confirmation. */
+    boolean awaitingDeviceCredential() {
+        requireMainThread();
+        return active != null && active.credentialRequest != 0 && active.pending != null;
+    }
+
     @Override public void close() {
         requireMainThread();
         if (active != null) active.end(Failure.CANCELLED);

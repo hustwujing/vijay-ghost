@@ -196,6 +196,73 @@ public class VncActivityTest {
         assertEquals(MISSING, fixture.vault.status(ARD));
     }
 
+    private void enterManual() {
+        send("credential-request:ARD");
+        View form = prompt();
+        ((CheckBox)form.findViewWithTag("desktop_save")).setChecked(true);
+        ((EditText)form.findViewWithTag("desktop_password")).setText("sample");
+        submit();
+    }
+
+    @Test public void backgroundRevokesManualLeaseAndLateAcceptanceCannotReplace() {
+        open();
+        fixture.seed(ARD);
+        fixture.vault.markRejected(ARD);
+        enterManual();
+        fixture.confirm();
+        DesktopCredentialLease lease = ReflectionHelpers.getField(owner.get(), "password");
+        char[] owned = ReflectionHelpers.getField(lease, "password");
+        owner.pause();
+        assertTrue(java.util.Arrays.equals(owned, new char[owned.length]));
+        assertThrows(IllegalStateException.class, lease::copy);
+        owner.resume();
+        send("credential-accepted");
+        assertEquals(NEEDS_UPDATE, fixture.vault.status(ARD));
+    }
+
+    @Test public void systemCredentialActivityCanReturnToManualSaveBeforeSubmission() {
+        open();
+        fixture.legacy = true;
+        enterManual();
+        int code = shadowOf(owner.get()).getNextStartedActivityForResult().requestCode;
+        owner.pause().stop();
+        fixture.host.onActivityResult(code, android.app.Activity.RESULT_OK, null);
+        assertTrue(ports[1].getReceivedMessages().isEmpty());
+        owner.restart().start().resume();
+        assertEquals(1, ports[1].getReceivedMessages().size());
+        send("credential-accepted");
+        assertEquals(VALID, fixture.vault.status(ARD));
+    }
+
+    @Test public void noUndoOrDialogReferencesAfterSubmitCancelDismissOrTransportStop() {
+        for (String exit : new String[]{"submit","cancel","dismiss","stop","pause","finish"}) {
+            open();
+            send("credential-request:ARD");
+            View form = prompt();
+            DesktopCredentialPrompt prompt = ReflectionHelpers.getField(owner.get(), "prompt");
+            EditText password = form.findViewWithTag("desktop_password");
+            password.append("sample");
+            android.text.Editable previous = password.getText();
+            switch (exit) {
+                case "submit": submit(); break;
+                case "cancel": ShadowAlertDialog.getLatestAlertDialog().cancel(); break;
+                case "dismiss": ShadowAlertDialog.getLatestAlertDialog().dismiss(); break;
+                case "pause": owner.pause(); break;
+                case "finish": owner.get().finish(); break;
+                default: send("stop");
+            }
+            shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertTrue(previous != password.getText());
+            password.onTextContextMenuItem(android.R.id.undo);
+            assertEquals(0, password.length());
+            for (String field : new String[]{"input","account","dialog"}) {
+                assertTrue(ReflectionHelpers.getField(prompt, field) == null);
+            }
+            owner.close();
+            owner = null;
+        }
+    }
+
     @Test public void cancelledUnlockPreservesRecordAndNeverSendsPassword() {
         open();
         fixture.seed(ARD);

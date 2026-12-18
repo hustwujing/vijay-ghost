@@ -50,6 +50,7 @@ public final class VncActivity extends Activity {
     private DesktopCredentialScope scope;
     private DesktopCredentialLease password;
     private boolean saveRequested;
+    private boolean paused, authenticated;
     private final Runnable timeout = () -> error("TIMEOUT");
 
     @Override protected void onCreate(Bundle state) {
@@ -153,6 +154,7 @@ public final class VncActivity extends Activity {
             case "credential-request:VNC": request(machine, MacAuth.VNC); break;
             case "credential-accepted":
                 if (password != null) {
+                    authenticated = true;
                     credentials.authenticationSucceeded(scope, password, saveRequested);
                     password = null;
                 }
@@ -176,6 +178,7 @@ public final class VncActivity extends Activity {
 
     private void request(ConnectionShortcut machine, MacAuth auth) {
         if (!started || scope != null) return;
+        if (paused) { error("CANCELLED"); return; }
         ui.removeCallbacks(timeout);
         ui.postDelayed(timeout, 120000);
         scope = DesktopCredentialScope.from(machine, DesktopCredentialType.MAC_LOGIN, auth);
@@ -322,6 +325,30 @@ public final class VncActivity extends Activity {
         if(tunnel!=null)tunnel.destroy();
         io.shutdownNow();
         outgoing.clear();
+    }
+
+    @Override protected void onPause() {
+        paused = true;
+        // The legacy system credential Activity must be able to return its result.
+        // An already submitted credential never survives backgrounding.
+        if (!closed && scope != null && !authenticated && !credentials.awaitingDeviceCredential()) {
+            shutdown();
+            if (port != null) {
+                try { port.postMessage(new WebMessage("error:CANCELLED")); }
+                catch (IllegalStateException disconnected) { /* Already closed. */ }
+            }
+        }
+        super.onPause();
+    }
+
+    @Override protected void onResume() {
+        paused = false;
+        super.onResume();
+    }
+
+    @Override public void finish() {
+        if (!closed) shutdown();
+        super.finish();
     }
 
     @Override protected void onDestroy() {

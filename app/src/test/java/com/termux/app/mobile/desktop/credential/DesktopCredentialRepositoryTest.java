@@ -237,6 +237,42 @@ public class DesktopCredentialRepositoryTest {
         assertRecord(OTHER, VALID, "sealed3");
     }
 
+    @Test public void independentVncIgnoresUsernameButNotHostOrScheme() {
+        DesktopCredentialScope original = DesktopCredentialScope.from(MACHINE, MAC_LOGIN, VNC);
+        ConnectionShortcut renamed = new ConnectionShortcut(ID, "Home", HOST, "different");
+        DesktopCredentialScope renamedVnc = DesktopCredentialScope.from(renamed, MAC_LOGIN, VNC);
+        assertEquals(original.id(), renamedVnc.id());
+        assertEquals(original.id(), new DesktopCredentialScope(ID, HOST, null, MAC_LOGIN, VNC).id());
+        assertNotEquals(original.id(), MAC.id());
+        assertNotEquals(original.id(), new DesktopCredentialScope(ID, "other", null, MAC_LOGIN, VNC).id());
+        saveAll();
+        assertTrue(save(original, '4'));
+        assertTrue(repository.onShortcutChanged(MACHINE, renamed));
+        assertTrue(repository.onShortcutChanged(renamed, MACHINE, VNC, VNC));
+        restart();
+        assertRecord(renamedVnc, VALID, "sealed4");
+        assertTrue(repository.onShortcutChanged(MACHINE, MACHINE, VNC, ARD));
+        assertRecord(original, MISSING, null);
+        assertRecord(WEB, VALID, "sealed1");
+        assertTrue(save(original, '4'));
+        assertTrue(repository.onShortcutChanged(MACHINE, new ConnectionShortcut(ID, "Home", "other", USER)));
+        assertCleared();
+        assertRecord(original, MISSING, null);
+    }
+
+    @Test public void malformedMatchingSlotCannotBeUsedOrSilentlyReplaced() {
+        for (String bad : new String[]{"", "malformed", WEB.id(), WEB.id()+":VALID", WEB.id()+":VALID:",
+                WEB.id()+":INVALID:opaque", WEB.id()+":NEEDS_UPDATE:", WEB.id()+":VALID:too:many"}) {
+            preferences.memory.put(WEB.storageKey(), bad);
+            assertEquals(RECOVERY_REQUIRED, repository.status(WEB));
+            assertTrue(repository.readCiphertext(WEB) == null);
+            assertFalse(repository.markRejected(WEB));
+            assertFalse(save(WEB, '1'));
+            assertTrue(bad.equals(preferences.memory.get(WEB.storageKey())));
+            assertEquals(0, preferences.commits);
+        }
+    }
+
     @Test public void changedAuthClearsOnlyMac() {
         saveAll();
         assertRecord(new DesktopCredentialScope(ID, HOST, USER, MAC_LOGIN, ARD), VALID, "sealed2");

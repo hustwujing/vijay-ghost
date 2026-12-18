@@ -81,20 +81,20 @@ def handshake(page):
     assert read(page)==b'RFB 003.008\n'
 
 
-def challenge(page, secret=SECRET):
+def challenge(page, extra=b''):
     handshake(page)
     send(page,bytes([2,1,2]))
     assert read(page)==bytes([2])
-    send(page,CHALLENGE)
+    send(page,CHALLENGE+extra)
     wait(page,"rx.includes('credential-request:VNC')")
     assert page.locator("form").count()==0
-    send(page,'credential:VNC:'+secret)
+    send(page,'credential:VNC:'+SECRET)
     answer=read(page)
     expected=DES.new(bytes(int(f'{b:08b}'[::-1],2) for b in SECRET.encode()),DES.MODE_ECB).encrypt(CHALLENGE)
-    assert (answer==expected)==(secret==SECRET)
+    assert answer==expected
 
 
-def apple_challenge(page):
+def apple_challenge(page, extra=b''):
     handshake(page)
     # Password-only VNC is offered first. ARD should still be preferred.
     send(page,bytes([3,2]))
@@ -103,7 +103,7 @@ def apple_challenge(page):
     # Synthetic server parameters. No connection to a real Mac or credentials.
     from Crypto.Util.number import getPrime
     prime=getPrime(512)
-    send(page,struct.pack(">HH",2,64)+prime.to_bytes(64,'big')+pow(2,1234567,prime).to_bytes(64,'big'))
+    send(page,struct.pack(">HH",2,64)+prime.to_bytes(64,'big')+pow(2,1234567,prime).to_bytes(64,'big')+extra)
     wait(page,"rx.includes('credential-request:ARD')")
     send(page,'credential:ARD:'+ACCOUNT+'\n'+APPLE_SECRET)
     response=read(page)
@@ -178,6 +178,28 @@ def connected(browser,mode,apple=False):
 if __name__=='__main__':
     with sync_playwright() as pw:
         browser=pw.chromium.launch(channel="chrome")
+        for auth in (challenge,apple_challenge):
+            for early in (struct.pack(">I",0),struct.pack(">I",1),b'\x00'):
+                page=viewer(browser,'view')
+                auth(page,extra=early)
+                # The response has now been sent. Even a partial status queued
+                # before that transition must invalidate this exchange.
+                send(page,bytes(4-len(early))+b'\x00')
+                wait(page,"rx.includes('stop') || rx.includes('credential-accepted')")
+                assert page.evaluate("document.querySelector('#code').textContent.endsWith('PROTOCOL')")
+                assert_result(page,None)
+                close(page)
+            page=viewer(browser,'view')
+            auth(page)
+            page.evaluate("rx.length=0")
+            send(page,bytes(3))
+            wait(page,"rx.includes('ack')")
+            assert_result(page,None)
+            send(page,bytes([1]))
+            wait(page,"rx.includes('stop')")
+            assert_result(page,'credential-rejected')
+            close(page)
+        print("Premature VNC and ARD results refused, fragmented rejections recognized")
         connected(browser,'control',apple=True)
         print("ARD preference, username, encrypted response and first frame passed")
         for mode in ('view','control'):
@@ -250,7 +272,7 @@ if __name__=='__main__':
         wait(page,"rx.includes('credential-request:ARD')")
         # Even with an incomplete ARD challenge, disposal drops the plaintext.
         send(page,'credential:ARD:'+ACCOUNT+'\n'+APPLE_SECRET)
-        wait(page,"submitted")
+        wait(page,"Object.hasOwn(rfb._rfbCredentials,'password')")
         send(page,'dispose')
         wait(page,"ended")
         assert_result(page,None)

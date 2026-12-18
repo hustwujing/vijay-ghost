@@ -42,7 +42,9 @@ public final class DesktopActivity extends Activity {
     private DesktopCredentialController credentials;
     private DesktopCredentialPrompt prompt;
     private DesktopCredentialScope scope;
-    private DesktopCredentialLease password;
+    private volatile DesktopCredentialLease password;
+    // One volatile publication after SSH flush. The lease identity is the attempt generation.
+    private volatile DesktopCredentialLease submittedProof;
     private boolean saveRequested;
     private boolean waitingForChallenge;
     private boolean macAuthenticated;
@@ -162,13 +164,21 @@ public final class DesktopActivity extends Activity {
 
     /** Dispatch a signaling record. True stops the SSH read loop after a terminal response. */
     boolean handleMacLine(String line, boolean control) throws Exception {
+        // Capture eligibility on the reader thread. The UI may run after a later flush.
+        DesktopCredentialLease submitted = submittedProof;
         Event event = DesktopStatusProtocol.parse(line);
         switch (event.kind) {
             case STAGE:
-                runOnUiThread(() -> showMacStage(event.stage));
+                runOnUiThread(() -> {
+                    if (event.stage == Stage.AUTHENTICATED && !proofResult(submitted, true)) return;
+                    showMacStage(event.stage);
+                });
                 return false;
             case FAILURE:
-                runOnUiThread(() -> fail(event.failure));
+                runOnUiThread(() -> {
+                    if (event.failure == Failure.PASSWORD_REJECTED && !proofResult(submitted, false)) return;
+                    fail(event.failure);
+                });
                 return true;
             case UNSUPPORTED:
                 runOnUiThread(() -> {
@@ -179,7 +189,7 @@ public final class DesktopActivity extends Activity {
                 return true;
             case OFFER:
                 // VG1 is the retained offer format for the compatibility release.
-                if (!proofSent) {
+                if (submitted == null) {
                     runOnUiThread(() -> fail("VERSION", "Mac 端需要更新，请安装支持连接密码的版本。"));
                     return true;
                 }
@@ -201,7 +211,7 @@ public final class DesktopActivity extends Activity {
                     return false;
                 }
                 // Malformed protocol records must not trigger the SSH diagnostic heuristics.
-                if (line.startsWith("VG-") || line.startsWith("ERROR ")) return handleLegacyMacLine(line);
+                if (line.startsWith("VG-") || line.startsWith("ERROR ")) return handleLegacyMacLine(line, submitted != null);
                 if (line.contains("Host key verification failed") || line.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")) {
                     runOnUiThread(() -> fail(Failure.HOST_KEY_REJECTED));
                     return true;
@@ -214,15 +224,23 @@ public final class DesktopActivity extends Activity {
         }
     }
 
+    private boolean proofResult(DesktopCredentialLease submitted, boolean accepted) {
+        if (closed) return false;
+        if (password == null) return true;
+        if (submitted == null) {
+            fail("PROTOCOL", "Mac 在密码证明发送完成前返回了验证结果，请重新连接。");
+            return false;
+        }
+        if (submitted != password || submitted != submittedProof) return false;
+        if (accepted) credentials.authenticationSucceeded(scope, submitted, saveRequested);
+        else credentials.authenticationRejected(scope, submitted);
+        password = null;
+        return true;
+    }
+
     private void showMacStage(Stage stage) {
         if (closed) return;
-        if (stage == Stage.AUTHENTICATED) {
-            macAuthenticated = true;
-            if (proofSent && password != null) {
-                credentials.authenticationSucceeded(scope, password, saveRequested);
-                password = null;
-            }
-        }
+        if (stage == Stage.AUTHENTICATED) macAuthenticated = true;
         if (stage == Stage.DEVICE_ENROLLED) deviceEnrolled = true;
         Step previous = progress.current;
         progress.showStage(stage);
@@ -233,7 +251,7 @@ public final class DesktopActivity extends Activity {
         }
     }
 
-    private boolean handleLegacyMacLine(String line) {
+    private boolean handleLegacyMacLine(String line, boolean proofSent) {
         // Preserve pre-status records for one release. Legacy errors have their own diagnostic codes.
         if ("VG-WAIT".equals(line)) {
             runOnUiThread(() -> {
@@ -257,7 +275,6 @@ public final class DesktopActivity extends Activity {
         return false;
     }
 
-    private volatile boolean proofSent;
     private String pairingCode;
 
     private void requestPassword(ConnectionShortcut machine, boolean control) {
@@ -291,10 +308,9 @@ public final class DesktopActivity extends Activity {
                 copy = lease.copy();
                 DesktopIdentity.Proof proof=DesktopIdentity.sign(identity,challenge,control,copy);
                 ui.post(()->{
-                    if(closed)return;
+                    if (closed || lease != password) return;
                     pairingCode=proof.code;
                     progress.hint("正在等待 Mac 返回密码验证结果…");
-                    proofSent=true;
                     writeSignal(proof.response);
                 });
             } catch(Exception invalid){
@@ -410,12 +426,17 @@ public final class DesktopActivity extends Activity {
 
     private void writeSignal(String line) {
         boolean mediaAnswer = answered;
+        Process connection = ssh;
+        DesktopCredentialLease proof = mediaAnswer ? null : password;
         signals.execute(() -> {
+            if (closed || connection != ssh || (!mediaAnswer && proof != password)) return;
             try {
-                OutputStream out = ssh.getOutputStream();
+                OutputStream out = connection.getOutputStream();
                 out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
                 out.flush();
-                if (mediaAnswer) ui.post(() -> {
+                if (!mediaAnswer) {
+                    if (!closed && connection == ssh && proof == password) submittedProof = proof;
+                } else ui.post(() -> {
                     if (!closed && progress.current == Step.MEDIA) scheduleTimeout();
                 });
             } catch (IOException error) { ui.post(() -> fail("WRITE","连接信息未能发送到 Mac，请重试。")); }
@@ -430,14 +451,13 @@ public final class DesktopActivity extends Activity {
 
     private void fail(Failure failure) {
         if (closed) return;
-        if (failure == Failure.PASSWORD_REJECTED && proofSent && password != null)
-            credentials.authenticationRejected(scope, password);
         closeSession();
         progress.failure(this, failure);
     }
 
     private void closeSession() {
         closed = true;
+        submittedProof = null;
         if (prompt != null) prompt.close();
         if (credentials != null) credentials.close();
         password = null;
@@ -451,6 +471,11 @@ public final class DesktopActivity extends Activity {
             viewer.stopLoading();
             viewer.destroy();
         }
+    }
+
+    @Override public void finish() {
+        if (!closed) closeSession();
+        super.finish();
     }
 
     @Override protected void onDestroy() {

@@ -23,15 +23,18 @@ public final class DesktopCredentialScope {
 
     public DesktopCredentialScope(String shortcutId, String host, String user, DesktopCredentialType type,
                                   MacAuth auth) {
+        boolean needsAccount = type == MAC_LOGIN && auth == MacAuth.ARD;
         if (shortcutId == null || !shortcutId.matches("[A-Za-z0-9._-]{1,64}") ||
             host == null || !host.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,252}") ||
-            type == null || (type == MAC_LOGIN && (auth == null || user == null ||
-                !user.matches("[A-Za-z0-9._-]{1,64}")))) {
+            type == null || (type == MAC_LOGIN && auth == null) ||
+            (needsAccount && (user == null || !user.matches("[A-Za-z0-9._-]{1,64}")))) {
             throw new IllegalArgumentException("Invalid desktop credential scope");
         }
         this.type = type;
         key = storageKey(shortcutId, type);
-        id = type == MAC_LOGIN ? digest(key, host, user, auth.name()) : digest(key, host);
+        if (type != MAC_LOGIN) id = digest(key, host);
+        else if (auth == MacAuth.VNC) id = digest(key, host, auth.name());
+        else id = digest(key, host, user, auth.name());
     }
 
     public static DesktopCredentialScope from(ConnectionShortcut shortcut, DesktopCredentialType type,
@@ -44,7 +47,7 @@ public final class DesktopCredentialScope {
 
     public DesktopCredentialType type() { return type; }
 
-    /** Canonical identity for associated data, including the account and auth method only for Mac login. */
+    /** Canonical identity for associated data, including the account only for ARD. */
     public String id() { return id; }
 
     String storageKey() { return key; }

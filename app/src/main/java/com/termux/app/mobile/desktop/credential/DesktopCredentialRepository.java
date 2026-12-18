@@ -136,7 +136,7 @@ public final class DesktopCredentialRepository {
             throws GeneralSecurityException {
         if (password == null || password.length == 0) return false;
         synchronized (guard) {
-            if (!recover() || !matches(scope, expected)) return false;
+            if (!recover() || !matches(scope, expected) || status(scope) == RECOVERY_REQUIRED) return false;
             String ciphertext;
             char[] copy = password.clone();
             try {
@@ -157,8 +157,8 @@ public final class DesktopCredentialRepository {
         synchronized (guard) {
             if (expected != null && (!recover() || !matches(scope, expected))) return false;
             Record record = read(scope);
-            return record != null && (record.status == NEEDS_UPDATE ||
-                write(scope, NEEDS_UPDATE, record.ciphertext));
+            if (record == null || record.status == RECOVERY_REQUIRED) return false;
+            return record.status == NEEDS_UPDATE || write(scope, NEEDS_UPDATE, record.ciphertext);
         }
     }
 
@@ -179,10 +179,11 @@ public final class DesktopCredentialRepository {
             !old.getId().equals(updated.getId()) || !old.getHost().equals(updated.getHost())) {
             return onShortcutDeleted(old);
         }
-        if (old.getUser().equals(updated.getUser()) && oldAuth == updatedAuth) return true;
-        synchronized (guard) {
-            return commit(Collections.singletonMap(DesktopCredentialScope.storageKey(old.getId(), MAC_LOGIN), null));
-        }
+        if (oldAuth != updatedAuth) return delete(DesktopCredentialScope.from(old, MAC_LOGIN, oldAuth));
+        // Editing the SSH account invalidates only a matching ARD account. An
+        // independent password may occupy the same slot even if auth is unknown.
+        return old.getUser().equals(updated.getUser()) ||
+            delete(DesktopCredentialScope.from(old, MAC_LOGIN, MacAuth.ARD));
     }
 
     public boolean onShortcutDeleted(ConnectionShortcut old) {
@@ -205,11 +206,16 @@ public final class DesktopCredentialRepository {
 
     private static Record parse(DesktopCredentialScope scope, String value) {
         if (value == null) return null;
-        String[] parts = value.split(":", 3);
-        if (parts.length != 3 || !scope.id().equals(parts[0]) || parts[2].isEmpty()) return null;
-        if (VALID.name().equals(parts[1])) return new Record(VALID, parts[2]);
-        if (NEEDS_UPDATE.name().equals(parts[1])) return new Record(NEEDS_UPDATE, parts[2]);
-        return null;
+        String[] parts = value.split(":", 4);
+        if (!scope.id().equals(parts[0])) {
+            // Only a well-formed different identity is evidence of a different scope.
+            return parts[0].matches("[0-9a-f]{64}") ? null : new Record(RECOVERY_REQUIRED, null);
+        }
+        if (parts.length == 3 && !parts[2].isEmpty()) {
+            if (VALID.name().equals(parts[1])) return new Record(VALID, parts[2]);
+            if (NEEDS_UPDATE.name().equals(parts[1])) return new Record(NEEDS_UPDATE, parts[2]);
+        }
+        return new Record(RECOVERY_REQUIRED, null);
     }
 
     private boolean write(DesktopCredentialScope scope, DesktopCredentialStatus status, String ciphertext) {

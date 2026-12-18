@@ -26,7 +26,7 @@ const errors = {
   QUEUE:'当前网络传输过慢，请重新连接。',
   TIMEOUT:'等待响应超时，请检查网络和 Mac 共享状态。'
 };
-let scheme, submitted=false;
+let scheme, provided=false, submitted=false;
 function clearCredentials(){
   if(!rfb)return;
   const credentials=rfb._rfbCredentials;
@@ -108,8 +108,19 @@ window.addEventListener('message',async event=>{
         // RFB 3.3 allows the server to pick the scheme.
         if(![2,30].includes(this._rfbAuthScheme)){stop('SCHEME');return false}
         if(ended)return false;
+        // noVNC 1.7 writes and flushes the response immediately before
+        // transitioning to SecurityResult, including the async ARD path.
+        if(this.ardPending){stop('PROTOCOL');return false}
         const result=super._negotiateAuthentication();
-        if(this._rfbInitState==='SecurityResult')clearCredentials();
+        if(this._rfbInitState==='SecurityResult'){
+          clearCredentials();
+          // Even a single queued byte predates the response we just sent.
+          if(!provided || !this._sock.rQwait('premature security result',1)){
+            stop('PROTOCOL');
+            return false;
+          }
+          submitted=true;
+        }
         return result;
       }
       _handleSecurityResult(){
@@ -130,9 +141,10 @@ window.addEventListener('message',async event=>{
         return false;
       }
       async _negotiateARDAuthAsync(...args){
+        this.ardPending=true;
         try{await super._negotiateARDAuthAsync(...args)}
         catch(e){stop('PROTOCOL')}
-        finally{if(ended)clearCredentials()}
+        finally{this.ardPending=false;if(ended)clearCredentials()}
       }
       _handleDataRect(){
         const complete=super._handleDataRect();
@@ -177,11 +189,11 @@ window.addEventListener('message',async event=>{
       if(data==='dispose'){stop('CLOSED');return}
       if(data.startsWith('credential:')){
         const prefix='credential:'+scheme+':';
-        if(!scheme || submitted || rfb._rfbInitState!=='Authentication' ||
+        if(!scheme || provided || rfb._rfbInitState!=='Authentication' ||
            !data.startsWith(prefix)){stop('PROTOCOL');return}
         const split=scheme==='ARD'?data.indexOf('\n',prefix.length):prefix.length-1;
         if((scheme==='ARD' && split<=prefix.length) || split+1>=data.length){stop('PROTOCOL');return}
-        submitted=true;
+        provided=true;
         $('note').textContent='正在验证…';
         try{
           const credentials={password:data.slice(split+1)};

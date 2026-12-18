@@ -87,6 +87,7 @@ public final class DesktopCredentialController implements AutoCloseable {
             owner.runOnUiThread(() -> {
                 if (!waiting()) return;
                 if (state == null) { fail(Failure.STORAGE); return; }
+                if (state.status == RECOVERY_REQUIRED) { fail(Failure.RECOVERY); return; }
                 snapshot = state;
                 if (state.status == VALID) {
                     authorize(sessionId);
@@ -217,6 +218,10 @@ public final class DesktopCredentialController implements AutoCloseable {
         owner.runOnUiThread(() -> {
             if (!owner.isFinishing() && !owner.isDestroyed()) writeFailure.accept(failure);
         });
+    }
+
+    public boolean awaitingDeviceCredential() {
+        return gate.awaitingDeviceCredential();
     }
 
     @Override public void close() {

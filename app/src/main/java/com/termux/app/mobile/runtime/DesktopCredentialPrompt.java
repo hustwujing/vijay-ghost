@@ -31,6 +31,7 @@ final class DesktopCredentialPrompt implements DesktopCredentialController.Promp
     private final MacAuth auth;
     private AlertDialog dialog;
     private EditText input, account;
+    private TextWatcher accountWatcher;
     private String username;
 
     DesktopCredentialPrompt(Activity owner, ConnectionShortcut machine, boolean control, MacAuth auth) {
@@ -76,14 +77,15 @@ final class DesktopCredentialPrompt implements DesktopCredentialController.Promp
         if (ard) {
             account = field("desktop_user", "Mac 用户名", false);
             account.setText(username);
-            account.addTextChangedListener(new TextWatcher() {
+            accountWatcher = new TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
                 @Override public void onTextChanged(CharSequence text, int start, int before, int count) {}
                 @Override public void afterTextChanged(Editable text) {
                     save.setEnabled(canSave && machine.getUser().contentEquals(text));
                     if (!save.isEnabled()) save.setChecked(false);
                 }
-            });
+            };
+            account.addTextChangedListener(accountWatcher);
             box.addView(account);
         }
         box.addView(input);
@@ -98,13 +100,14 @@ final class DesktopCredentialPrompt implements DesktopCredentialController.Promp
         dialog = new AlertDialog.Builder(owner)
             .setTitle(control ? "验证密码 · 申请控制" : "验证密码 · 仅查看")
             .setMessage(message).setView(box)
-            .setNegativeButton("取消", (d, w) -> { close(); entry.submit(null, false); })
+            .setNegativeButton("取消", null)
             .setOnCancelListener(d -> { close(); entry.submit(null, false); })
             .setPositiveButton("连接", null).create();
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
-        dialog.setOnDismissListener(d -> clear());
+        dialog.setOnDismissListener(d -> releaseFields());
         dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> dialog.cancel());
         input.setOnEditorActionListener((view, action, event) -> action == EditorInfo.IME_ACTION_GO &&
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick());
         input.requestFocus();
@@ -163,13 +166,32 @@ final class DesktopCredentialPrompt implements DesktopCredentialController.Promp
         }
     }
 
-    private void clear() {
-        if (input != null) input.getText().clear();
-        if (account != null) account.getText().clear();
+    private void releaseFields() {
+        // Replace the editable so neither its backing array nor its undo history
+        // remains attached to the dialog after submission or cancellation.
+        if (input != null) {
+            input.setOnEditorActionListener(null);
+            input.setText(null);
+            input = null;
+        }
+        if (account != null) {
+            account.removeTextChangedListener(accountWatcher);
+            accountWatcher = null;
+            account.setText(null);
+            account = null;
+        }
+        if (dialog != null) {
+            dialog.setOnCancelListener(null);
+            dialog.setOnDismissListener(null);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(null);
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(null);
+            dialog = null;
+        }
     }
 
     @Override public void close() {
-        clear();
-        if (dialog != null) dialog.dismiss();
+        AlertDialog current = dialog;
+        releaseFields();
+        if (current != null) current.dismiss();
     }
 }
