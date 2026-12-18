@@ -129,6 +129,8 @@ android {
         unitTests {
             includeAndroidResources = true
             all {
+                // Multi-SDK credential tests load several Robolectric android-all jars in one JVM.
+                maxHeapSize = "1g"
                 systemProperty "robolectric.dependency.repo.url", "https://maven.aliyun.com/repository/central"
             }
         }

@@ -2,6 +2,7 @@ package com.termux.app.mobile;
 
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import com.termux.BuildConfig;
 import com.termux.app.TermuxActivity;
@@ -14,8 +15,20 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
+import java.util.Arrays;
+
 @RunWith(RobolectricTestRunner.class) @Config(sdk=28)
 public class IndependentPackageTest {
+    @Test public void credentialVaultRequiresApi24BiometricPermissionAndDisabledBackup() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        ApplicationInfo app = context.getApplicationInfo();
+        Assert.assertEquals(24, app.minSdkVersion);
+        Assert.assertEquals(0, app.flags & ApplicationInfo.FLAG_ALLOW_BACKUP);
+        String[] permissions = context.getPackageManager().getPackageInfo(
+            context.getPackageName(), PackageManager.GET_PERMISSIONS).requestedPermissions;
+        Assert.assertTrue(Arrays.asList(permissions).contains(android.Manifest.permission.USE_BIOMETRIC));
+    }
+
     @Test public void androidIdentityAndStorageAreIndependentFromTermux() throws Exception {
         Context context=RuntimeEnvironment.getApplication();
         Assert.assertEquals("com.vghost",context.getPackageName());
