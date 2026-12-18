@@ -36,6 +36,7 @@ function clearCredentials(){
   }
   rfb._rfbCredentials={};
 }
+let toolbar;
 let echo='', composing=false, paused=true, wantsInput=false, inputEpoch=0, pointerMask=0;
 function resetEcho(mask=true){
   echo='';
@@ -64,7 +65,7 @@ function stop(code) {
   submitted=acknowledged=false;
   clearCredentials();
   resetEcho();
-  $('tools').hidden=true;
+  toolbar?.stop();
   $('panel').hidden=false;
   document.querySelector('header').hidden=false;
   $('close').textContent='返回';
@@ -144,7 +145,7 @@ window.addEventListener('message',async event=>{
       pauseInput(){
         window.desktopControls?.reset();
         paused=true;
-        $('input').blur();
+        toolbar?.pause();
         resetEcho();
         // noVNC 1.7 detach cancels the long-press and two-touch timers but
         // retains tracked touches. Never reuse that recognizer on resume.
@@ -424,11 +425,6 @@ window.addEventListener('message',async event=>{
       input.focus();
     };
     $('screen').addEventListener('pointerdown',()=>resetEcho(),true);
-    $('keyboard').onclick=()=>{
-      $('typing').hidden=!$('typing').hidden;
-      if($('typing').hidden)resetEcho();
-      else input.focus();
-    };
     document.querySelectorAll('[data-key]').forEach(b=>b.onclick=()=>{
       special(Number(b.dataset.key));
       if(!$('typing').hidden)input.focus();
@@ -479,11 +475,29 @@ window.addEventListener('message',async event=>{
     };
     $('drag').onclick=()=>controls.setMode(controls.mode==='pan'?'trackpad':'pan');
     window.addEventListener('desktopchange',()=>$('drag').classList.toggle('selected',controls.mode==='pan'));
-    $('full').onclick=()=>{
-      const header=document.querySelector('header');
-      header.hidden=!header.hidden;
-      $('full').textContent=header.hidden?'还原':'全屏';
-    };
+    const symbols={Cmd:0xffeb,Option:0xffe9,Ctrl:0xffe3,Shift:0xffe1,
+      Backspace:0xff08,Enter:0xff0d,Escape:0xff1b,Tab:0xff09,Space:32,
+      Home:0xff50,Left:0xff51,Up:0xff52,Right:0xff53,Down:0xff54,
+      PageUp:0xff55,PageDown:0xff56,End:0xff57,Delete:0xffff};
+    toolbar=installDesktopToolbar({
+      controls,control:!readOnly,enabled:()=>live&&!paused&&!ended,
+      editor:$('typing'),exit:$('exit'),pan:$('drag'),clear:resetEcho,
+      shortcut(flags,key){
+        if(composing)return;
+        if(!flags.length&&key==='Backspace')return special(symbols.Backspace);
+        resetEcho(false);
+        const held=[];
+        try{
+          for(const flag of flags){
+            rfb.sendKey(symbols[flag],null,true);
+            held.push(symbols[flag]);
+          }
+          rfb.sendKey(symbols[key]??key.toLowerCase().charCodeAt(0),null);
+        }finally{
+          for(const code of held.reverse())rfb.sendKey(code,null,false);
+        }
+      }
+    });
     port.postMessage('start');
   }catch(e){stop('CLIENT')}
 },{once:true});
@@ -491,7 +505,7 @@ function showDesktop(){
   stage(5,'已连接');
   $('title').textContent='连接成功';
   $('panel').hidden=true;
-  $('tools').hidden=false;
+  toolbar.live();
   $('close').textContent='断开';
   live=true;
   port.postMessage('live');

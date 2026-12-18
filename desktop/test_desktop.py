@@ -61,6 +61,7 @@ with sync_playwright() as pw:
         page.route("https://desktop.invalid/",lambda route:route.fulfill(content_type="text/html; charset=utf-8",
             body=html.replace("__CONFIG__",json.dumps(config))))
         page.add_init_script("""{
+          window.DesktopPreferences={load:()=>'',save:v=>window.saved=v};
           const frame=HTMLVideoElement.prototype.requestVideoFrameCallback;
           HTMLVideoElement.prototype.requestVideoFrameCallback=function(cb){
             return frame.call(this,(...args)=>window.releaseFrame=()=>cb(...args))
@@ -82,12 +83,26 @@ with sync_playwright() as pw:
         assert signals.count("playing") == 1
         assert page.evaluate("desktopInput('resume-input',false)")
         assert page.evaluate("video.clientWidth===video.videoWidth && video.clientHeight===video.videoHeight")
+        assert page.locator('#guide').is_visible()
+        if os.environ.get('VG_TOOLBAR_SCREENSHOTS'):
+            page.screenshot(path=root/'.build/guide.png')
+        page.locator('#dismiss').click()
+        assert page.evaluate("saved")=="1,1,62,0,10"
+        button=page.locator('#launcher').bounding_box()
+        assert button['width']==button['height']==48
+        page.mouse.move(button['x']+24,button['y']+24)
+        page.mouse.down()
+        page.mouse.move(50,223,steps=4)
+        page.mouse.up()
+        assert page.evaluate("saved")=="1,0,25,0,10"
+        assert page.locator('#tools').is_hidden()
         original = page.locator("video").bounding_box()
         page.mouse.click(75, original['y']+84)
         events = page.evaluate("messages.splice(0)")
         assert len(events)==1 and events[0]["kind"]=="click"
         assert abs(events[0]["x"]-(75-original["x"])/original["width"]) < .005
         assert abs(events[0]["y"]-84/original["height"]) < .005
+        page.locator("#launcher").click()
         page.locator("#fit").click()
         assert page.evaluate("fit")
         box = page.locator("video").bounding_box()
@@ -97,7 +112,7 @@ with sync_playwright() as pw:
         page.mouse.down()
         page.evaluate("desktopInput('pause-input')")
         page.evaluate("desktopInput('clear-input')")
-        page.locator('[data-key="Enter"]').click()
+        page.locator('[data-key="Enter"]').evaluate('b=>b.click()')
         assert page.evaluate("desktopInput('resume-input')") is True
         page.mouse.up()
         assert not page.evaluate("window.messages")
@@ -108,8 +123,13 @@ with sync_playwright() as pw:
         page.mouse.down()
         page.mouse.move(x,y-30)
         page.mouse.up()
+        page.locator("#launcher").click()
+        if os.environ.get('VG_TOOLBAR_SCREENSHOTS'):
+            page.screenshot(path=root/'.build/toolbar.png')
         page.locator("#keyboard").click()
-        page.locator("input").fill("你好 Mac")
+        if os.environ.get('VG_TOOLBAR_SCREENSHOTS'):
+            page.screenshot(path=root/'.build/keys.png')
+        page.locator("form input").fill("你好 Mac")
         page.locator("form button").click()
         page.locator('[data-key="Enter"]').click()
         messages = page.evaluate("window.messages")
@@ -119,6 +139,20 @@ with sync_playwright() as pw:
         page.wait_for_timeout(6300)
         assert counts and all(set(c) == {"type","taps","keys","scrolls"} for c in counts), counts
         assert [sum(c[k] for c in counts) for k in ("taps","keys","scrolls")] == [3,2,1], counts
+        page.evaluate('messages.length=0')
+        page.set_viewport_size(dict(width=844,height=180))
+        page.wait_for_function("document.querySelector('#launcher').getBoundingClientRect().bottom<=document.querySelector('#keyDock').offsetTop")
+        assert page.locator('#keyDock').bounding_box()['height']<120
+        page.set_viewport_size(dict(width=390,height=844))
+        page.locator('[data-mod="Cmd"]').dblclick()
+        page.keyboard.press('Shift+z')
+        page.keyboard.press('c')
+        assert page.evaluate("messages.splice(0)")==[dict(kind="shortcut",value=v) for v in ["Cmd+Shift+Z","Cmd+C"]]
+        page.evaluate("desktopInput('pause-input');desktopInput('resume-input')")
+        assert page.locator('form input').is_hidden()
+        page.keyboard.press('Control+c')
+        assert page.evaluate("messages.splice(0)")==[dict(kind="shortcut",value="Ctrl+C")]
+        page.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
         print("Embedded video, coordinate mapping, right click, scroll, Chinese text and Enter passed")
         page.evaluate("""() => {
             messages.length=0;
@@ -147,6 +181,7 @@ with sync_playwright() as pw:
         page.wait_for_timeout(550)
         assert page.evaluate("desktopControls.geometry==='free' && messages.length===0")
         print("Relative pointer, double tap, right click, scroll, drag cancellation, zoom and pause passed")
+        page.locator("#launcher").click()
         page.locator("#details").click()
         assert signals[-1] == "details"
         page.evaluate("""() => {
