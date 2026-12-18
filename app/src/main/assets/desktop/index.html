@@ -78,7 +78,7 @@ function desktopInput(command,geometry){
   if(command==='clear-input'||command==='pause-input'){
     window.desktopControls?.reset();
     releasePointer();
-    if(command==='pause-input')paused=true;
+    if(command==='pause-input'){paused=true;stopSound()}
     toolbar?.pause();
     $('form input').blur();
     $('form input').value='';
@@ -229,7 +229,38 @@ if(config.embedded){
       $('#keyStrip').append(key);
   }
 }
-pc.ontrack=e=>video.srcObject=new MediaStream([e.track]);
+const soundPlayer=document.createElement('audio'), soundButton=document.createElement('button');
+soundPlayer.muted=true;
+let soundSequence=0, soundRequest=0;
+function stopSound(){
+  const notify=soundRequest;
+  soundRequest=0;
+  soundPlayer.muted=true;
+  soundPlayer.pause();
+  soundButton.textContent='开启 Mac 系统声音';
+  if(notify && channel?.readyState==='open')channel.send('audio:0');
+}
+stopSound();
+window.addEventListener('pagehide',stopSound);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stopSound()});
+soundButton.onclick=()=>{
+  if(soundRequest)return stopSound();
+  if(!displayEnabled())return;
+  const id=soundRequest=++soundSequence;
+  soundButton.textContent='取消 · 请在 Mac 菜单栏允许声音';
+  soundPlayer.muted=false;
+  soundPlayer.play().catch(()=>{if(soundRequest===id)stopSound()});
+  channel.send('audio:'+id);
+};
+soundPlayer.onplaying=()=>{if(soundRequest)soundButton.textContent='关闭 Mac 系统声音'};
+pc.ontrack=e=>{
+  if(e.track.kind==='video')video.srcObject=new MediaStream([e.track]);
+  else if(e.track.kind==='audio' && config.embedded && config.control){
+    soundPlayer.srcObject=new MediaStream([e.track]);
+    e.track.onended=stopSound;
+    $('#tools').append(soundButton);
+  }
+};
 let reported=false, frameReady=false, framePending=false;
 function reportPlaying(){
   if(!frameReady || reported || ended || iceFailed || (config.control && channel?.readyState!=='open'))return;
@@ -301,6 +332,7 @@ function displayMessage(value){
     toolbar.displays(+count,+index,i=>{
       if(!displayEnabled())return;
       desktopControls.reset();releasePointer();
+      stopSound();
       switching=token;
       channel.send('display:'+token+':'+i);
       setTimeout(()=>{if(switching===token&&!ended)stop('切换显示器超时，请重新连接。')},15000);
@@ -325,6 +357,7 @@ function desktopClipboard(value){
 }
 pc.ondatachannel=e=>{
   channel=e.channel;
+  channel.onclose=stopSound;
   channel.onopen=reportPlaying;
   reportPlaying();
   let latency, lastPing=0, fps, previous, sampling=false;
@@ -351,7 +384,9 @@ pc.ondatachannel=e=>{
   }
   channel.onmessage=m=>{
     if(typeof m.data!=='string')return;
-    if(m.data.startsWith('display:'))displayMessage(m.data.slice(8));
+    if(m.data.startsWith('audio:off:')){
+      if(m.data==='audio:off:'+soundRequest)stopSound();
+    }else if(m.data.startsWith('display:'))displayMessage(m.data.slice(8));
     else if(m.data.startsWith('clip:')){
       if(config.embedded && config.control && reported && !paused && !ended &&
          !iceFailed && m.data.length<=3010)post({type:'clipboard',value:m.data.slice(5)});

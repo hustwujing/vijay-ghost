@@ -27,6 +27,7 @@ import UserNotifications
     private let keychain = DesktopKeychainAccess()
     private var trustItem = NSMenuItem()
     private var trusted: [TrustedPhone] { keychain.trusted }
+    private var soundItem = NSMenuItem()
     private var connectionsItem = NSMenuItem()
     private var historyItem = NSMenuItem()
     private var history: [String] {
@@ -118,6 +119,7 @@ import UserNotifications
         let first = NSMenuItem()
         first.view = header
         menu.addItem(first)
+        soundItem = add("共享系统声音", "speaker.wave.2", #selector(toggleSound))
         connectionsItem = add("当前连接", "display.2", #selector(refreshLists))
         disconnectItem = add("断开全部连接", "stop.circle", #selector(disconnect))
         menu.addItem(.separator())
@@ -352,6 +354,40 @@ import UserNotifications
         entry.toolTip = hint
     }
 
+    private var soundPeer: DesktopSession? {
+        guard let id = sessions.controller, let peer = sessions.all[id],
+              sessions.acceptsInput(peer), allowControl, AXIsProcessTrusted(),
+              CGPreflightScreenCaptureAccess(), hub.inputBounds(for: peer) != nil else { return nil }
+        return peer
+    }
+
+    @objc private func toggleSound() {
+        guard let peer = soundPeer, let token = peer.sound.token,
+              soundItem.representedObject as? String == peer.id.uuidString + token else { return }
+        if peer.sound.active {
+            peer.sound.check(false)
+            refresh()
+            return
+        }
+        guard peer.sound.invalidate == nil else { return }
+        let context = LAContext()
+        peer.sound.invalidate = { context.invalidate() }
+        peer.inputDevice.release()
+        Task {
+            let reason = "仅本次向手机 \(peer.phone?.code ?? "") 共享 Mac 系统声音（包括其他应用的声音）"
+            let approved = try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            guard peer.sound.token == token else { return }
+            peer.sound.invalidate = nil
+            if approved == true, soundPeer === peer {
+                hub.approveSound(peer, token: token, eligible: true)
+            } else {
+                peer.sound.check(false)
+                hub.rejectSound(peer, token: token)
+            }
+            refresh()
+        }
+    }
+
     private func refresh() {
         diagnostics.refresh()
         let permissions = Permissions.current()
@@ -368,6 +404,16 @@ import UserNotifications
         let controlState = Indicator.control(requested:allowControl, screen:ready, accessibility:trusted)
         let live = sessions.all.values.filter { $0.connected && !$0.stopping }
         for peer in live where peer.control && !allowControl { peer.stop() }
+        soundItem.isHidden = true
+        for peer in live where peer.sound.token != nil {
+            peer.sound.check(ready && trusted && soundPeer === peer)
+            if let token = peer.sound.token {
+                soundItem.isHidden = false
+                soundItem.representedObject = peer.id.uuidString + token
+                soundItem.title = (peer.sound.active ? "停止共享系统声音 · " : "允许本次共享系统声音 · ") + (peer.phone?.code ?? "")
+                soundItem.isEnabled = peer.sound.invalidate == nil
+            }
+        }
         let hasController = live.contains(where: { $0.control })
         environment.stringValue = summary.environment
         if active {
@@ -796,6 +842,14 @@ import UserNotifications
 
     private func receive(_ input:Input, peer:DesktopSession, clipboard: DesktopClipboard?) {
         guard !peer.stopping else { return }
+        if input.kind == "audio", let token = input.value,
+           (1...9).contains(token.utf8.count), token.utf8.allSatisfy({ (48...57).contains($0) }) {
+            peer.sound.request(token, eligible: soundPeer === peer)
+            if token != "0", peer.sound.token == nil { hub.rejectSound(peer, token: token) }
+            refresh()
+            return
+        }
+        guard peer.sound.invalidate == nil else { return }
         if input.kind == "ready" {
             if !peer.connected { peer.diagnostics?.record(.info, .webrtc, .ready, stage: .connected) }
             peer.connected = true

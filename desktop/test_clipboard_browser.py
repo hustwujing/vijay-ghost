@@ -21,6 +21,7 @@ with sync_playwright() as pw:
     }""")
     assert page.get_by_text("当前连接暂不支持自动同步").is_visible()
     page.add_script_tag(content="""
+        const stopSound=()=>{};
         let switching=null,desktopControls={reset(){}},releasePointer=()=>{},
             video={requestVideoFrameCallback(fn){window.verify=fn}};
         let pc={},channel,config={embedded:true,control:true},reported=true,ended=false,paused=false,

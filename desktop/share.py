@@ -119,7 +119,7 @@ import asyncio
 
 try:
     import av
-    from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
+    from aiortc import AudioStreamTrack, RTCConfiguration, RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
     from aiortc.contrib.media import MediaPlayer
     from aiortc.codecs import vpx
 except Exception:
@@ -165,6 +165,52 @@ class Quality:
 TOKEN = r"[A-F0-9]{8}(?:-[A-F0-9]{4}){3}-[A-F0-9]{12}"
 
 
+class SystemAudio(AudioStreamTrack):
+    """20 ms mono PCM. Sleep while idle and never catch up with a stale burst."""
+    def __init__(self):
+        super().__init__()
+        self.pending = bytearray()
+        self.available = asyncio.Event()
+        self.token = None
+        self.pts = 0
+        self.last = self.updated = 0
+
+    def request(self, token):
+        self.pending.clear()
+        self.available.clear()
+        self.token = token
+
+    def feed(self, token, data):
+        if token != self.token:
+            return
+        now = time.monotonic()
+        if now - self.updated > .15:
+            self.pending.clear()
+        self.updated = now
+        self.pending.extend(data)
+        del self.pending[:-7680]
+        if len(self.pending) >= 1920:
+            self.available.set()
+
+    async def recv(self):
+        while True:
+            await self.available.wait()
+            await asyncio.sleep(max(0, self.last + .02 - time.monotonic()))
+            if time.monotonic() - self.updated > .15:
+                self.pending.clear()
+            if len(self.pending) < 1920:
+                self.available.clear()
+                continue
+            frame = av.AudioFrame(format="s16", layout="mono", samples=960)
+            frame.planes[0].update(bytes(self.pending[:1920]))
+            del self.pending[:1920]
+            frame.sample_rate = 48000
+            frame.pts, frame.time_base = self.pts, Fraction(1, 48000)
+            self.pts += 960
+            self.last = time.monotonic()
+            return frame
+
+
 class Screen(VideoStreamTrack):
     def __init__(self, reader, wire):
         super().__init__()
@@ -187,6 +233,17 @@ class Screen(VideoStreamTrack):
     async def read(self):
         while True:
             header = await frame_header(self.reader)
+            sound = re.fullmatch(rb"VG-AUDIO ([1-9][0-9]{0,8}) ([0-9]{1,4})\n", header)
+            if sound:
+                token, length = sound[1].decode(), int(sound[2])
+                if length > 8192 or length % 2 or not getattr(self, "audio", None):
+                    raise CaptureProtocolError("Invalid audio record")
+                if length:
+                    self.audio.feed(token, await asyncio.wait_for(self.reader.readexactly(length), 1))
+                elif token == self.audio.token:
+                    self.audio.request(None)
+                    self.sound_ended(token)
+                continue
             display = re.fullmatch(
                 rf"VG-DISPLAY (none|denied|list:{TOKEN}:[2-8]:[1-8]|start:{TOKEN})\n".encode(), header)
             if display:
@@ -494,6 +551,26 @@ async def main(args):
             print("发送尺寸", track.size or "随主屏调整", "自适应", flush=True)
         channel = pc.createDataChannel("desktop")
 
+        sound = SystemAudio() if args.stdio and args.control and capture is not None else None
+        last_request = 0
+        if sound:
+            track.audio = sound
+            pc.addTrack(sound)
+
+            def sound_ended(token):
+                if channel.readyState == "open":
+                    channel.send("audio:off:" + token)
+            track.sound_ended = sound_ended
+
+        def request_sound(token):
+            if not sound or capture.is_closing():
+                return
+            sound.request(None if token == "0" else token)
+            if capture.transport.get_write_buffer_size() >= 108192:
+                stop.set()
+                return
+            capture.write((json.dumps(dict(kind="audio", value=token)) + "\n").encode())
+
         if args.control and capture is not None:
             def clipboard(data):
                 if channel.readyState == "open" and (data == "0:0:-" or channel.bufferedAmount < 8192):
@@ -516,10 +593,12 @@ async def main(args):
 
         @channel.on("close")
         def channel_closed():
+            request_sound("0")
             stop.set()
 
         @channel.on("message")
         def message(raw):
+            nonlocal last_request
             if not isinstance(raw, str) or len(raw) > 4096:
                 return
             if raw.startswith("frames:") and raw[7:].isdigit():
@@ -529,6 +608,14 @@ async def main(args):
             elif raw.startswith("ping:"):
                 channel.send(raw)
             elif args.control and "\n" not in raw and "\r" not in raw:
+                if sound and re.fullmatch(r"audio:(0|[1-9][0-9]{0,8})", raw):
+                    token = raw[6:]
+                    if token == "0":
+                        request_sound(token)
+                    elif int(token) > last_request and pc.connectionState == "connected":
+                        last_request = int(token)
+                        request_sound(token)
+                    return
                 if raw.startswith("display:"):
                     value = raw[8:]
                     if capture is None or not re.fullmatch(rf"list|{TOKEN}:[1-8]|seen:{TOKEN}", value):
@@ -556,7 +643,7 @@ async def main(args):
                     if isinstance(event, dict) and event.get("kind") in (
                             "click", "right", "double", "move", "down", "drag", "up",
                             "text", "key", "shortcut", "scroll"):
-                        capture.write((raw + "\n").encode())
+                        capture.write((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8", "replace"))
                 else:
                     # Dropping a button-up could leave a drag active.
                     stop.set()
@@ -569,6 +656,8 @@ async def main(args):
             nonlocal disconnect_timer
             if disconnect_timer:
                 disconnect_timer.cancel()
+            if pc.connectionState in ("disconnected", "failed", "closed"):
+                request_sound("0")
             if pc.connectionState == "disconnected":
                 disconnect_timer = asyncio.get_running_loop().call_later(3, stop.set)
             elif pc.connectionState in ("failed", "closed"):

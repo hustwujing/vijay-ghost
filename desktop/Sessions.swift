@@ -1,10 +1,79 @@
 import Foundation
 import ScreenCaptureKit
 
+@MainActor final class SoundConsent {
+    private(set) var token: String?
+    private var latest = 0
+    private var cancel: (() -> Void)?
+    var active: Bool { cancel != nil }
+    var invalidate: (() -> Void)?
+    func check(_ eligible: Bool) {
+        if !eligible {
+            token = nil
+            invalidate?()
+            invalidate = nil
+            cancel?()
+            cancel = nil
+        }
+    }
+    func request(_ value: String, eligible: Bool) {
+        check(false)
+        guard eligible, let sequence = Int(value), sequence > latest else { return }
+        latest = sequence
+        token = value
+    }
+    func approve(_ value: String, eligible: Bool, start: () -> () -> Void) {
+        check(eligible)
+        guard token == value, !active else { return }
+        cancel = start()
+    }
+}
+
+// Only an audio output is registered. Never attach to the shared video fan-out.
+private final class SoundOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    let token: String
+    let sink: FrameSink
+    let failed: @MainActor @Sendable () -> Void
+    private let lock = NSLock()
+    private var live = true
+    init(_ token: String, _ sink: FrameSink, failed: @escaping @MainActor @Sendable () -> Void) {
+        self.token = token
+        self.sink = sink
+        self.failed = failed
+    }
+    func revoke() { lock.withLock { live = false } }
+    var enabled: Bool { lock.withLock { live } }
+    func fail() {
+        guard enabled else { return }
+        revoke()
+        Task { @MainActor in failed() }
+    }
+    func stream(_ stream: SCStream, didStopWithError error: Error) { fail() }
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer,
+                of type: SCStreamOutputType) {
+        guard enabled, type == .audio, sample.isValid, sample.dataReadiness == .ready else { return }
+        let count = sample.numSamples
+        guard (1...4096).contains(count),
+              let format = sample.formatDescription?.audioStreamBasicDescription,
+              format.mFormatID == kAudioFormatLinearPCM, format.mSampleRate == 48000,
+              format.mChannelsPerFrame == 1, format.mBitsPerChannel == 32,
+              format.mFormatFlags & kAudioFormatFlagIsFloat != 0,
+              let block = sample.dataBuffer, block.dataLength == count * 4 else { fail(); return }
+        var samples = [Float](repeating: 0, count: count)
+        guard samples.withUnsafeMutableBytes({ bytes in
+            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: bytes.count,
+                                       destination: bytes.baseAddress!)
+        }) == noErr else { fail(); return }
+        let pcm = samples.map { Int16(($0.isFinite ? min(1, max(-1, $0)) : 0) * 32767).littleEndian }
+        sink.audio(self, pcm.withUnsafeBytes { Data($0) })
+    }
+}
+
 @MainActor final class DesktopSession {
     let id = UUID()
     var diagnostics: DesktopSessionLog?
     let output: FileHandle
+    let sound = SoundConsent()
     let inputDevice = DesktopInput()
     let control: Bool
     var phone: TrustedPhone?
@@ -23,6 +92,7 @@ import ScreenCaptureKit
     func stop() {
         guard !stopping else { return }
         inputDevice.release()
+        sound.check(false)
         stopping = true
         shutdown(output.fileDescriptor, SHUT_RDWR)
         onStop?()
@@ -49,6 +119,7 @@ import ScreenCaptureKit
     }
 
     func remove(_ session:DesktopSession) {
+        session.sound.check(false)
         session.inputDevice.release()
         if controller == session.id { controller = nil }
         all.removeValue(forKey:session.id)
@@ -95,6 +166,26 @@ final class FrameSink: @unchecked Sendable {
             do {
                 try file.write(contentsOf: Data("VG-CLIP \(value.utf8.count)\n\(value)".utf8))
             } catch { stop() }
+        }
+    }
+    private let soundSlots = DispatchSemaphore(value: 4)
+    fileprivate func audio(_ output: SoundOutput, _ bytes: Data) {
+        guard soundSlots.wait(timeout: .now()) == .success else { return }
+        let expiry = ContinuousClock.now.advanced(by: .milliseconds(120))
+        queue.async { [self] in
+            defer { soundSlots.signal() }
+            guard output.enabled, ContinuousClock.now < expiry else { return }
+            do { try file.write(contentsOf: Data("VG-AUDIO \(output.token) \(bytes.count)\n".utf8) + bytes) }
+            catch { stop() }
+        }
+    }
+    private let soundEndSlots = DispatchSemaphore(value: 4)
+    func soundEnded(_ token: String) {
+        guard soundEndSlots.wait(timeout: .now()) == .success else { stop(); return }
+        queue.async { [self] in
+            defer { soundEndSlots.signal() }
+            do { try file.write(contentsOf: Data("VG-AUDIO \(token) 0\n".utf8)) }
+            catch { stop() }
         }
     }
     func send(header: Data, bytes: Data) {
@@ -205,6 +296,42 @@ struct CaptureStartError: Error {
     private var discover: @MainActor () async throws -> StartCapture?
     private let waitUntil: @MainActor (ContinuousClock.Instant) async throws -> Void
     private var pending: [UUID: Pending] = [:]
+    func rejectSound(_ peer: DesktopSession, token: String) { viewers[peer.id]?.sink.soundEnded(token) }
+
+    func approveSound(_ peer: DesktopSession, token: String, eligible: Bool) {
+        guard let sink = viewers[peer.id]?.sink, let id = source?.display else { return }
+        peer.sound.approve(token, eligible: eligible && inputBounds(for: peer) != nil) {
+            let output = SoundOutput(token, sink) { [weak peer] in
+                if peer?.sound.token == token { peer?.sound.check(false) }
+            }
+            var current: SCStream?
+            let task = Task { @MainActor in
+                do {
+                    let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                    guard output.enabled, let display = content.displays.first(where: { $0.displayID == id })
+                    else { output.fail(); return }
+                    let cfg = SCStreamConfiguration()
+                    cfg.capturesAudio = true
+                    cfg.excludesCurrentProcessAudio = true
+                    cfg.channelCount = 1
+                    cfg.sampleRate = 48000
+                    let filter = SCContentFilter(display: display, excludingWindows: [])
+                    let stream = SCStream(filter: filter, configuration: cfg, delegate: output)
+                    current = stream
+                    try stream.addStreamOutput(output, type: .audio, sampleHandlerQueue: DispatchQueue(label: "relay.audio"))
+                    try await stream.startCapture()
+                    if !output.enabled { try? await stream.stopCapture() }
+                } catch { output.fail() }
+            }
+            return {
+                output.revoke()
+                task.cancel()
+                if let stream = current { Task { try? await stream.stopCapture() } }
+                sink.soundEnded(token)
+            }
+        }
+    }
+
     func sendClipboard(_ value: String, to peer: DesktopSession) {
         viewers[peer.id]?.sink.sendClipboard(value)
     }
@@ -325,6 +452,7 @@ struct CaptureStartError: Error {
             request.result.resume(returning: .failure(CaptureStartError(failure ?? .captureStartFailed)))
         } else if let viewer = viewers.removeValue(forKey: id) {
             viewer.session.inputDevice.release()
+            viewer.session.sound.check(false)
             viewer.session.onStop = nil
             source?.screen.detach(id)
             lease.releaseCapture()
@@ -426,6 +554,7 @@ struct CaptureStartError: Error {
     }
 
     private func start() {
+        for viewer in viewers.values { viewer.session.sound.check(false) }
         let deadline = now().advanced(by: .seconds(8))
         awaitingPoll = true
         // An OS lookup may ignore cancellation. Expire the waiters and assertions

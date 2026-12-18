@@ -16,6 +16,17 @@ import Foundation
         let (a,ra)=make(1,true), (b,rb)=make(2,false), (c,rc)=make(3,true)
         precondition(peers.reserve(a) && peers.reserve(b) && !peers.reserve(c))
         precondition(peers.acceptsInput(a) && !peers.acceptsInput(b) && !peers.acceptsInput(c))
+        var stopped = 0
+        precondition(!a.sound.active)
+        a.sound.request("1", eligible: peers.acceptsInput(a))
+        b.sound.request("1", eligible: peers.acceptsInput(b))
+        precondition(!a.sound.active && b.sound.token == nil)
+        a.sound.approve("2", eligible: true) { { stopped += 1 } }
+        precondition(!a.sound.active)
+        a.sound.approve("1", eligible: true) { { stopped += 1 } }
+        precondition(a.sound.active)
+        a.sound.check(false)
+        precondition(!a.sound.active && stopped == 1 && a.sound.token == nil)
         let screen = Screen(2,2)
         let test = Data(repeating:42,count:16)
         let record = Data("[2,2]\n".utf8) + test
@@ -43,7 +54,16 @@ import Foundation
         precondition(b.stopping && peers.acceptsInput(a))
         screen.detach(b.id)
         peers.remove(b)
+        a.sound.request("1", eligible: true)
+        precondition(a.sound.token == nil)
+        a.sound.request("2", eligible: true)
+        a.sound.invalidate = { stopped += 1 }
+        a.sound.request("0", eligible: false)
+        precondition(stopped == 2 && a.sound.invalidate == nil)
+        a.sound.request("3", eligible: true)
+        a.sound.approve("3", eligible: true) { { stopped += 1 } }
         a.stop()
+        precondition(stopped == 3 && !a.sound.active)
         precondition(!peers.acceptsInput(a))
         screen.detach(a.id)
         peers.remove(a)
