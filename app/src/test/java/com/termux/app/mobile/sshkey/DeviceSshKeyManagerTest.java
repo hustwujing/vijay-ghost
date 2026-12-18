@@ -116,6 +116,56 @@ public class DeviceSshKeyManagerTest {
         Assert.assertTrue(files.events.contains("delete:" + PUBLIC_PATH));
     }
 
+    @Test public void probeOnlyStagesAnExistingPrivateKey() {
+        CountingGenerator generator = new CountingGenerator(material());
+        MemoryStore store = new MemoryStore(null);
+        MemoryFiles files = new MemoryFiles();
+        DeviceSshKeyManager manager = new DeviceSshKeyManager(store, generator, files);
+        for (boolean recovery : new boolean[]{false, true}) {
+            store.recoveryFailure = recovery;
+            try {
+                manager.stageExistingPrivateKey();
+                Assert.fail("Expected missing or unrecoverable key to stop the probe");
+            } catch (IllegalStateException expected) {
+                Assert.assertEquals(0, generator.count);
+                Assert.assertNull(store.material);
+                Assert.assertTrue(files.values.isEmpty());
+            }
+        }
+        store.recoveryFailure = false;
+        store.material = material();
+        manager.stageExistingPrivateKey();
+        Assert.assertEquals(0, generator.count);
+        Assert.assertTrue(files.ownerOnly.contains(PRIVATE_PATH));
+        Assert.assertArrayEquals(PRIVATE_KEY, files.values.get(PRIVATE_PATH));
+        Assert.assertFalse(files.values.containsKey(PUBLIC_PATH));
+        manager.clearStagedPrivateKey();
+        Assert.assertTrue(files.values.isEmpty());
+    }
+
+    @Test public void missingWrappingKeyFailsClosedWithoutAReplacement() {
+        MemoryPersistence persistence = new MemoryPersistence();
+        Base64Crypto crypto = new Base64Crypto();
+        AndroidKeystoreDeviceSshKeyStore store = new AndroidKeystoreDeviceSshKeyStore(persistence, crypto);
+        MemoryFiles files = new MemoryFiles();
+        CountingGenerator generator = new CountingGenerator(material());
+        DeviceSshKeyManager manager = new DeviceSshKeyManager(store, generator, files);
+        store.put(material());
+        String original = persistence.onlyValue();
+        crypto.missingWrappingKey = true;
+        try {
+            manager.stageExistingPrivateKey();
+            Assert.fail("Missing wrapping key must stop probe");
+        } catch (DeviceKeyRecoveryRequiredException expected) {
+            Assert.assertTrue(crypto.missingWrappingKey);
+            Assert.assertEquals(0, generator.count);
+            Assert.assertTrue(files.values.isEmpty());
+            Assert.assertEquals(original, persistence.onlyValue());
+        }
+        Assert.assertEquals(PUBLIC_KEY, manager.prepareForConnection());
+        Assert.assertFalse(crypto.missingWrappingKey);
+    }
+
     private static DeviceSshKeyMaterial material() {
         return new DeviceSshKeyMaterial(PRIVATE_KEY, PUBLIC_KEY);
     }
@@ -136,6 +186,7 @@ public class DeviceSshKeyManagerTest {
             if (recoveryFailure) throw new DeviceKeyRecoveryRequiredException("recover", new Exception());
             return material;
         }
+        @Override public DeviceSshKeyMaterial getExisting() { return get(); }
         @Override public void put(DeviceSshKeyMaterial value) { material = value; }
         @Override public void delete() { deleteCount++; material = null; recoveryFailure = false; }
     }
@@ -163,7 +214,13 @@ public class DeviceSshKeyManagerTest {
         @Override public String encrypt(byte[] plaintext) {
             return Base64.getEncoder().encodeToString(plaintext);
         }
+        boolean missingWrappingKey;
+        @Override public byte[] decryptExisting(String ciphertext) {
+            if (missingWrappingKey) throw new IllegalStateException("missing key");
+            return Base64.getDecoder().decode(ciphertext);
+        }
         @Override public byte[] decrypt(String ciphertext) {
+            missingWrappingKey = false;
             return Base64.getDecoder().decode(ciphertext);
         }
     }

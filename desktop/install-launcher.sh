@@ -22,6 +22,7 @@ case "$1" in
     *) exit 2;;
 esac
 LAUNCHER
+    printf 'if [[ $1 == --probe ]]; then exec /usr/bin/perl %q %q run --offline --python 3.12 %q --stdio "$@" 2>/dev/null; fi\n' "$PWD/probe-supervisor.pl" "$uv" "$PWD/share.py"
     printf 'exec %q run --offline --python 3.12 %q --stdio "$@"\n' "$uv" "$PWD/share.py"
 } > "$target"
 chmod 700 "$target"

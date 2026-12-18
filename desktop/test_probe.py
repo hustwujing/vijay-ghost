@@ -55,6 +55,9 @@ with socket.socket(socket.AF_UNIX) as connection:
                       b"VG-PROBE 1 READY\nVG-PROBE 1 READY\n", b"x"*129, b"VG-PROBE 1 READY", b"\xff"]:
             os.environ["REPLY"] = reply.hex()
             assert share.probe(True, app, launcher) == (b"VG-PROBE 1 CLIENT_UNAVAILABLE\n", 65)
+        os.environ["REPLY"] = b"VG-PROBE 1 READY\n".hex()
+        with patch.object(share, "peer_uid", return_value=os.getuid() + 1, create=True):
+            assert share.probe(True, app, launcher) == (b"VG-PROBE 1 CLIENT_UNAVAILABLE\n", 0)
         launcher.write_text("#!/bin/sh\nexec /bin/sleep 5\n")
         started = time.monotonic()
         assert share.probe(False, app, launcher, timeout=0.1) == (b"VG-PROBE 1 CLIENT_UNAVAILABLE\n", 0)
@@ -70,14 +73,57 @@ with socket.socket(socket.AF_UNIX) as connection:
         assert output.stdout == b"VG-PROBE 1 RUNTIME_UNAVAILABLE\n" and not output.stderr
 
         uv = root / "uv"
-        uv.write_text('#!/bin/bash\nprintf "%s\\n" "$@"\n')
+        uv.write_text(r"""#!/bin/bash
+printf "%s\n" "$@" > "$HOME/args"
+printf "%s" "$DIAGNOSTICS" >&2
+printf "%s" "$OUTPUT"
+if [[ "$HANG" == import ]]; then
+    exec "$PYTHON" "$5" "$6" "$7" "$8"
+fi
+if [[ "$HANG" == yes ]]; then
+    (sleep 5; touch "$HOME/orphan") &
+    exec /bin/sleep 20
+fi
+exit "${STATUS:-0}"
+""")
         uv.chmod(0o700)
         env["PATH"] = str(root) + os.pathsep + env["PATH"]
         subprocess.run(["bash", str(Path(share.__file__).with_name("install-launcher.sh"))], env=env, check=True)
         installed = root / ".local/bin/vijay-desktop"
         for mode in ["view", "control"]:
-            output = subprocess.check_output([installed, f"--probe-{mode}"], env=env)
-            assert output.endswith(f"--stdio\n--probe\n--{mode}\n".encode())
+            output = subprocess.run([installed, f"--probe-{mode}"], input=b"", capture_output=True,
+                                    env=dict(env, OUTPUT="VG-PROBE 1 READY\n"), timeout=5)
+            assert output.stdout == b"VG-PROBE 1 READY\n" and not output.stderr and output.returncode == 0
+            assert (root / "args").read_text().endswith(f"--stdio\n--probe\n--{mode}\n")
+        def check_supervisor(fields, frame, code):
+            result = subprocess.run([installed, "--probe-view"], env=dict(env, **fields), input=b"",
+                                    capture_output=True, timeout=5)
+            assert (result.stdout, result.stderr, result.returncode) == (frame, b"", code)
+
+        unavailable = b"VG-PROBE 1 RUNTIME_UNAVAILABLE\n"
+        update = b"VG-PROBE 1 CLIENT_UNAVAILABLE\n"
+        check_supervisor(dict(STATUS="1", DIAGNOSTICS="secret"), unavailable, 0)
+        check_supervisor(dict(OUTPUT="VG-PROBE 1 READY\n", DIAGNOSTICS="secret"), unavailable, 0)
+        for bad in ["", "secret", "VG-PROBE 2 READY\n", "VG-PROBE 1 READY\nmore", "z"*10000]:
+            check_supervisor(dict(OUTPUT=bad), update, 65)
+        check_supervisor(dict(OUTPUT="VG-PROBE 1 CLIENT_UNAVAILABLE\n", STATUS="65"), update, 65)
+        started = time.monotonic()
+        check_supervisor(dict(HANG="yes"), unavailable, 0)
+        assert time.monotonic() - started < 4.6
+        time.sleep(1.5)
+        assert not (root / "orphan").exists()
+        # Stall the first native import in the real worker.
+        (root / "av.py").write_text("import time, pathlib\npathlib.Path(__file__).with_suffix('.started').touch()\ntime.sleep(20)\n")
+        check_supervisor(dict(HANG="import", PYTHONPATH=str(root)), unavailable, 0)
+        assert (root / "av.started").exists()
+        interrupted = subprocess.Popen([installed, "--probe-view"], env=dict(env, HANG="import", PYTHONPATH=str(root)),
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        time.sleep(0.5)
+        interrupted.terminate()
+        assert interrupted.communicate(timeout=2) == (unavailable, b"")
+        assert interrupted.returncode == 0
+        output = subprocess.run([installed, "--probe-control"], env=env, input=b"proof", capture_output=True, timeout=5)
+        assert output.returncode == 2 and not output.stdout and not output.stderr
         for args in [["--probe-view", "--password"], ["--probe-control", "proof"], ["--probe"]]:
             output = subprocess.run([installed, *args], env=env, capture_output=True)
             assert output.returncode == 2 and not output.stdout

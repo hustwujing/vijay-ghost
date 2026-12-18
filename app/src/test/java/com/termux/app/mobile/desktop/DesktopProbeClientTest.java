@@ -1,8 +1,10 @@
 package com.termux.app.mobile.desktop;
 
 import com.termux.app.mobile.shortcut.ConnectionShortcut;
+import com.termux.app.mobile.sshkey.DeviceKeyRecoveryRequiredException;
 import org.junit.Test;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
@@ -45,6 +47,7 @@ public class DesktopProbeClientTest {
             assertTrue(args.get(args.indexOf("-F") + 1).endsWith("/targets/test-id.conf"));
             assertTrue(args.contains("StrictHostKeyChecking=yes") && args.contains("BatchMode=yes")
                 && args.contains("IdentitiesOnly=yes") && args.contains("ControlMaster=no"));
+            assertTrue(args.contains("ControlPath=none"));
             assertEquals("target", args.get(args.size()-2));
             assertEquals("exec ~/.local/bin/vijay-desktop --probe-" + (control ? "control" : "view"),
                 args.get(args.size()-1));
@@ -76,6 +79,68 @@ public class DesktopProbeClientTest {
         assertEquals(ProbeResult.SSH_KEY_REJECTED, run("echo 'Permission denied (publickey).' >&2; exit 255"));
         assertEquals(ProbeResult.READY,
             run("head -c 131072 /dev/zero >&2; echo VG-PROBE 1 READY"));
+    }
+
+    @Test public void protocolErrorsAndSecurityRejectionsDoNotBecomeTimeouts() throws Exception {
+        assertEquals(ProbeResult.UPDATE_REQUIRED, run("exit 0"));
+        for (String bad : new String[]{"VG-PROBE 2 READY", "VG-PROBE 1 INVALID", "junk"}) {
+            assertEquals(ProbeResult.UPDATE_REQUIRED, run("echo '" + bad + "'; exec sleep 20"));
+        }
+        assertEquals(ProbeResult.HOST_KEY_REJECTED, run("echo 'Host key verification failed.' >&2; exec sleep 20"));
+        assertEquals(ProbeResult.SSH_KEY_REJECTED, run("echo 'Permission denied (publickey).' >&2; exec sleep 20"));
+        long start = System.nanoTime();
+        assertEquals(ProbeResult.HOST_KEY_REJECTED,
+            run("printf 'Host key verification failed.' >&2; exec sleep 20"));
+        assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(1));
+    }
+
+    @Test public void failedKeyPreparationAndCleanupStopRouting() {
+        for (boolean cleanup : new boolean[]{false, true}) {
+            DesktopProbeClient.Connection connection = new DesktopProbeClient.Connection() {
+                @Override public void prepare() {
+                    if (!cleanup) throw new IllegalStateException("key unavailable");
+                }
+                @Override public Process start(boolean control) throws Exception {
+                    return new ProcessBuilder("/bin/sh", "-c", "echo VG-PROBE 1 READY").start();
+                }
+                @Override public void close() {
+                    if (cleanup) throw new IllegalStateException("key cleanup failed");
+                }
+            };
+            try (DesktopProbeClient client = new DesktopProbeClient(connection, 2000)) {
+                assertEquals(DesktopRoutePlanner.Route.STOP, DesktopRoutePlanner.initial(client.probe(false)));
+            }
+        }
+    }
+
+    @Test public void stagingIoErrorsAndRecoveryErrorsAreSecurityStops() {
+        for (Exception failure : new Exception[]{new IOException("stage failed"),
+                new DeviceKeyRecoveryRequiredException("restore failed", null)}) {
+            DesktopProbeClient.Connection connection = new DesktopProbeClient.Connection() {
+                @Override public void prepare() throws IOException {
+                    if (failure instanceof IOException) throw (IOException) failure;
+                    throw (RuntimeException) failure;
+                }
+                @Override public Process start(boolean control) {
+                    throw new AssertionError("failed staging must not start ssh");
+                }
+            };
+            try (DesktopProbeClient client = new DesktopProbeClient(connection, 2000)) {
+                assertEquals(ProbeResult.SSH_KEY_REJECTED, client.probe(false));
+            }
+        }
+    }
+
+    @Test public void keyCleanupFailureAlsoStopsATimedOutProbe() {
+        DesktopProbeClient.Connection connection = new DesktopProbeClient.Connection() {
+            @Override public Process start(boolean control) throws Exception {
+                return new ProcessBuilder("/bin/sh", "-c", "exec sleep 20").start();
+            }
+            @Override public void close() { throw new IllegalStateException("key cleanup failed"); }
+        };
+        try (DesktopProbeClient client = new DesktopProbeClient(connection, 300)) {
+            assertEquals(DesktopRoutePlanner.Route.STOP, DesktopRoutePlanner.initial(client.probe(false)));
+        }
     }
 
     @Test public void deadlineIncludesStartupAndEof() throws Exception {

@@ -9,12 +9,14 @@
 # ///
 import argparse
 import contextlib
+import ctypes
 import asyncio
 import json
 import os
 import re
 import select
 import shlex
+import signal as signals
 import socket
 import subprocess
 import sys
@@ -28,6 +30,11 @@ PROBING = __name__ == "__main__" and "--probe" in sys.argv
 if PROBING:
     if sys.argv[1:] not in (["--stdio", "--probe", "--control"], ["--stdio", "--probe", "--view"]):
         raise SystemExit(2)
+    # Allow the supervising launcher to cleanly interrupt a blocked socket accept.
+    def stop_probe(*_):
+        raise SystemExit(1)
+
+    signals.signal(signals.SIGTERM, stop_probe)
     PROBE_DEADLINE = time.monotonic() + 5
     if not select.select([sys.stdin], [], [], 5)[0] or os.read(sys.stdin.fileno(), 1):
         raise SystemExit(2)
@@ -385,6 +392,14 @@ PROBE_FRAMES = {b"VG-PROBE 1 " + state + b"\n" for state in
 CLIENT_UNAVAILABLE = b"VG-PROBE 1 CLIENT_UNAVAILABLE\n"
 
 
+def peer_uid(peer):
+    # Python's macOS socket API does not expose getpeereid directly.
+    uid, gid = ctypes.c_uint(), ctypes.c_uint()
+    if ctypes.CDLL(None).getpeereid(peer.fileno(), ctypes.byref(uid), ctypes.byref(gid)) != 0:
+        raise OSError("Unverified probe peer")
+    return uid.value
+
+
 def probe(control, app, opener="/usr/bin/open", timeout=5):
     """Launch Services routes to the running app or a read-only cold delegate."""
     deadline = time.monotonic() + timeout
@@ -412,6 +427,8 @@ def probe(control, app, opener="/usr/bin/open", timeout=5):
                 return CLIENT_UNAVAILABLE, 0
             server.settimeout(remaining())
             with server.accept()[0] as peer:
+                if peer_uid(peer) != os.getuid():
+                    return CLIENT_UNAVAILABLE, 0
                 peer.shutdown(socket.SHUT_WR)
                 frame = bytearray()
                 while len(frame) <= 128:

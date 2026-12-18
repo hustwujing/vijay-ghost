@@ -34,6 +34,7 @@ public final class AndroidKeystoreDeviceSshKeyStore implements DeviceSshKeyStore
     public interface Crypto {
         String encrypt(byte[] plaintext);
         byte[] decrypt(String ciphertext);
+        byte[] decryptExisting(String ciphertext);
     }
 
     private final Persistence persistence;
@@ -49,12 +50,15 @@ public final class AndroidKeystoreDeviceSshKeyStore implements DeviceSshKeyStore
         this.crypto = crypto;
     }
 
-    @Override
-    public DeviceSshKeyMaterial get() {
+    @Override public DeviceSshKeyMaterial get() { return read(false); }
+
+    @Override public DeviceSshKeyMaterial getExisting() { return read(true); }
+
+    private DeviceSshKeyMaterial read(boolean existingOnly) {
         String ciphertext = persistence.get(IDENTITY);
         if (ciphertext == null) return null;
         try {
-            return deserialize(crypto.decrypt(ciphertext));
+            return deserialize(existingOnly ? crypto.decryptExisting(ciphertext) : crypto.decrypt(ciphertext));
         } catch (RuntimeException error) {
             throw new DeviceKeyRecoveryRequiredException("Stored device SSH key cannot be recovered", error);
         }
@@ -131,7 +135,7 @@ public final class AndroidKeystoreDeviceSshKeyStore implements DeviceSshKeyStore
         public String encrypt(byte[] plaintext) {
             try {
                 Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-                cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey());
+                cipher.init(Cipher.ENCRYPT_MODE, resolveKey(true));
                 return Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP) + "." +
                     Base64.encodeToString(cipher.doFinal(plaintext), Base64.NO_WRAP);
             } catch (Exception error) {
@@ -139,13 +143,16 @@ public final class AndroidKeystoreDeviceSshKeyStore implements DeviceSshKeyStore
             }
         }
 
-        @Override
-        public byte[] decrypt(String ciphertext) {
+        @Override public byte[] decrypt(String ciphertext) { return decrypt(ciphertext, true); }
+
+        @Override public byte[] decryptExisting(String ciphertext) { return decrypt(ciphertext, false); }
+
+        private byte[] decrypt(String ciphertext, boolean allowCreation) {
             try {
                 String[] parts = ciphertext.split("\\.", 2);
                 if (parts.length != 2) throw new IllegalArgumentException("Invalid encrypted device key");
                 Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-                cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(),
+                cipher.init(Cipher.DECRYPT_MODE, resolveKey(allowCreation),
                     new GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)));
                 return cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP));
             } catch (Exception error) {
@@ -153,12 +160,13 @@ public final class AndroidKeystoreDeviceSshKeyStore implements DeviceSshKeyStore
             }
         }
 
-        private static SecretKey getOrCreateKey() throws Exception {
+        private static SecretKey resolveKey(boolean allowCreation) throws Exception {
             KeyStore keyStore = KeyStore.getInstance(ANDROID_KEYSTORE);
             keyStore.load(null);
             if (keyStore.containsAlias(KEY_ALIAS)) {
                 return ((KeyStore.SecretKeyEntry) keyStore.getEntry(KEY_ALIAS, null)).getSecretKey();
             }
+            if (!allowCreation) throw new IllegalStateException("Device key unavailable");
             KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE);
             generator.init(new KeyGenParameterSpec.Builder(KEY_ALIAS,
                 KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)

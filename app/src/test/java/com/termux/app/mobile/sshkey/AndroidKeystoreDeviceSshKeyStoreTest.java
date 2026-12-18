@@ -83,6 +83,8 @@ public class AndroidKeystoreDeviceSshKeyStoreTest {
             return Base64.getEncoder().encodeToString(transformed);
         }
 
+        @Override public byte[] decryptExisting(String ciphertext) { return decrypt(ciphertext); }
+
         @Override
         public byte[] decrypt(String ciphertext) {
             byte[] transformed = Base64.getDecoder().decode(ciphertext);

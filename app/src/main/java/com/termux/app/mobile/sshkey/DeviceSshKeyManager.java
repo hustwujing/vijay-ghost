@@ -35,10 +35,16 @@ public final class DeviceSshKeyManager {
         this.files = files;
     }
 
-    public String prepareForConnection() {
+    public String prepareForConnection() { return prepare(false); }
+
+    /** Read-only probes may stage a temporary private key, never enroll or replace an identity. */
+    public void stageExistingPrivateKey() { prepare(true); }
+
+    private String prepare(boolean existingOnly) {
         clearStagedPrivateKey();
-        DeviceSshKeyMaterial material = store.get();
+        DeviceSshKeyMaterial material = existingOnly ? store.getExisting() : store.get();
         if (material == null) {
+            if (existingOnly) throw new IllegalStateException("Device SSH key unavailable");
             material = generator.generate();
             store.put(material);
         }
@@ -46,14 +52,16 @@ public final class DeviceSshKeyManager {
         try {
             files.writeAtomic(PRIVATE_KEY_PATH, material.getPrivateKey());
             files.setOwnerOnly(PRIVATE_KEY_PATH);
-            files.writeAtomic(PUBLIC_KEY_PATH,
-                (material.getPublicKey() + "\n").getBytes(StandardCharsets.UTF_8));
+            if (!existingOnly) {
+                files.writeAtomic(PUBLIC_KEY_PATH,
+                    (material.getPublicKey() + "\n").getBytes(StandardCharsets.UTF_8));
+            }
             staged = true;
             return material.getPublicKey();
         } finally {
             if (!staged) {
                 files.delete(PRIVATE_KEY_PATH);
-                files.delete(PUBLIC_KEY_PATH);
+                if (!existingOnly) files.delete(PUBLIC_KEY_PATH);
             }
         }
     }
