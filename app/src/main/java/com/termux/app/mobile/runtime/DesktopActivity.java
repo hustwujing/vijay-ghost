@@ -16,6 +16,9 @@ import android.view.WindowManager;
 import android.webkit.*;
 import android.widget.FrameLayout;
 import com.termux.app.mobile.runtime.DesktopProgress.Step;
+import com.termux.app.mobile.runtime.DesktopStatusProtocol.Event;
+import com.termux.app.mobile.runtime.DesktopStatusProtocol.Failure;
+import com.termux.app.mobile.runtime.DesktopStatusProtocol.Stage;
 
 import com.termux.app.mobile.OnboardingState;
 import com.termux.app.mobile.OnboardingStateRepository;
@@ -49,16 +52,23 @@ public final class DesktopActivity extends Activity {
             progress.hint("Mac 仍在准备验证。请检查 Mac 上是否有钥匙串授权提示，无需再次输入连接密码。");
     };
     private final Runnable timeout = () -> fail("TIMEOUT", waitingForChallenge ? "Mac 未返回验证请求，请检查 Mac 上的钥匙串授权提示后重试。"
-        : progress.current==Step.PASSWORD ? "等待 Mac 验证密码超时，请重试。" : progress.current==Step.APPROVE
-        ? "等待 Mac 确认超时，请重新连接并在 Mac 上同意共享。" : "连接超时，请检查网络后重试。");
+        : progress.current==Step.AUTH ? "等待 Mac 完成验证超时，请重试。" : "连接超时，请检查 Mac 和网络后重试。");
 
     private void advance(Step step) {
         if (closed || step.ordinal() < progress.current.ordinal()) return;
         progress.advance(step);
+        scheduleTimeout();
+    }
+
+    private void scheduleTimeout() {
         ui.removeCallbacks(timeout);
-        if (step==Step.LIVE) {
+        Step current = progress.current;
+        if (current==Step.LIVE) {
             ui.postDelayed(() -> { if(!closed) progress.setVisibility(View.GONE); },350);
-        } else ui.postDelayed(timeout, (step==Step.APPROVE || step==Step.PASSWORD) ? 130000 : 30000);
+        } else {
+            boolean waitingForMac = current==Step.AUTH || current==Step.WAKE || current==Step.CAPTURE;
+            ui.postDelayed(timeout, waitingForMac ? 130000 : 30000);
+        }
     }
 
     @Override protected void onCreate(Bundle state) {
@@ -111,54 +121,17 @@ public final class DesktopActivity extends Activity {
                 String line;
                 boolean challenged=false;
                 while ((line = readLine(input)) != null) {
-                    if (line.contains("Host key verification failed") || line.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")) {
-                        ui.post(() -> fail("HOST","Mac 主机身份未验证或已更改，请先在终端中核实主机身份。"));
-                        return;
-                    }
-                    if (line.contains("Permission denied (")) {
-                        ui.post(() -> fail("KEY","Mac 尚未接受此手机的登录密钥。请在终端登录一次并完成公钥授权。"));
-                        return;
-                    }
                     if (!challenged && line.startsWith("VG-CHALLENGE ")) {
                         challenged=true;
                         String challenge=line.substring("VG-CHALLENGE ".length());
                         ui.post(() -> verifyPassword(identity, challenge, control));
                         continue;
                     }
-                    if ("VG-VERIFIED".equals(line) && challenged) {
-                        ui.post(() -> {
-                            if (closed) return;
-                            advance(Step.APPROVE);
-                            progress.hint("密码正确 · 配对码 " + pairingCode + "\n如 Mac 弹出授权框，请核对配对码。无需授权时会自动继续。");
-                        });
-                        continue;
+                    if (staged && "VG-SSH".equals(line)) {
+                        keys.clearStagedPrivateKey();
+                        staged=false;
                     }
-                    if ("VG-SSH".equals(line)) { keys.clearStagedPrivateKey(); staged=false; ui.post(() -> advance(Step.MAC)); continue; }
-                    if ("VG-WAIT".equals(line)) {
-                        ui.post(() -> {
-                            if (closed || proofSent) return;
-                            waitingForChallenge=true;
-                            advance(Step.PREPARE);
-                            ui.postDelayed(waitingHint,4000);
-                        });
-                        continue;
-                    }
-                    if (line.startsWith("ERROR ")) {
-                        String error = line.substring(6).trim();
-                        ui.post(() -> macError(error));
-                        return;
-                    }
-                    if (!line.startsWith("VG1 ")) continue;
-                    if (!challenged || !proofSent) {
-                        ui.post(() -> fail("VERSION","Mac 端需要更新，请安装支持连接密码的版本。"));
-                        return;
-                    }
-                    ui.post(() -> advance(Step.ANSWER));
-                    String page = buildPage(line.substring(4), control);
-                    ui.post(() -> showViewer(page));
-                    while (readLine(input) != null) { /* drain diagnostics without logging SDP */ }
-                    ui.post(() -> fail("ENDED","Mac 已结束共享，请在手机上重新连接。"));
-                    return;
+                    if (handleMacLine(line, control)) return;
                 }
             }
         } catch (Exception unavailable) {
@@ -166,8 +139,93 @@ public final class DesktopActivity extends Activity {
         } finally {
             if(staged)keys.clearStagedPrivateKey();
         }
-        ui.post(() -> fail("SESSION", waitingForChallenge ? "Mac 未完成验证准备，请检查钥匙串授权后再试。" : progress.current==Step.SSH ? "SSH 连接未建立，请检查 Mac 电源、远程登录和网络。" : progress.current==Step.MAC
-            ? progress.current.hint : "共享会话意外结束，请检查 Mac 后重试。"));
+        ui.post(() -> {
+            if (viewer != null) fail("ENDED", "Mac 已结束共享，请在手机上重新连接。");
+            else if (progress.current == Step.SSH) fail(Failure.SSH_UNAVAILABLE);
+            else fail("SESSION", waitingForChallenge ? "Mac 未完成验证准备，请检查钥匙串授权后再试。"
+                : "共享会话意外结束，请检查 Mac 后重试。");
+        });
+    }
+
+    /** Dispatch a signaling record. True stops the SSH read loop after a terminal response. */
+    boolean handleMacLine(String line, boolean control) throws Exception {
+        Event event = DesktopStatusProtocol.parse(line);
+        switch (event.kind) {
+            case STAGE:
+                runOnUiThread(() -> showMacStage(event.stage));
+                return false;
+            case FAILURE:
+                runOnUiThread(() -> fail(event.failure));
+                return true;
+            case UNSUPPORTED:
+                runOnUiThread(() -> {
+                    if (closed) return;
+                    closeSession();
+                    progress.unsupported(this);
+                });
+                return true;
+            case OFFER:
+                // VG1 is the retained offer format for the compatibility release.
+                if (!proofSent) {
+                    runOnUiThread(() -> fail("VERSION", "Mac 端需要更新，请安装支持连接密码的版本。"));
+                    return true;
+                }
+                String page = buildPage(event.offer, control);
+                runOnUiThread(() -> {
+                    if (closed || viewer != null) return;
+                    advance(Step.MEDIA);
+                    showViewer(page);
+                });
+                return false;
+            default:
+                if ("VG-SSH".equals(line)) {
+                    runOnUiThread(() -> advance(Step.AUTH));
+                    return false;
+                }
+                if (line.contains("Host key verification failed") || line.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")) {
+                    runOnUiThread(() -> fail(Failure.HOST_KEY_REJECTED));
+                    return true;
+                }
+                if (line.contains("Permission denied (")) {
+                    runOnUiThread(() -> fail("KEY", "Mac 尚未接受此手机的登录密钥。请在终端登录一次并完成公钥授权。"));
+                    return true;
+                }
+                return handleLegacyMacLine(line);
+        }
+    }
+
+    private void showMacStage(Stage stage) {
+        if (closed) return;
+        Step previous = progress.current;
+        progress.showStage(stage);
+        if (progress.current != previous || (stage == Stage.AUTHENTICATED && previous == Step.AUTH)) {
+            waitingForChallenge = false;
+            ui.removeCallbacks(waitingHint);
+            scheduleTimeout();
+        }
+    }
+
+    private boolean handleLegacyMacLine(String line) {
+        // Preserve pre-status records for one release. Legacy errors have their own diagnostic codes.
+        if ("VG-WAIT".equals(line)) {
+            runOnUiThread(() -> {
+                if (closed || progress.current.ordinal() > Step.AUTH.ordinal() || proofSent || waitingForChallenge) return;
+                waitingForChallenge=true;
+                advance(Step.AUTH);
+                ui.postDelayed(waitingHint,4000);
+            });
+        } else if ("VG-VERIFIED".equals(line)) {
+            runOnUiThread(() -> {
+                if (closed || !proofSent || progress.current != Step.AUTH) return;
+                advance(Step.AUTH);
+                progress.hint("密码正确 · 配对码 " + pairingCode + "\n如 Mac 弹出授权框，请核对配对码。无需授权时会自动继续。");
+            });
+        } else if (line.startsWith("ERROR ")) {
+            String error = line.substring(6).trim();
+            runOnUiThread(() -> macError(error));
+            return true;
+        }
+        return false;
     }
 
     private volatile boolean proofSent;
@@ -219,7 +277,7 @@ public final class DesktopActivity extends Activity {
         waitingForChallenge=false;
         ui.removeCallbacks(waitingHint);
         if(pendingPassword==null){fail("AUTH","请重新连接并输入桌面连接密码。");return;}
-        advance(Step.PASSWORD);
+        advance(Step.AUTH);
         char[] password=pendingPassword;
         pendingPassword=null;
         signals.execute(()->{
@@ -323,18 +381,15 @@ public final class DesktopActivity extends Activity {
         try {
             JSONObject data = new JSONObject(value);
             String type = data.getString("type");
-            if ("connected".equals(type) && answered) { advance(Step.VIDEO); return true; }
-            if ("playing".equals(type) && answered) { advance(Step.LIVE); return true; }
+            if ("connected".equals(type) && answered) { advance(Step.FRAME); return true; }
+            if ("playing".equals(type) && answered) {
+                advance(Step.FRAME);
+                advance(Step.LIVE);
+                return true;
+            }
             if ("stop".equals(type)) {
                 if (data.optBoolean("failed"))
-                    ui.post(() -> {
-                        switch (progress.current) {
-                            case ANSWER: fail("SDP","WebRTC 协商失败，请检查手机 WebView 版本。"); break;
-                            case ICE: fail("P2P","两端无法直连，请检查手机和 Mac 的网络。"); break;
-                            case VIDEO: fail("FRAME","未收到首帧，请检查 Mac 的屏幕共享状态。"); break;
-                            default: fail("LOST","网络连接中断，请在手机上重新连接。");
-                        }
-                    });
+                    ui.post(() -> fail("MEDIA", "WebRTC 会话未能继续，请在手机上重新连接。"));
                 else ui.post(this::finish);
                 return true;
             }
@@ -347,12 +402,15 @@ public final class DesktopActivity extends Activity {
     }
 
     private void writeSignal(String line) {
+        boolean mediaAnswer = answered;
         signals.execute(() -> {
             try {
                 OutputStream out = ssh.getOutputStream();
                 out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
                 out.flush();
-                if(answered)ui.post(() -> advance(Step.ICE));
+                if (mediaAnswer) ui.post(() -> {
+                    if (!closed && progress.current == Step.MEDIA) scheduleTimeout();
+                });
             } catch (IOException error) { ui.post(() -> fail("WRITE","连接信息未能发送到 Mac，请重试。")); }
         });
     }
@@ -361,6 +419,12 @@ public final class DesktopActivity extends Activity {
         if (closed) return;
         closeSession();
         progress.failure(this,code,message);
+    }
+
+    private void fail(Failure failure) {
+        if (closed) return;
+        closeSession();
+        progress.failure(this, failure);
     }
 
     private void closeSession() {

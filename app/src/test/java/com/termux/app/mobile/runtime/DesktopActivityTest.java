@@ -4,7 +4,13 @@ import org.json.JSONObject;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Looper;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.WebView;
+import android.widget.Button;
 import android.widget.EditText;
+import android.widget.TextView;
 import com.termux.app.mobile.shortcut.ConnectionShortcut;
 import com.termux.app.mobile.shortcut.ConnectionShortcutRepository;
 import org.robolectric.RuntimeEnvironment;
@@ -14,8 +20,14 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.util.ReflectionHelpers;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.Assert.*;
+import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=28)
@@ -57,5 +69,169 @@ public class DesktopActivityTest {
     public void rejectsControlWhenOnlyViewing() throws Exception {
         DesktopActivity activity = Robolectric.buildActivity(DesktopActivity.class).create().get();
         activity.buildPage(offer(true),false);
+    }
+
+    @Test public void macStatusesUpdateOnlyTheSixConnectionRows() throws Exception {
+        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
+            DesktopActivity activity = controller.get();
+            assertTrue(labels(activity).contains("正在连接   1 / 6"));
+            macLine(activity, "VG-SSH");
+            assertTrue(labels(activity).contains("正在连接   2 / 6"));
+            macLine(activity, "VG-STATUS 1 AUTHENTICATED");
+            assertTrue(labels(activity).contains("正在连接   2 / 6"));
+            assertEquals(2, labels(activity).stream().filter("✓"::equals).count());
+            macLine(activity, "VG-STATUS 1 DEVICE_ENROLLED");
+            assertTrue(labels(activity).contains("此手机已获授权"));
+            assertTrue(labels(activity).contains("正在连接   2 / 6"));
+            macLine(activity, "VG-STATUS 1 POWER_WAKING");
+            assertTrue(labels(activity).contains("正在连接   3 / 6"));
+            macLine(activity, "VG-STATUS 1 CAPTURE_STARTING");
+            assertTrue(labels(activity).contains("正在连接   4 / 6"));
+            macLine(activity, "VG-STATUS 1 MEDIA_CONNECTING");
+            assertTrue(labels(activity).contains("正在连接   5 / 6"));
+        }
+    }
+
+    @Test public void lockedSessionOffersVncWithCurrentTargetAndMode() throws Exception {
+        assertVncRecovery("USER_SESSION_LOCKED", "使用 VNC 登录 Mac", true);
+    }
+
+    @Test public void directIceFailureOffersCompatibleConnection() throws Exception {
+        assertVncRecovery("ICE_DIRECT_FAILED", "改用兼容连接", false);
+    }
+
+    private static void assertVncRecovery(String failure, String action, boolean control) throws Exception {
+        try (ActivityController<DesktopActivity> controller = openDesktop(control)) {
+            DesktopActivity activity = controller.get();
+            macLine(activity, "VG-ERROR 1 " + failure);
+            assertEquals(List.of("复制诊断", action), buttons(activity));
+            assertNull(shadowOf(activity).getNextStartedActivity());
+            textViews(activity).stream().filter(view -> view instanceof Button && action.contentEquals(view.getText()))
+                .findFirst().get().performClick();
+            Intent vnc = shadowOf(activity).getNextStartedActivity();
+            assertNotNull(vnc);
+            assertEquals(VncActivity.class.getName(), vnc.getComponent().getClassName());
+            assertEquals("office", vnc.getStringExtra("shortcut"));
+            assertEquals(control, vnc.getBooleanExtra("control", !control));
+            assertEquals(2, vnc.getExtras().size());
+        }
+    }
+
+    @Test public void keychainFailureAsksForMacAuthorizationWithoutPasswordRetry() throws Exception {
+        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
+            DesktopActivity activity = controller.get();
+            macLine(activity, "VG-ERROR 1 KEYCHAIN_LOCKED");
+            assertTrue(labels(activity).stream().anyMatch(text -> text.contains("授权读取连接密码")));
+            assertEquals(List.of("复制诊断"), buttons(activity));
+        }
+    }
+
+    @Test public void passwordFailureOffersOnlyPasswordReentry() throws Exception {
+        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
+            DesktopActivity activity = controller.get();
+            macLine(activity, "VG-ERROR 1 PASSWORD_REJECTED");
+            assertEquals(List.of("复制诊断", "重新输入连接密码"), buttons(activity));
+            assertFalse(labels(activity).stream().anyMatch(text -> text.contains("钥匙串")));
+        }
+    }
+
+    @Test public void unknownProtocolVersionAsksToUpdateBothClients() throws Exception {
+        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
+            DesktopActivity activity = controller.get();
+            macLine(activity, "VG-STATUS 2 AUTHENTICATED");
+            assertTrue(labels(activity).contains("请更新手机和 Mac 客户端"));
+            assertEquals(List.of("复制诊断"), buttons(activity));
+        }
+    }
+
+    @Test public void legacyErrorsKeepTheirOwnRemediationAndCodes() throws Exception {
+        String[][] legacyErrors = {
+            {"unset", "设置桌面连接密码", "RD-1-UNSET"},
+            {"locked", "一分钟后重试", "RD-1-LIMIT"},
+            {"accessibility", "辅助功能权限", "RD-1-INPUT"},
+            {"control-disabled", "允许手机申请控制", "RD-1-CONTROL"},
+        };
+        for (String[] legacy : legacyErrors) {
+            try (ActivityController<DesktopActivity> controller = openDesktop(true)) {
+                DesktopActivity activity = controller.get();
+                macLine(activity, "ERROR " + legacy[0]);
+                List<String> text = labels(activity);
+                assertTrue(text.stream().anyMatch(label -> label.contains(legacy[1])));
+                assertTrue(text.contains(legacy[2]));
+            }
+        }
+    }
+
+    @Test public void legacyWaitStillShowsKeychainPreparationHint() throws Exception {
+        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
+            DesktopActivity activity = controller.get();
+            macLine(activity, "VG-WAIT");
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(4));
+            assertTrue(labels(activity).contains("正在连接   2 / 6"));
+            assertTrue(labels(activity).stream().anyMatch(text -> text.contains("钥匙串授权提示")));
+        }
+    }
+
+    @Test public void legacyVerifiedAndOfferStillStartViewerAfterProof() throws Exception {
+        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
+            DesktopActivity activity = controller.get();
+            macLine(activity, "VG-SSH");
+            // Represent the proof already sent by the SSH handshake, without opening a live session.
+            ReflectionHelpers.setField(activity, "proofSent", true);
+            ReflectionHelpers.setField(activity, "pairingCode", "123456");
+            macLine(activity, "VG-VERIFIED");
+            assertTrue(labels(activity).stream().anyMatch(text -> text.contains("配对码 123456")));
+            macLine(activity, "VG1 " + offer(false));
+            assertTrue(labels(activity).contains("正在连接   5 / 6"));
+            assertEquals(2, labels(activity).stream().filter("未报告"::equals).count());
+            WebView viewer = ReflectionHelpers.getField(activity, "viewer");
+            assertEquals("https://desktop.invalid/", viewer.getUrl());
+        }
+    }
+
+    @Test public void legacyOfferCannotStartViewerBeforeProof() throws Exception {
+        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
+            DesktopActivity activity = controller.get();
+            assertTrue(activity.handleMacLine("VG1 " + offer(false), false));
+            assertTrue(labels(activity).stream().anyMatch(text -> text.contains("安装支持连接密码的版本")));
+            assertNull(ReflectionHelpers.getField(activity, "viewer"));
+        }
+    }
+
+    private static ActivityController<DesktopActivity> openDesktop(boolean control) {
+        Context context = RuntimeEnvironment.getApplication();
+        new ConnectionShortcutRepository(context).save(new ConnectionShortcut("office", "Office", "host", "tester"));
+        Intent intent = new Intent(context, DesktopActivity.class)
+            .putExtra("shortcut", "office").putExtra("control", control);
+        ActivityController<DesktopActivity> controller = Robolectric.buildActivity(DesktopActivity.class, intent).setup();
+        ShadowAlertDialog.getLatestAlertDialog().dismiss();
+        return controller;
+    }
+
+    private static void macLine(DesktopActivity activity, String line) throws Exception {
+        activity.handleMacLine(line, activity.getIntent().getBooleanExtra("control", false));
+    }
+
+    private static List<String> labels(DesktopActivity activity) {
+        return textViews(activity).stream().map(view -> view.getText().toString()).collect(java.util.stream.Collectors.toList());
+    }
+
+    private static List<String> buttons(DesktopActivity activity) {
+        return textViews(activity).stream().filter(view -> view instanceof Button)
+            .map(view -> view.getText().toString()).collect(java.util.stream.Collectors.toList());
+    }
+
+    private static List<TextView> textViews(DesktopActivity activity) {
+        List<TextView> result = new ArrayList<>();
+        collectTextViews(activity.getWindow().getDecorView(), result);
+        return result;
+    }
+
+    private static void collectTextViews(View view, List<TextView> result) {
+        if (view instanceof TextView) result.add((TextView) view);
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) collectTextViews(group.getChildAt(i), result);
+        }
     }
 }
