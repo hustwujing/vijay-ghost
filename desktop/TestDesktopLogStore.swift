@@ -89,6 +89,7 @@ private func drain(_ store: DesktopLogStore) throws {
         try rejectsPartialWritesAndUntrustedTags()
         try directoryIsolation()
         try unreadableEntry()
+        try incompleteClear()
         try archive()
         try snapshotAndWriteFailures()
         try truncatedAndTimedOutArchive()
@@ -331,6 +332,41 @@ private func drain(_ store: DesktopLogStore) throws {
         try drain(store)
         precondition(f.segments.count == 2 && f.segments[1] != inaccessible)
         precondition(try! String(contentsOf: f.segments[1], encoding: .utf8) == encoded(2))
+    }
+
+    static func incompleteClear() throws {
+        let f = Fixture(), destination = f.folder.appendingPathComponent("export.zip")
+        try files.createDirectory(at: f.root, withIntermediateDirectories: false)
+        let denied = f.root.appendingPathComponent("events-1704067200007-000000000.jsonl")
+        let readable = f.root.appendingPathComponent("events-1704067200007-000000001.jsonl")
+        let expired = f.root.appendingPathComponent("events-1-000000000.jsonl")
+        let disappearing = f.root.appendingPathComponent("events-1704067200007-000000002.jsonl")
+        try Data(encoded(1).utf8).write(to: denied)
+        try Data(encoded(2).utf8).write(to: readable)
+        try Data(encoded(3).utf8).write(to: expired)
+        var denyLookup = true
+        let store = DesktopLogStore(root: f.root, wall: { now }, mono: { 1 }, lookup: { url, info in
+            if url.lastPathComponent == denied.lastPathComponent && denyLookup { return EACCES }
+            if url.lastPathComponent == disappearing.lastPathComponent { precondition(unlink(url.path) == 0) }
+            return lstat(url.path, &info) == 0 ? 0 : errno
+        })
+        store.cleanup()
+        let exported = Reply<Void>()
+        DesktopLogExporter(store: store).export(to: destination, scope: .lastDay, completion: exported.send)
+        try exported.wait().get()
+        precondition(!files.fileExists(atPath: expired.path))
+        precondition(try! unzip(destination, "-p", "events.jsonl") == encoded(2))
+        let partial = Reply<Void>()
+        store.clearAll(confirmed: true, completion: partial.send)
+        guard case .failure(.storage) = partial.wait() else { fatalError("reported success with unresolved segment") }
+        precondition(f.segments.map { $0.lastPathComponent } == [denied.lastPathComponent] && f.text == encoded(1))
+        denyLookup = false
+        // A file removed between enumeration and lstat must not fail the retry.
+        try Data(encoded(4).utf8).write(to: disappearing)
+        let retry = Reply<Void>()
+        store.clearAll(confirmed: true, completion: retry.send)
+        try retry.wait().get()
+        precondition(f.segments.isEmpty)
     }
 
     static func aggregation() throws {

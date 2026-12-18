@@ -50,12 +50,15 @@ final class DesktopLogStore {
     private static let name = try! NSRegularExpression(pattern: #"^events-([0-9]{1,15})-([0-9]{9})\.jsonl\z"#)
 
     enum Kind { case segment, clock, salt }
+    /// Return zero on success or a POSIX error number on failure.
+    typealias Lookup = (URL, inout stat) -> Int32
     typealias Write = (Kind, FileHandle, Data) throws -> Void
     typealias Schedule = (Int, @escaping () -> Void) -> () -> Void
 
     let root: URL
     let wall, mono: () -> Int64
     let schedule: Schedule
+    private let lookup: Lookup
     private let write: Write
     private let timeout: TimeInterval
     private let writer = DispatchQueue(label: "com.vghost.desktop.diagnostics", qos: .utility)
@@ -77,12 +80,14 @@ final class DesktopLogStore {
          mono: @escaping () -> Int64 = { Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000_000) },
          schedule: @escaping Schedule = DesktopLogStore.timer,
          timeout: TimeInterval = 5,
+         lookup: @escaping Lookup = { lstat($0.path, &$1) == 0 ? 0 : errno },
          write: @escaping Write = { _, file, bytes in try file.write(contentsOf: bytes) }) {
         self.root = root
         self.wall = wall
         self.mono = mono
         self.schedule = schedule
         self.timeout = timeout
+        self.lookup = lookup
         self.write = write
     }
 
@@ -153,7 +158,8 @@ final class DesktopLogStore {
         ordered({ [self] in
             // Keep the installation salt and retention clock. Neither contains events.
             var failed = false
-            for url in try entries() {
+            let urls = try entries { failed = true }
+            for url in urls {
                 do { try remove(url) } catch { failed = true }
             }
             if failed { throw DesktopLogFailure.storage }
@@ -226,7 +232,7 @@ final class DesktopLogStore {
         return file
     }
 
-    private func entries() throws -> [URL] {
+    private func entries(onLookupFailure: () -> Void) throws -> [URL] {
         let manager = FileManager.default
         let parent = root.deletingLastPathComponent()
         try manager.createDirectory(at: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -239,7 +245,13 @@ final class DesktopLogStore {
         guard fstat(directory, &info) == 0,
               info.st_mode & 0o7777 == 0o700 || fchmod(directory, 0o700) == 0 else { throw DesktopLogFailure.storage }
         return try manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).filter {
-            guard lstat($0.path, &info) == 0 else { drop(); return false }
+            let error = lookup($0, &info)
+            guard error == 0 else {
+                // A vanished entry is already gone. Any other error leaves
+                // clear incomplete, but cannot prevent processing its peers.
+                if error != ENOENT { onLookupFailure() }
+                return false
+            }
             // This store only owns direct files. Never descend into directories.
             guard info.st_mode & S_IFMT != S_IFDIR else { return false }
             guard $0.lastPathComponent == ".clock" || $0.lastPathComponent == ".salt" else { return true }
@@ -319,7 +331,7 @@ final class DesktopLogStore {
     }
 
     private func retained() throws -> (Int64, [Segment]) {
-        let urls = try entries()
+        let urls = try entries(onLookupFailure: drop)
         let now = cleanupTime()
         var segments = [Segment]()
         for url in urls {
