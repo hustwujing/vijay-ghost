@@ -61,4 +61,31 @@ with sync_playwright() as pw:
     page.evaluate("verify(0,{rtpTimestamp:6})")
     assert page.evaluate("events.at(-1)") == "display:seen:token"
     assert page.evaluate("switching") is None
+    page.evaluate("""() => {
+        window.vibrations=0;
+        navigator.vibrate=()=>{vibrations++;return true};
+        channel.onmessage({data:'curtain:off:unauthorized'});
+    }""")
+    assert page.evaluate("document.querySelector('#curtainToggle')?.disabled")
+    page.evaluate("channel.onmessage({data:'curtain:off:status'})")
+    page.evaluate("document.querySelector('#curtainToggle').click()")
+    assert page.evaluate("events.at(-1)")=="curtain:on"
+    assert not page.evaluate("document.querySelector('#curtainBadge').dataset.state==='on'")
+    page.evaluate("channel.onmessage({data:'curtain:on:phone'})")
+    assert page.evaluate("document.querySelector('#curtainBadge').dataset.state")== 'on'
+    page.evaluate("channel.onmessage({data:'curtain:off:local'});channel.onmessage({data:'curtain:off:status'})")
+    assert page.evaluate("vibrations===1 && !paused && !ended")
+    assert '本机' in page.locator('#curtainNotice').inner_text()
+    page.evaluate("channel.onmessage({data:'curtain:on:status'});document.querySelector('#curtainToggle').click()")
+    assert page.evaluate("events.at(-1)")=="curtain:off"
+    page.evaluate("channel.onmessage({data:'curtain:off:phone'})")
+    assert page.evaluate("vibrations===2 && !paused && !ended")
+    page.evaluate("channel.onmessage({data:'curtain:on:status'})")
+    page.wait_for_function("document.querySelector('#curtainBadge').dataset.state==='unknown'",timeout=7000)
+    assert page.evaluate("!paused && !ended && document.querySelector('#curtainToggle').disabled")
+    page.evaluate("channel.onmessage({data:'curtain:off:status'})")
+    page.evaluate("channel.onmessage({data:'curtain:on:invalid'})")
+    assert page.evaluate("document.querySelector('#curtainBadge').dataset.state")== 'off'
+    page.evaluate("config.control=false;channel.onmessage({data:'curtain:on:phone'})")
+    assert page.evaluate("document.querySelector('#curtainBadge').dataset.state")!='on'
     browser.close()

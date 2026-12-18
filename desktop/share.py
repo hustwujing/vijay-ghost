@@ -233,6 +233,13 @@ class Screen(VideoStreamTrack):
     async def read(self):
         while True:
             header = await frame_header(self.reader)
+            curtain = re.fullmatch(
+                rb"VG-CURTAIN (off|on|pending|unknown) (status|phone|local|display|lost|denied|failed|unauthorized)\n",
+                header)
+            if curtain:
+                if getattr(self, "curtain", None):
+                    self.curtain(":".join(field.decode("ascii") for field in curtain.groups()))
+                continue
             sound = re.fullmatch(rb"VG-AUDIO ([1-9][0-9]{0,8}) ([0-9]{1,4})\n", header)
             if sound:
                 token, length = sound[1].decode(), int(sound[2])
@@ -333,6 +340,12 @@ ERROR_HEADERS = {b"VG-ERROR 1 " + code + b"\n" for code in (
 
 class CaptureProtocolError(Exception):
     pass
+
+
+def curtain_command(raw, authorized):
+    if authorized and raw in ("curtain:status", "curtain:on", "curtain:off"):
+        return b'{"kind":"curtain","value":"' + raw[8:].encode("ascii") + b'"}\n'
+    return None
 
 
 def clip_chunks(data):
@@ -585,6 +598,10 @@ async def main(args):
                 else:
                     stop.set()
             track.display = display
+            def curtain(value):
+                if channel.readyState == "open" and channel.bufferedAmount < 108192:
+                    channel.send("curtain:" + value)
+            track.curtain = curtain
 
         @channel.on("open")
         def input_ready():
@@ -608,6 +625,11 @@ async def main(args):
             elif raw.startswith("ping:"):
                 channel.send(raw)
             elif args.control and "\n" not in raw and "\r" not in raw:
+                if raw.startswith("curtain:"):
+                    command = curtain_command(raw, capture is not None and pc.connectionState == "connected")
+                    if command and capture.transport.get_write_buffer_size() < 108192:
+                        capture.write(command)
+                    return
                 if sound and re.fullmatch(r"audio:(0|[1-9][0-9]{0,8})", raw):
                     token = raw[6:]
                     if token == "0":

@@ -78,7 +78,7 @@ function desktopInput(command,geometry){
   if(command==='clear-input'||command==='pause-input'){
     window.desktopControls?.reset();
     releasePointer();
-    if(command==='pause-input'){paused=true;stopSound()}
+    if(command==='pause-input'){paused=true;stopSound();curtainUI?.suspend()}
     toolbar?.pause();
     $('form input').blur();
     $('form input').value='';
@@ -322,6 +322,79 @@ function displayEnabled(){
   return config.embedded && config.control && reported && !paused && !ended && !iceFailed &&
          !switching && channel?.readyState==='open';
 }
+// Only the Mac can confirm coverage. A missed heartbeat invalidates the badge.
+let curtainUI;
+function installCurtainUI(){
+  const badge=document.createElement('span'),notice=document.createElement('div');
+  const toggle=document.createElement('button');
+  badge.id='curtainBadge';
+  notice.id='curtainNotice';
+  toggle.id='curtainToggle';
+  badge.style.cssText='position:fixed;top:max(6px,env(safe-area-inset-top));right:8px;z-index:4;pointer-events:none;background:#101924e8;border-radius:16px;padding:5px 10px';
+  notice.style.cssText='position:fixed;top:max(42px,calc(env(safe-area-inset-top) + 42px));left:50%;transform:translateX(-50%);padding:10px 14px;border-radius:12px;background:#412325f5;color:white;z-index:6;pointer-events:none;width:max-content;max-width:92vw';
+  notice.setAttribute('role','status');
+  toggle.style.gridColumn='1/-1';
+  document.body.append(badge,notice);
+  document.getElementById('tools').append(toggle);
+  let active=false,confirmed=false,expiry,hide;
+  const labels={on:'已遮挡',off:'未遮挡',pending:'确认中',unknown:'状态未知'};
+  function render(state,blocked=false){
+    badge.dataset.state=state;
+    badge.textContent='● '+labels[state];
+    badge.style.color=({on:'#62deb1',off:'#ffaba7',pending:'#ffda80',unknown:'#c1cddd'})[state];
+    toggle.disabled=blocked||state==='pending'||state==='unknown';
+    toggle.textContent=blocked?'隐私遮罩 · 请先在 Mac 授权':'隐私遮罩 · '+labels[state];
+    toggle.setAttribute('aria-pressed',state==='on'?'true':'false');
+  }
+  function warn(text){
+    clearTimeout(hide);
+    notice.textContent=text;
+    notice.hidden=false;
+    navigator.vibrate?.(60);
+    hide=setTimeout(()=>notice.hidden=true,3500);
+  }
+  function suspend(){
+    clearTimeout(expiry);
+    active=false;
+    notice.hidden=badge.hidden=true;
+    render('unknown');
+  }
+  function watchdog(){
+    clearTimeout(expiry);
+    expiry=setTimeout(()=>{
+      render('unknown');
+      if(confirmed)warn('暂时无法确认隐私遮罩状态');
+    },5500);
+  }
+  function available(){return displayEnabled()&&!document.hidden}
+  toggle.onclick=()=>{
+    if(!available()||toggle.disabled)return;
+    channel.send(confirmed?'curtain:off':'curtain:on');
+    render('pending');
+    watchdog();
+  };
+  suspend();
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)suspend()});
+  return {suspend,poll(){
+    if(!available()){suspend();return}
+    if(!active){active=true;badge.hidden=false;watchdog()}
+    if(channel.bufferedAmount<108192)channel.send('curtain:status');
+  },receive(data){
+    if(!available())return;
+    const match=/^curtain:(on|off|pending|unknown):(status|phone|local|display|lost|denied|failed|unauthorized)$/.exec(data);
+    if(!match)return;
+    const [,state,reason]=match;
+    badge.hidden=false;active=true;watchdog();
+    render(state,reason==='unauthorized');
+    if(state==='off'&&confirmed){
+      warn(({local:'Mac 本机已解除隐私遮罩',phone:'隐私遮罩已关闭',
+        display:'显示器已变化，隐私遮罩已解除'})[reason]||'隐私遮罩已解除，现场可能看到桌面');
+    }else if(reason==='failed'||reason==='denied'){
+      warn('Mac 未能更改遮罩，请核对本机授权和显示器');
+    }
+    if(state==='on'||state==='off')confirmed=state==='on';
+  }};
+}
 function displayMessage(value){
   const [kind,token,count,index]=value.split(':');
   if(kind==='denied'){
@@ -357,7 +430,8 @@ function desktopClipboard(value){
 }
 pc.ondatachannel=e=>{
   channel=e.channel;
-  channel.onclose=stopSound;
+  if(config.embedded&&config.control&&!curtainUI)curtainUI=installCurtainUI();
+  channel.onclose=()=>{stopSound();curtainUI?.suspend()};
   channel.onopen=reportPlaying;
   reportPlaying();
   let latency, lastPing=0, fps, previous, sampling=false;
@@ -384,7 +458,8 @@ pc.ondatachannel=e=>{
   }
   channel.onmessage=m=>{
     if(typeof m.data!=='string')return;
-    if(m.data.startsWith('audio:off:')){
+    if(m.data.startsWith('curtain:'))curtainUI?.receive(m.data);
+    else if(m.data.startsWith('audio:off:')){
       if(m.data==='audio:off:'+soundRequest)stopSound();
     }else if(m.data.startsWith('display:'))displayMessage(m.data.slice(8));
     else if(m.data.startsWith('clip:')){
@@ -401,6 +476,7 @@ pc.ondatachannel=e=>{
   let nextCounts=performance.now()+5000;
   timer=setInterval(()=>{
     if(channel.readyState!=='open')return;
+    curtainUI?.poll();
     sampleVideo();
     channel.send('ping:'+performance.now());
     if(config.embedded && performance.now()>=nextCounts && (taps || keys || scrolls)){
