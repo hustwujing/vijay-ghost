@@ -22,7 +22,7 @@
 ## Review Focus
 
 - Process death while verifying a replacement must leave the old `NEEDS_UPDATE` record intact; covered by Task 1 transaction test.
-- A target username/host change must remove only the affected Mac credential, not unrelated machines or WebRTC values; covered by Task 1 scope test.
+- A host change removes both credentials so an old password is never submitted to a new machine; username/auth-type change removes only the affected Mac credential; unrelated machines remain untouched; covered by Task 1 scope test.
 - Authentication cancellation/timeout must wipe the decrypted Mac password and keep the record unchanged; covered by Task 2 lease test.
 - Keystore invalidation/corrupt ciphertext must become recovery-required without logging or returning partial text; covered by Task 2 corruption test.
 - Generic connection failures must never mark a password stale; covered by Task 3 failure-mapping test.
@@ -47,7 +47,7 @@
 
 - [ ] **Step 1: Write failing repository state tests**
 
-Assert missing→verified→valid, explicit rejection→needs-update, failed replacement leaves old ciphertext/stale status, successful replacement atomically changes ciphertext/status, display-name edit preserves both values, host/user/type edit removes only mismatched Mac credentials, shortcut deletion removes both, and unrelated scopes survive.
+Assert missing→verified→valid, explicit rejection→needs-update, failed replacement leaves old ciphertext/stale status, successful replacement atomically changes ciphertext/status, display-name edit preserves both values, host edit removes both, user/auth-type edit removes only Mac login, shortcut deletion removes both, and unrelated scopes survive.
 
 - [ ] **Step 2: Run and verify failure**
 
