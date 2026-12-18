@@ -1,25 +1,42 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-app="${VG_APP:-$HOME/Applications/Vijay Ghost Desktop.app}"
-pin="$HOME/Library/Application Support/Vijay Ghost Desktop/signing.sha1"
-if [[ ! -f "$pin" ]]; then
-    echo "请先运行 desktop/setup-signing.sh 创建本机专用签名。" >&2
-    exit 1
+[[ -z ${VG_APP:-} || $VG_APP == "$HOME/Applications/Vijay Ghost Desktop.app" ]] ||
+    { echo "Only the standard per-user install path is supported" >&2; exit 1; }
+signing=(--timestamp=none)
+if [[ ${VG_RELEASE:-0} == 1 ]]; then
+    [[ -n ${VG_DEVELOPER_ID:-} && $VG_DEVELOPER_ID != - &&
+       ${VG_TEAM_ID:-} =~ ^[A-Z0-9]{10}$ && -n ${VG_NOTARY_PROFILE:-} &&
+       ${VG_LOCAL_DEVELOPMENT:-0} != 1 ]] ||
+        { echo "Release requires VG_DEVELOPER_ID, VG_TEAM_ID and VG_NOTARY_PROFILE with local development disabled" >&2; exit 1; }
+    identity=$VG_DEVELOPER_ID
+    security find-identity -v -p codesigning | grep -F "Developer ID Application:" |
+        grep -F "($VG_TEAM_ID)" | grep -F -- "$identity" >/dev/null ||
+        { echo "VG_DEVELOPER_ID must identify a valid Developer ID Application for VG_TEAM_ID" >&2; exit 1; }
+    signing=(--timestamp --options runtime)
+    pin=$VG_TEAM_ID
+else
+    echo "Development only — local signature, no notarization" >&2
+    pin="$HOME/Library/Application Support/Vijay Ghost Desktop/signing.sha1"
+    if [[ ! -f "$pin" ]]; then
+        echo "请先运行 desktop/setup-signing.sh 创建本机专用签名。" >&2
+        exit 1
+    fi
+    identity=$(cat "$pin")
+    if [[ ! "$identity" =~ ^[0-9A-F]{40}$ ]] ||
+       ! security find-identity -p codesigning | grep -F "$identity" >/dev/null; then
+        echo "本机签名身份不可用。请检查登录钥匙串和签名指纹，构建已停止。" >&2
+        exit 1
+    fi
+    pin=$identity
 fi
-identity=$(cat "$pin")
-if [[ ! "$identity" =~ ^[0-9A-F]{40}$ ]] ||
-   ! security find-identity -p codesigning | grep -F "$identity" >/dev/null; then
-    echo "本机签名身份不可用。请检查登录钥匙串和签名指纹，构建已停止。" >&2
-    exit 1
-fi
-requirement="identifier \"com.vghost.desktop\" and certificate leaf = H\"$identity\""
+requirement=$(/usr/bin/python3 -c 'import install_app,sys; print(install_app.requirement(sys.argv[1]))' "$pin")
 mkdir -p .build
-destination=$app
 stage=$(mktemp -d "$PWD/.build/stage.XXXXXX")
 app="$stage/Vijay Ghost Desktop.app"
 trap 'rm -rf "$stage"' EXIT
 flavor=VG_STANDARD
+if [[ ${VG_RELEASE:-0} == 1 ]]; then flavor=VG_RELEASE; fi
 if [[ "${VG_LOCAL_DEVELOPMENT:-0}" == 1 ]]; then flavor=VG_LOCAL_DEVELOPMENT; fi
 bash runtime/stage.sh "$app/Contents/Resources/runtime" "$identity"
 for arch in arm64 x86_64; do
@@ -48,7 +65,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>Vijay Ghost Desktop</string>
 <key>CFBundleName</key><string>Vijay Ghost Desktop</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>10</string>
+<key>CFBundleVersion</key><string>11</string>
 <key>CFBundleShortVersionString</key><string>0.2.7</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>LSUIElement</key><true/>
@@ -63,17 +80,19 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 install -m 755 .build/VijayGhost "$app/Contents/MacOS/Vijay Ghost Desktop"
-/usr/bin/codesign --force --sign "$identity" --timestamp=none "$app"
-/usr/bin/codesign --verify --all-architectures --strict -R="$requirement" "$app"
-mkdir -p "$(dirname "$destination")"
-if [[ -e "$destination" ]]; then
-    [[ -d "$destination" && ! -L "$destination" && "$(plutil -extract CFBundleIdentifier raw "$destination/Contents/Info.plist")" == com.vghost.desktop ]] ||
-        { echo "目标不是 Vijay Ghost Desktop，未替换。" >&2; exit 1; }
-    backup=$(mktemp -d "$PWD/.build/previous.XXXXXX")
-    mv "$destination" "$backup/Vijay Ghost Desktop.app"
+if [[ -n ${VG_BUILD_NUMBER:-} ]]; then
+    [[ $VG_BUILD_NUMBER =~ ^[0-9]+$ ]] || exit 2
+    plutil -replace CFBundleVersion -string "$VG_BUILD_NUMBER" "$app/Contents/Info.plist"
 fi
-if ! mv "$app" "$destination"; then
-    if [[ -n "${backup:-}" ]]; then mv "$backup/Vijay Ghost Desktop.app" "$destination"; fi
-    exit 1
+if [[ ${VG_RELEASE:-0} == 1 ]]; then
+    plutil -insert VGDeveloperTeam -string "$VG_TEAM_ID" "$app/Contents/Info.plist"
 fi
-echo "已安装 $destination"
+/usr/bin/codesign --force --sign "$identity" "${signing[@]}" -r="designated => $requirement" "$app"
+/usr/bin/codesign --verify --deep --all-architectures --strict -R="$requirement" "$app"
+if [[ ${VG_RELEASE:-0} == 1 ]]; then
+    ditto -c -k --keepParent "$app" "$stage/submission.zip"
+    xcrun notarytool submit "$stage/submission.zip" --keychain-profile "$VG_NOTARY_PROFILE" --wait
+    xcrun stapler staple "$app"
+fi
+./install-app.sh "$app"
+echo "已安装 $HOME/Applications/Vijay Ghost Desktop.app"

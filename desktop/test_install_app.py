@@ -1,0 +1,175 @@
+import hashlib
+import json
+import os
+import select
+import signal
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import install_app as installer
+
+
+class Install(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.target = self.home / "Applications/Vijay Ghost Desktop.app"
+        self.launch = self.home / ".local/bin/vijay-desktop"
+        self.launch.parent.mkdir(parents=True)
+        self.old = "#!/bin/bash\n# Vijay Ghost Desktop launcher\nexit 42\n"
+        self.launch.write_text(self.old)
+        self.launch.chmod(0o700)
+        self.new = self.home / "new.app"
+        self.contents = self.new / "Contents"
+        self.plist("12")
+        exe = self.contents / "MacOS/Vijay Ghost Desktop"
+        exe.parent.mkdir()
+        exe.write_text("#!/bin/bash\nexit 0")
+        exe.chmod(0o755)
+        runtime = self.contents / "Resources/runtime"
+        workers = {}
+        for arch in ("arm64", "x86_64"):
+            worker = runtime / arch / "vijay-share"
+            worker.parent.mkdir(parents=True)
+            shutil.copy2(exe, worker)
+            workers[arch] = hashlib.sha256(worker.read_bytes()).hexdigest()
+        (runtime / "probe-supervisor.pl").touch()
+        (runtime / "runtime-manifest.json").write_text(json.dumps(dict(v=1, workers=workers)))
+        shutil.copytree(self.new, self.target)
+        self.plist("11", root=self.target)
+        self.failed = ""
+        self.observed = False
+        self.tx = self.target.parent / ".vijay-recovery"
+        mock = patch.object(installer, "output", self.output)
+        mock.start()
+        self.addCleanup(mock.stop)
+
+    def plist(self, version, identifier="com.vghost.desktop", root=None):
+        path = (root or self.new) / "Contents/Info.plist"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(plistlib.dumps(dict(CFBundleIdentifier=identifier, CFBundleVersion=version,
+                                            CFBundleExecutable="Vijay Ghost Desktop")))
+
+    def output(self, *args):
+        if self.failed == "ticket" and "stapler" in args:
+            raise ValueError("bad ticket")
+        if self.failed == "requirement" and "-r-" in args:
+            return "designated => identifier bogus"
+        if args[-1] == "--readiness-json":
+            self.observed = (self.tx / "previous.app").exists()
+            return json.dumps([dict(item=k, state="ACTION" if self.failed == k else "PASS")
+                               for k in "install runtime launcher screen accessibility password trustedKeychain".split()])
+        if args[-1] == "--check":
+            return "screen=true accessibility=true"
+        if "csreq" in str(args[0]):
+            return args[2][1:]
+        if "lipo" in str(args[0]):
+            return args[-1].parent.name
+        if self.failed == "signature":
+            raise ValueError("bad signature")
+        return "designated => " + installer.requirement("A"*40)
+
+    def install(self):
+        installer.install(self.home, self.new, "A"*40)
+
+    def rollback(self):
+        with self.assertRaises(ValueError):
+            self.install()
+        self.assertEqual(self.launch.read_text(), self.old)
+        self.assertEqual(plistlib.loads((self.target/"Contents/Info.plist").read_bytes())["CFBundleVersion"], "11")
+
+    def test_invalid(self):
+        self.plist("12", "wrong")
+        self.rollback()
+        self.plist("10")
+        self.rollback()
+        self.plist("12")
+        self.failed = "signature"
+        self.rollback()
+        self.failed = "requirement"
+        self.rollback()
+        self.failed = ""
+        (self.contents/"Resources/runtime/arm64/vijay-share").write_text("broken")
+        self.rollback()
+
+    def test_rollback(self):
+        for self.failed in ("password", "trustedKeychain", "screen", "accessibility", "runtime"):
+            self.rollback()
+            self.assertTrue(self.observed)
+
+    def test_success(self):
+        self.install()
+        self.assertTrue(self.observed)
+        self.assertFalse(self.tx.exists())
+        self.assertNotEqual(self.launch.read_text(), self.old)
+
+    def test_interrupt(self):
+        with patch.object(installer, "probe", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.install()
+        self.plist("9")
+        self.rollback()
+
+    def test_unknown(self):
+        self.plist("11", "unknown", self.target)
+        self.rollback()
+        self.assertIn(b"unknown", (self.target/"Contents/Info.plist").read_bytes())
+
+    def test_untrusted_paths(self):
+        self.launch.write_text("unrelated")
+        with self.assertRaises(ValueError):
+            self.install()
+        self.assertEqual(self.launch.read_text(), "unrelated")
+        self.launch.unlink()
+        self.launch.symlink_to(self.home / "dangling")
+        with self.assertRaises(ValueError):
+            self.install()
+        self.assertTrue(self.launch.is_symlink())
+        self.launch.unlink()
+        self.target.chmod(0o777)
+        with self.assertRaises(ValueError):
+            self.install()
+        self.assertTrue(self.target.exists())
+
+    def test_ticket(self):
+        plist = self.contents / "Info.plist"
+        info = plistlib.loads(plist.read_bytes())
+        info["VGDeveloperTeam"] = "ABCD123456"
+        plist.write_bytes(plistlib.dumps(info))
+        self.failed = "ticket"
+        with self.assertRaisesRegex(ValueError, "bad ticket"):
+            installer.install(self.home, self.new, "ABCD123456")
+
+    @unittest.skipUnless(os.getenv("VG_TEST_WORKER"), "requires the packaged worker")
+    def test_worker_signal(self):
+        worker = Path(os.environ["VG_TEST_WORKER"]).resolve()
+        with subprocess.Popen([worker, "--stdio", "--demo"], cwd=self.home,
+                              env=dict(HOME=str(self.home), TMPDIR=str(self.home), PATH="/usr/bin:/bin"),
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              start_new_session=True) as proc:
+            try:
+                self.assertTrue(select.select([proc.stdout], [], [], 30)[0])
+                self.assertTrue(proc.stdout.readline().startswith(b"VG1 "))
+                proc.terminate()
+                _, errors = proc.communicate(timeout=10)
+                self.assertEqual(proc.returncode, -signal.SIGTERM, errors)
+            finally:
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
+
+    def test_release(self):
+        result = subprocess.run(["bash", Path(__file__).with_name("build-mac.sh")],
+                                env=dict(HOME=str(self.home), VG_RELEASE="1", PATH="/usr/bin:/bin"),
+                                capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"VG_DEVELOPER_ID", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

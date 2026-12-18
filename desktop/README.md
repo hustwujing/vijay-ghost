@@ -6,7 +6,7 @@ Mac 端常驻菜单栏，使用 Android 同款图标。WebRTC 使用本地 ICE �
 
 Mac 应用最低系统为 macOS 13，包含 Apple 芯片和 Intel 两个架构。以下是本机开发流程，需要 Swift 工具链、macOS SDK 和 uv。视频运行时使用 Python 3.12，在 macOS 13 上选择 PyAV 15.1，在更新系统上使用 PyAV 19.1。首次运行会在当前用户的登录钥匙串中创建专用的本地代码签名身份，私钥不可导出。公开证书指纹保存在用户的 Application Support 目录。构建时按指纹匹配，找不到时停止，避免回退到临时签名。重建前请从菜单中退出旧版本。首次从临时签名切换到固定签名，需在系统设置中移除旧条目并为新应用重新授权。后续请保留该身份和指纹文件。
 
-本地签名只用于开发验证，未做 Apple 公证。请勿向其他人分发开发私钥。单独复制应用缺少 SSH 启动脚本和 Python 运行时。团队分发前需将其打包并使用适用的正式签名。
+本地签名只用于开发验证，未做 Apple 公证。请勿向其他人分发开发私钥。安装器同时更新 SSH 启动器和应用内的离线运行时。需要 Xcode 命令行工具提供的 Python 3。先在两个原生架构的 Mac 上分别运行 `desktop/runtime/build-worker.sh`，将各自的 `desktop/.build/runtime/<架构>/` 连同摘要汇集到构建机同一路径。仅构建本机运行时时可显式使用 `VG_LOCAL_DEVELOPMENT=1`，该选项也会显示开发专用的仅密码模式开关，请勿用于常规部署。
 
 ```sh
 desktop/setup-signing.sh
@@ -40,12 +40,7 @@ cat "$out"
 
 ## 从手机 App 连接
 
-请先按上方说明安装 Mac 应用并配置录屏。Mac 端在仓库根目录运行以下命令，首次运行会预装本地依赖。启动脚本引用当前仓库路径，移动仓库后请重新安装。Mac 应用与 `share.py` 需使用同一版本。更新时请一起替换，两者之间的本地采集协议要求 `VG-FRAMES 1`。
-
-```sh
-printf '{"type":"stop"}\n' | uv run --python 3.12 desktop/share.py --stdio --demo >/dev/null
-desktop/install-launcher.sh
-```
+请先按上方说明安装 Mac 应用并配置录屏。安装器写入 `~/.local/bin/vijay-desktop`，无需另装 uv 或保留源码即可连接。更新时一起替换应用和启动器，两者之间的本地采集协议要求 `VG-FRAMES 1`。
 
 在 Mac 菜单栏选择「设置连接密码」，输入两次独立的 8 至 128 字符密码。请勿使用 SSH、Relay 或系统登录密码。要修改请验证旧密码。忘记时通过「忘记连接密码」验证 Mac 本机用户并重置，重置会撤销手机信任。更改密码前请先结束正在进行的共享。
 
@@ -93,3 +88,10 @@ swiftc -parse-as-library Screen.swift TrustedPhone.swift ConnectionPassword.swif
 ## 本地检查
 
 安装 Python Playwright 和 Chrome 后运行 `python3 test_desktop.py`，无需手机或录屏权限。测试覆盖合成视频、双向消息、错误来源拒绝、一次性页面与断开。页面里的 ms 是数据通道往返用时，无法代表画面端到端延迟。
+
+
+## 签名升级与恢复
+
+退出旧版后运行 `VG_BUILD_NUMBER=12 desktop/build-mac.sh`，每次升级使用高于已安装版本的整数构建号。目标固定为 `~/Applications/Vijay Ghost Desktop.app`。首次安装允许密码、信任和系统权限待设置。升级时须在新进程中通过密码、信任钥匙串、录屏、辅助功能以及运行时和启动器检查，即使平时只查看也需要辅助功能授权。失败时恢复旧应用和启动器。若安装进程中断，重新运行安装器会先处理 `~/Applications/.vijay-recovery`。遇到恢复冲突请保留目录，核对目标，避免覆盖其他文件。
+
+正式构建在两个原生构建机均设置 `VG_RELEASE=1` 和 `VG_DEVELOPER_ID`（Developer ID Application 身份），重新生成两份媒体程序。打包机还需导出独立核实的十位 `VG_TEAM_ID`、已配置的 `VG_NOTARY_PROFILE` 和递增的 `VG_BUILD_NUMBER`。运行 `desktop/build-mac.sh` 将向 Apple 提交签名包、等待公证并装订票据，然后在本机安装。已有公证包可用 `VG_RELEASE=1 VG_TEAM_ID=已核实的团队编号 desktop/install-app.sh /完整路径/应用.app` 安装。不同签名身份之间禁止自动覆盖。

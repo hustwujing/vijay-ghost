@@ -184,12 +184,21 @@ struct SystemReadinessProbe: DesktopReadinessProbing {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser
         let app = home.appendingPathComponent("Applications/Vijay Ghost Desktop.app")
-        let pin = home.appendingPathComponent("Library/Application Support/Vijay Ghost Desktop/signing.sha1")
         data.install = false
-        if Bundle.main.bundleURL.path == app.path,
-           let identity = try? String(contentsOf: pin, encoding: .ascii).trimmingCharacters(in: .whitespacesAndNewlines),
+        var expected: String?
+        #if VG_RELEASE
+        if let team = Bundle.main.object(forInfoDictionaryKey: "VGDeveloperTeam") as? String,
+           team.range(of: "^[A-Z0-9]{10}$", options: .regularExpression) != nil {
+            expected = #"identifier "com.vghost.desktop" and anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "\#(team)""#
+        }
+        #else
+        let pin = home.appendingPathComponent("Library/Application Support/Vijay Ghost Desktop/signing.sha1")
+        if let identity = try? String(contentsOf: pin, encoding: .ascii).trimmingCharacters(in: .whitespacesAndNewlines),
            identity.count == 40, identity.allSatisfy({ $0.isHexDigit }) {
-            let requirement = #"identifier "com.vghost.desktop" and certificate leaf = H"\#(identity)""#
+            expected = #"identifier "com.vghost.desktop" and certificate leaf = H"\#(identity)""#
+        }
+        #endif
+        if Bundle.main.bundleURL.path == app.path, let requirement = expected {
             data.install = output("/usr/bin/codesign", ["--verify", "--strict", "--all-architectures",
                                                        "-R=" + requirement, app.path]) != nil
         }
