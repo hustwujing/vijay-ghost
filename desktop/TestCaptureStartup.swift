@@ -177,7 +177,11 @@ private final class Hardware: DesktopEnvironmentReading, PowerManaging {
         _ = try await f.hub.attach(b.session)
         precondition(f.hub.options(a.session, alone: false) == "none")
         precondition(f.hub.options(b.session, alone: true) == "none")
+        precondition(f.hub.curtainSource(for: a.session) == nil)
         f.hub.detach(b.session.id)
+        precondition(f.hub.curtainSource(for: a.session) != nil)
+        var resets = 0
+        f.hub.curtainReset = { resets += 1 }
         a.started()
         a.session.sound.request("1", eligible: true)
         a.session.sound.check(false)
@@ -187,6 +191,7 @@ private final class Hardware: DesktopEnvironmentReading, PowerManaging {
         precondition(!f.hub.select(a.session, "old:2", alone: true))
         precondition(!f.hub.select(a.session, token+":2", alone: false))
         precondition(f.hub.select(a.session, token+":2", alone: true))
+        precondition(resets == 1 && f.hub.curtainSource(for: a.session) == nil)
         precondition(a.session.sound.token == nil)
         f.display = 72
         f.bounds.origin.x = -4
@@ -200,6 +205,14 @@ private final class Hardware: DesktopEnvironmentReading, PowerManaging {
         f.ids = [1]
         f.hub.reconfigureIfNeeded()
         precondition(a.session.stopping)
+        precondition(resets == 2)
+        let locked = Fixture(), controller = Peer(control: true)
+        _ = try await locked.hub.attach(controller.session)
+        locked.hub.curtainReset = { resets += 1 }
+        locked.hardware.state.sessionLocked = true
+        precondition(locked.hub.curtainSource(for: controller.session) == nil)
+        locked.hub.reconfigureIfNeeded()
+        precondition(resets == 3 && controller.session.stopping)
         try await immediateAndShared()
         try await earlyInterruption()
         try await polling()

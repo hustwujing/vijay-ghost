@@ -341,6 +341,13 @@ struct CaptureStartError: Error {
     private var expiry: Task<Void, Never>?
     private var awaitingPoll = false
     private var captureAnnounced = false
+    var curtainReset: (() -> Void)?
+    func curtainSource(for peer: DesktopSession) -> Source? {
+        guard viewers.count == 1, pending.isEmpty, inputBounds(for: peer) != nil,
+              environment.snapshot().sessionLocked != true else { return nil }
+        return source
+    }
+
     private var source: Source?
 
     init(environment: DesktopEnvironmentReading = SystemDesktopEnvironmentReader(),
@@ -453,6 +460,7 @@ struct CaptureStartError: Error {
             request.session.onStop = nil
             request.result.resume(returning: .failure(CaptureStartError(failure ?? .captureStartFailed)))
         } else if let viewer = viewers.removeValue(forKey: id) {
+            curtainReset?()
             viewer.session.inputDevice.release()
             viewer.session.sound.check(false)
             viewer.session.onStop = nil
@@ -556,6 +564,7 @@ struct CaptureStartError: Error {
     }
 
     private func start() {
+        curtainReset?()
         for viewer in viewers.values { viewer.session.sound.check(false) }
         let deadline = now().advanced(by: .seconds(8))
         awaitingPoll = true
@@ -665,6 +674,7 @@ struct CaptureStartError: Error {
             try? await stream.stopCapture()
             throw error
         }
+        screen.captureStream = stream
         return Source(display:id, bounds:bounds, screen:screen) {
             Task { try? await stream.stopCapture() }
         }

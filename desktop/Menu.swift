@@ -52,6 +52,8 @@ import UserNotifications
     private var inputItem = NSMenuItem()
     private let sessions = Sessions()
     private let hub = CaptureHub()
+    private var curtain: PrivacyCurtain?
+    private var curtainItem = NSMenuItem()
     private var active:Bool { !sessions.all.isEmpty }
     private var allowControl: Bool {
         get { UserDefaults.standard.bool(forKey: "acceptControlRequests") }
@@ -121,6 +123,8 @@ import UserNotifications
         menu.addItem(first)
         soundItem = add("共享系统声音", "speaker.wave.2", #selector(toggleSound))
         connectionsItem = add("当前连接", "display.2", #selector(refreshLists))
+        curtainItem = add("本机隐私遮罩…", "eye.slash", #selector(toggleCurtain))
+        hub.curtainReset = { [weak self] in self?.curtain?.end() }
         disconnectItem = add("断开全部连接", "stop.circle", #selector(disconnect))
         menu.addItem(.separator())
         #if VG_LOCAL_DEVELOPMENT
@@ -361,7 +365,33 @@ import UserNotifications
         return peer
     }
 
+    private var curtainPeer: DesktopSession? {
+        guard sessions.all.count == 1, let peer = soundPeer, peer.sound.invalidate == nil,
+              peer.phone != nil, hub.curtainSource(for: peer)?.screen.captureStream != nil else { return nil }
+        return peer
+    }
+
+    @objc private func toggleCurtain() {
+        guard PrivacyCurtain.localClick else { return }
+        if curtain?.active == true { curtain?.end(); refresh(); return }
+        // Only a local menu click may initiate owner authentication.
+        guard let peer = curtainPeer, let source = hub.curtainSource(for: peer),
+              let stream = source.screen.captureStream,
+              let screen = NSScreen.screens.first(where: {
+                  ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == source.display
+              }) else { return }
+        if curtain == nil { curtain = PrivacyCurtain() }
+        peer.inputDevice.release()
+        curtain?.begin(screen: screen, id: source.display, stream: stream, phone: peer.phone?.code ?? "",
+            valid: { [weak self, weak peer] in
+                guard let self, let peer, self.curtainPeer === peer else { return false }
+                return self.hub.curtainSource(for: peer)?.screen === source.screen
+            }, stop: { [weak peer] in peer?.stop() })
+        refresh()
+    }
+
     @objc private func toggleSound() {
+        guard curtain?.paused != true else { return }
         guard let peer = soundPeer, let token = peer.sound.token,
               soundItem.representedObject as? String == peer.id.uuidString + token else { return }
         if peer.sound.active {
@@ -388,6 +418,10 @@ import UserNotifications
     }
 
     private func refresh() {
+        curtain?.check()
+        curtainItem.title = curtain?.active == true ? "退出本机隐私遮罩" : "本机隐私遮罩…"
+        if curtain?.failed == true { curtainItem.title = "遮罩不可用 · 未遮挡桌面" }
+        curtainItem.isEnabled = curtain?.active == true || (curtain?.available != false && curtainPeer != nil)
         diagnostics.refresh()
         let permissions = Permissions.current()
         let ready = permissions.screen
@@ -699,7 +733,7 @@ import UserNotifications
                 try? socket.close()
                 continue
             }
-            if editingPassword {
+            if editingPassword || curtain?.active == true {
                 try? socket.write(contentsOf: Data("ERROR busy\n".utf8))
                 try? socket.close()
                 continue
@@ -840,7 +874,7 @@ import UserNotifications
     }
 
     private func receive(_ input:Input, peer:DesktopSession, clipboard: DesktopClipboard?) {
-        guard !peer.stopping else { return }
+        guard !peer.stopping, curtain?.paused != true else { return }
         if input.kind == "audio", let token = input.value,
            (1...9).contains(token.utf8.count), token.utf8.allSatisfy({ (48...57).contains($0) }) {
             peer.sound.request(token, eligible: soundPeer === peer)

@@ -6,6 +6,7 @@ import CoreMedia
 
 // A private session socket carries the geometry and tightly packed BGRA frames.
 final class Screen: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    @MainActor weak var captureStream: SCStream?
     let width: Int
     let height: Int
     private let lock = NSLock()
