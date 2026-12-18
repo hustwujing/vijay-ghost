@@ -42,6 +42,7 @@
 - Produces `DesktopCredentialType { WEBRTC, MAC_LOGIN }` and `DesktopCredentialStatus { MISSING, VALID, NEEDS_UPDATE }`.
 - Produces immutable `DesktopCredentialScope(shortcutId, host, user, type)` with canonical scope ID.
 - Produces repository methods `status(scope)`, `saveVerified(scope, char[])`, `markRejected(scope)`, `delete(scope)`, `onShortcutChanged(old, updated)`, and package-private `readCiphertext(scope)`.
+- Produces injectable package-private `CredentialCipher` with `encrypt(scope, char[])` and `decrypt(scope, ciphertext)`; Task 1 tests use a fake and Task 2 supplies Android Keystore.
 - Persistence writes ciphertext and status with one synchronous `SharedPreferences.Editor.commit()`.
 
 - [ ] **Step 1: Write failing repository state tests**
@@ -79,7 +80,7 @@ git commit -m "feat: model saved desktop credential state"
 **Interfaces:**
 - Produces `encrypt(scope, char[]) -> String` and `decrypt(scope, String) -> char[]` with aliases `vghost_desktop_webrtc_v1` and `vghost_desktop_mac_login_v1`.
 - Produces `DesktopCredentialLease implements AutoCloseable` with `char[] copy()`; `close()` zeros the owned array and copies are caller-owned.
-- Produces `DesktopCredentialUnlock.begin(Activity, SessionId, Callback)` and a session token valid only until the owning remote-desktop Activity ends.
+- Produces `DesktopCredentialUnlock.begin(Activity, String sessionId, Callback)` and validates the 32-lowercase-hex ID through `DesktopLogPolicy.isSessionId`; the session token is valid only until the owning remote-desktop Activity ends.
 
 - [ ] **Step 1: Write failing crypto/lease tests using injected fakes**
 
