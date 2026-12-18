@@ -130,6 +130,7 @@ final class VncTransport implements RemoteDesktopTransport {
     }
 
     @Override public View view() { return root; }
+    @Override public boolean hasDetailsAction() { return true; }
 
     private void emit(Event event) {
         listener.onEvent(generation, event, null);
@@ -138,7 +139,7 @@ final class VncTransport implements RemoteDesktopTransport {
     private void unavailable() {
         TextView message = new TextView(host);
         message.setGravity(Gravity.CENTER);
-        message.setText("无法打开 VNC 查看器，请检查机器配置和系统 WebView。\n\n点按返回");
+        message.setText("无法打开桌面查看器，请检查机器配置和系统 WebView。\n\n点按返回");
         message.setOnClickListener(v -> host.finish());
         root.addView(message);
     }
@@ -190,6 +191,7 @@ final class VncTransport implements RemoteDesktopTransport {
 
     private void receive(String data) {
         if (data == null || data.length() > 131072) return;
+        if ("details".equals(data)) { listener.onDetails(generation); return; }
         if ("exit".equals(data)) {
             if (failed) host.finish(); // The session has closed. Only the error page is attached.
             else emit(Event.CLOSED);
@@ -198,7 +200,7 @@ final class VncTransport implements RemoteDesktopTransport {
         if("retry".equals(data)){ if (failed) retry.run(); return; }
         if(data.startsWith("copy:") && COPY_CODE.matcher(data).matches()){
             android.content.ClipboardManager clipboard=host.getSystemService(android.content.ClipboardManager.class);
-            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("VNC 诊断",
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("远程桌面诊断",
                 "Vijay Ghost · Android "+Build.VERSION.SDK_INT+" · "+data.substring(5)));
             port.postMessage(new WebMessage("copied"));
             return;
@@ -208,6 +210,7 @@ final class VncTransport implements RemoteDesktopTransport {
             case "start":
                 if(started)return;
                 started=true;
+                listener.onViewerReady(generation);
                 port.postMessage(new WebMessage("pause-input:0"));
                 ui.removeCallbacks(timeout);
                 ui.postDelayed(timeout,35000);

@@ -81,7 +81,7 @@ public final class DesktopCredentialEdit {
         for (Diagnosis state : resets) {
             boolean shared = state.recovery == DesktopCredentialRepository.Recovery.SHARED_KEY;
             warning.append(shared ? "\n清除所有机器的" : "\n删除这台机器的")
-                .append(state.scope.type() == DesktopCredentialType.WEBRTC ? "低延迟连接密码" : "Mac 登录 / VNC 密码")
+                .append(state.scope.type() == DesktopCredentialType.WEBRTC ? "低延迟连接密码" : "Mac 登录 / 屏幕共享密码")
                 .append(shared ? "和共享密钥。" : "记录。");
         }
         warning.append("\n每项都需解锁手机。即使之后取消或保存失败，已重置的密码仍需重新输入。");

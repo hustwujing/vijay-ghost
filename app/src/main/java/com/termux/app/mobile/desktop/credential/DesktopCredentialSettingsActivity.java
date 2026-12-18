@@ -96,7 +96,7 @@ public final class DesktopCredentialSettingsActivity extends Activity {
         space(body, 6);
         body.addView(text(this, machine.getName(), 16, R.color.mr_secondary, false));
         addRow(body, web, null, "低延迟连接密码");
-        addRow(body, mac, auth, "Mac 登录 / VNC 密码");
+        addRow(body, mac, auth, "Mac 登录 / 屏幕共享密码");
         setContentView(scroll(this, body));
     }
 
@@ -119,8 +119,8 @@ public final class DesktopCredentialSettingsActivity extends Activity {
         body.addView(row);
         row.addView(text(this, label, 18, R.color.mr_text, true));
         space(row, 8);
-        String method = !mac ? "WebRTC" : missing || reset ? "屏幕共享" :
-            auth == MacAuth.VNC ? "独立 VNC 密码" : "Mac 登录密码";
+        String method = !mac ? "低延迟连接" : missing || reset ? "屏幕共享" :
+            auth == MacAuth.VNC ? "独立屏幕共享密码" : "Mac 登录密码";
         row.addView(text(this, status + " · " + method, 15, R.color.mr_blue, true));
         String hint = missing ? "连接时可选择安全保存密码。" :
             (reset ? "请先重置，再连接并勾选安全保存。" : "连接时输入新密码。") + "验证成功后更新保存的密码。";
@@ -138,7 +138,7 @@ public final class DesktopCredentialSettingsActivity extends Activity {
             Button retry = button(this, "重试连接", true);
             retry.setTag("retry_" + type);
             retry.setOnClickListener(v -> {
-                if (!busy) startActivity(RemoteDesktopActivity.intent(this, machine.getId(), false,
+                if (!busy) startActivity(RemoteDesktopActivity.credentialIntent(this, machine.getId(),
                     mac ? Route.VNC : Route.WEBRTC));
             });
             row.addView(retry);
@@ -152,7 +152,7 @@ public final class DesktopCredentialSettingsActivity extends Activity {
             if (busy || !action.isEnabled()) return;
             if (reset) confirmReset(state, label, false);
             else {
-                Intent intent = RemoteDesktopActivity.intent(this, machine.getId(), false,
+                Intent intent = RemoteDesktopActivity.credentialIntent(this, machine.getId(),
                     mac ? Route.VNC : Route.WEBRTC)
                     .putExtra("updateCredential", true);
                 if (mac && !missing) intent.putExtra("credentialAuth", auth.name());

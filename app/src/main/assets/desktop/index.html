@@ -7,15 +7,15 @@
 header,footer,form{display:flex;align-items:center;gap:8px;padding:10px 14px;background:#131c29}
 header{padding-top:max(10px,env(safe-area-inset-top))}b{font-size:16px}span{color:#83e5c5;font-size:12px}
 button,input{border:0;border-radius:11px;background:#23334b;color:inherit;font:inherit;padding:11px 14px;white-space:nowrap}
-button:active{background:#365476}#end{margin-left:auto;color:#ffb9b5;background:#42282f}
+button:active{background:#365476}#details{margin-left:auto}#end{color:#ffb9b5;background:#42282f}
 main{flex:1;min-height:0;display:grid;place-items:center;position:relative;overflow:hidden}
-video{position:absolute;width:100%;height:100%;object-fit:contain;touch-action:pinch-zoom}
+video,#frozen{position:absolute;width:100%;height:100%;object-fit:contain;touch-action:pinch-zoom}
 p{color:#aec1dc;text-align:center;line-height:1.8;padding:18px;pointer-events:none}
 footer{padding-bottom:max(10px,env(safe-area-inset-bottom));overflow:auto}
 input{min-width:0;flex:1;font-size:16px}form button{background:#96c6ff;color:#08182c}
 [hidden]{display:none!important}small{color:#b2c1d9;margin-left:auto}
 </style>
-<header><b>远程桌面</b><span id="mode"></span><button id="end">断开</button></header>
+<header><b>远程桌面</b><span id="mode"></span><button id="details" hidden>详情</button><button id="end">断开</button></header>
 <main><video id="screenVideo" autoplay muted playsinline></video><p id="statusText">正在连接 Mac…</p></main>
 <form hidden><input placeholder="输入文字后发送" maxlength="512" autocomplete="off"><button>发送</button></form>
 <footer><button id="full">全屏</button><button id="keyboard" hidden>键盘</button>
@@ -27,8 +27,32 @@ const config=__CONFIG__, pc=new RTCPeerConnection({iceServers:[]});
 const $=q=>document.querySelector(q), video=$('video'), statusText=$('p');
 $('#mode').textContent=config.demo?'测试画面':config.control?'允许控制':'仅查看';
 let channel, timer, ended=false, gesture, paused=!!config.embedded;
+let answered=false, iceFailed=false;
+function freezeFrame(){
+  if($('#frozen'))return true;
+  desktopInput('pause-input');
+  ended=true;
+  clearInterval(timer);
+  try{
+    if(video.readyState<2 || !video.videoWidth || !video.videoHeight)return false;
+    const frame=document.createElement('canvas');
+    frame.id='frozen';
+    frame.width=video.videoWidth;
+    frame.height=video.videoHeight;
+    frame.getContext('2d').drawImage(video,0,0);
+    video.after(frame);
+    video.hidden=true;
+    return true;
+  }catch{return false}
+  finally{
+    if(channel?.readyState==='open')channel.send('stop');
+    pc.close();
+    video.srcObject=null;
+  }
+}
 function desktopInput(command){
-  if(command==='resume-input'){paused=false;return}
+  if(command==='freeze-frame')return freezeFrame();
+  if(command==='resume-input'){if(!ended && !iceFailed)paused=false;return}
   if(command==='pause-input')paused=true;
   if(command==='clear-input'||command==='pause-input'){
     gesture=null;
@@ -47,6 +71,10 @@ function stop(reason){
   $('header').hidden=false;
   pc.close();video.srcObject=null;statusText.hidden=false;statusText.textContent=reason;
   $('footer').hidden=$('form').hidden=$('#end').hidden=true;
+}
+if(config.embedded){
+  $('#details').hidden=false;
+  $('#details').onclick=()=>post({type:'details'});
 }
 $('#end').onclick=()=>stop('已断开连接');
 window.addEventListener('pagehide',()=>stop('已结束'));
@@ -105,7 +133,16 @@ video.onplaying=()=>{
     else notify();
   }
 };
+function reportIceFailure(){
+  if(!config.embedded || !answered || ended || iceFailed || pc.iceConnectionState!=='failed')return;
+  iceFailed=true;
+  desktopInput('pause-input');
+  post({type:'ice-failed'});
+}
+pc.oniceconnectionstatechange=reportIceFailure;
 pc.onconnectionstatechange=()=>{
+  reportIceFailure();
+  if(iceFailed || ended)return;
   if(config.embedded && pc.connectionState==='connected')post({type:'connected'});
   if(['failed','disconnected','closed'].includes(pc.connectionState))stop(config.embedded?'连接已断开，请在手机上重试。':'连接已断开，请从 Mac 重新发起。');
 };
@@ -124,6 +161,8 @@ async function start(){
     setTimeout(resolve,3000);
   });
   if(!(await post(pc.localDescription)).ok)throw Error();
+  answered=true;
+  reportIceFailure();
   setTimeout(()=>{if(!video.videoWidth)stop('没有收到画面，请检查网络后重试。')},25000);
 }
 start().catch(()=>stop('无法连接，请重新发起共享。'));

@@ -93,7 +93,7 @@ public class WebRtcTransportTest {
         fixture.seed(WEB);
         assertTrue(fixture.vault.markRejected(WEB));
         try (ActivityController<RemoteDesktopActivity> owner = Robolectric.buildActivity(RemoteDesktopActivity.class,
-                new Intent(context, RemoteDesktopActivity.class).putExtra("shortcut","office")).setup()) {
+                RemoteDesktopActivity.intent(context, "office", false, DesktopRoutePlanner.Route.WEBRTC)).setup()) {
             CredentialFixture.awaitVault();
             AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
             CheckBox save = dialog.getWindow().getDecorView().findViewWithTag("desktop_save");
@@ -115,7 +115,7 @@ public class WebRtcTransportTest {
         Context context = RuntimeEnvironment.getApplication();
         new ConnectionShortcutRepository(context).save(new ConnectionShortcut("office","Office","host","tester"));
         try (ActivityController<RemoteDesktopActivity> owner = Robolectric.buildActivity(RemoteDesktopActivity.class,
-                new Intent(context, RemoteDesktopActivity.class).putExtra("shortcut","office")).setup()) {
+                RemoteDesktopActivity.intent(context, "office", false, DesktopRoutePlanner.Route.WEBRTC)).setup()) {
             CredentialFixture.awaitVault();
             DesktopCredentialPrompt prompt = ReflectionHelpers.getField(session(owner.get()), "prompt");
             EditText input = ReflectionHelpers.getField(prompt, "input");
@@ -500,29 +500,78 @@ public class WebRtcTransportTest {
         }
     }
 
-    @Test public void lockedSessionOffersVncWithCurrentTargetAndMode() throws Exception {
-        assertVncRecovery("USER_SESSION_LOCKED", "使用 VNC 登录 Mac", true);
+    @Test public void typedMacErrorsAutomaticallyStartCompatibleConnectionInPlace() throws Exception {
+        for (String failure : new String[]{"USER_SESSION_LOCKED", "CAPTURE_START_FAILED", "ICE_DIRECT_FAILED"}) {
+            try (ActivityController<RemoteDesktopActivity> controller = openDesktop(true)) {
+                RemoteDesktopActivity activity = controller.get();
+                macLine(activity, "VG-ERROR 1 " + failure);
+                CredentialFixture.awaitVault();
+                assertNull(shadowOf(activity).getNextStartedActivity());
+                Object next = ReflectionHelpers.getField(activity, "transport");
+                assertTrue(next instanceof VncTransport);
+                assertTrue((boolean) ReflectionHelpers.getField(next, "control"));
+                assertEquals("office", activity.getIntent().getStringExtra("shortcut"));
+            }
+        }
     }
 
-    @Test public void directIceFailureOffersCompatibleConnection() throws Exception {
-        assertVncRecovery("ICE_DIRECT_FAILED", "改用兼容连接", false);
-    }
-
-    private static void assertVncRecovery(String failure, String action, boolean control) throws Exception {
-        try (ActivityController<RemoteDesktopActivity> controller = openDesktop(control)) {
+    @Test public void genericPageFailureDoesNotSpendTheFallbackBudget() {
+        try (ActivityController<RemoteDesktopActivity> controller = openDesktop(false)) {
             RemoteDesktopActivity activity = controller.get();
-            macLine(activity, "VG-ERROR 1 " + failure);
-            assertEquals(List.of("复制诊断", action), buttons(activity));
-            assertNull(shadowOf(activity).getNextStartedActivity());
-            textViews(activity).stream().filter(view -> view instanceof Button && action.contentEquals(view.getText()))
-                .findFirst().get().performClick();
-            assertNull(shadowOf(activity).getNextStartedActivity());
-            assertTrue(ReflectionHelpers.getField(activity, "transport") instanceof VncTransport);
-            Intent vnc = activity.getIntent();
-            assertEquals("VNC", vnc.getStringExtra("transport"));
-            assertEquals("office", vnc.getStringExtra("shortcut"));
-            assertEquals(control, vnc.getBooleanExtra("control", !control));
-            assertEquals(control ? 4 : 3, vnc.getExtras().size());
+            WebRtcTransport rtc = transport(activity);
+            assertTrue((boolean) ReflectionHelpers.callInstanceMethod(rtc, "handleMessage",
+                ReflectionHelpers.ClassParameter.from(String.class, "{\"type\":\"stop\",\"failed\":true}")));
+            shadowOf(Looper.getMainLooper()).idle();
+            assertTrue((boolean) ReflectionHelpers.getField(rtc, "closed"));
+            assertSame(rtc, transport(activity));
+            assertFalse(labels(activity).stream().anyMatch(text -> text.contains("WebRTC")));
+        }
+    }
+
+    private static boolean pageSignal(WebRtcTransport current, String signal) {
+        return ReflectionHelpers.callInstanceMethod(current, "handleMessage",
+            ReflectionHelpers.ClassParameter.from(String.class, signal));
+    }
+
+    @Test public void onlyCurrentAuthenticatedAnsweredIceFailureCanStartFallback() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+            RemoteDesktopActivity activity = owner.get();
+            WebRtcTransport old = transport(activity);
+            String ice = "{\"type\":\"ice-failed\"}";
+            assertFalse(pageSignal(old, ice));
+            afterProof(activity, false);
+            macLine(activity, resultLine(false));
+            macLine(activity, "VG1 " + offer(false));
+            assertFalse(pageSignal(old, ice));
+            assertTrue(pageSignal(old, "{\"type\":\"answer\",\"sdp\":\"synthetic\"}"));
+            awaitWrite(activity);
+            assertFalse(pageSignal(old, "{\"type\":\"disconnected\"}"));
+            assertTrue(pageSignal(old, ice));
+            shadowOf(Looper.getMainLooper()).idle();
+            CredentialFixture.awaitVault();
+            Object next = ReflectionHelpers.getField(activity, "transport");
+            assertTrue(next instanceof VncTransport);
+            assertFalse(pageSignal(old, ice));
+            shadowOf(Looper.getMainLooper()).idle();
+            assertSame(next, ReflectionHelpers.getField(activity, "transport"));
+        }
+    }
+
+    @Test public void queuedIceFailureCannotReplaceANewerSession() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+            RemoteDesktopActivity activity = owner.get();
+            afterProof(activity, false);
+            macLine(activity, resultLine(false));
+            macLine(activity, "VG1 " + offer(false));
+            WebRtcTransport rtc = transport(activity);
+            assertTrue(pageSignal(rtc, "{\"type\":\"answer\",\"sdp\":\"synthetic\"}"));
+            awaitWrite(activity);
+            assertTrue(pageSignal(rtc, "{\"type\":\"ice-failed\"}"));
+            activity.restart(DesktopRoutePlanner.Route.WEBRTC, false);
+            WebRtcTransport next = transport(activity);
+            assertNotSame(rtc, next);
+            CredentialFixture.awaitVault();
+            assertSame(next, transport(activity));
         }
     }
 
@@ -724,7 +773,7 @@ public class WebRtcTransportTest {
         Context context = RuntimeEnvironment.getApplication();
         new ConnectionShortcutRepository(context).save(new ConnectionShortcut("office","Office","host","tester"));
         return Robolectric.buildActivity(RemoteDesktopActivity.class,
-            new Intent(context, RemoteDesktopActivity.class).putExtra("shortcut","office")).setup();
+            RemoteDesktopActivity.intent(context, "office", false, DesktopRoutePlanner.Route.WEBRTC)).setup();
     }
 
     @Test public void pauseBeforeDeliveryCannotOpenAPromptOnResume() throws Exception {
@@ -893,9 +942,9 @@ public class WebRtcTransportTest {
     @Test public void oldRecoveryButtonCannotRestartNewTransport() throws Exception {
         try (ActivityController<RemoteDesktopActivity> owner = openDesktop(true)) {
             RemoteDesktopActivity activity = owner.get();
-            macLine(activity, "VG-ERROR 1 USER_SESSION_LOCKED");
+            macLine(activity, "VG-ERROR 1 CONTROLLER_BUSY");
             Button old = (Button) textViews(activity).stream()
-                .filter(view -> view instanceof Button && "使用 VNC 登录 Mac".contentEquals(view.getText()))
+                .filter(view -> view instanceof Button && "改为仅查看".contentEquals(view.getText()))
                 .findFirst().get();
             old.performClick();
             Object next = session(activity);
@@ -1012,8 +1061,7 @@ public class WebRtcTransportTest {
             assertFalse((boolean) ReflectionHelpers.getField(transport(activity), "control"));
             ShadowAlertDialog.getLatestAlertDialog().dismiss();
             macLine(activity, "VG-ERROR 1 USER_SESSION_LOCKED");
-            textViews(activity).stream().filter(view -> "使用 VNC 登录 Mac".contentEquals(view.getText()))
-                .findFirst().get().performClick();
+            CredentialFixture.awaitVault();
             owner.saveInstanceState(state);
         }
         assertTrue(original.getBooleanExtra("control", false));

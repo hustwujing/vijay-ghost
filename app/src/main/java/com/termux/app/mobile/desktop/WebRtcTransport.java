@@ -29,6 +29,7 @@ import org.json.JSONObject;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.function.Consumer;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
@@ -60,6 +61,7 @@ final class WebRtcTransport implements RemoteDesktopTransport {
     private final DesktopProgress progress;
     private final FrameLayout root;
     private boolean answered;
+    private volatile boolean answerFlushed;
     private final Runnable waitingHint = this::showWaitingHint;
 
     private void showWaitingHint() {
@@ -103,6 +105,7 @@ final class WebRtcTransport implements RemoteDesktopTransport {
     }
 
     @Override public View view() { return root; }
+    @Override public boolean hasDetailsAction() { return true; }
 
     private void emit(Event event) {
         listener.onEvent(generation, event, null);
@@ -307,7 +310,7 @@ final class WebRtcTransport implements RemoteDesktopTransport {
     private String pairingCode;
 
     private void requestPassword() {
-        progress.setVisibility(View.INVISIBLE);
+        progress.hint("正在准备密码验证…");
         emit(Event.AUTH_REQUIRED);
         String id = java.util.UUID.randomUUID().toString().replace("-", "");
         listener.requestCredential(generation, id, null, (lease, username, failure) -> {
@@ -485,13 +488,21 @@ final class WebRtcTransport implements RemoteDesktopTransport {
                 }
                 return true;
             }
+            if ("ice-failed".equals(type)) {
+                if (!macAuthenticated || viewer == null || !answered || !answerFlushed || data.length() != 1)
+                    return false;
+                ui.post(() -> fail(Failure.ICE_DIRECT_FAILED));
+                return true;
+            }
+            if ("details".equals(type)) { listener.onDetails(generation); return true; }
             if ("stop".equals(type)) {
                 if (data.optBoolean("failed"))
-                    ui.post(() -> fail("MEDIA", "WebRTC 会话未能继续，请在手机上重新连接。"));
+                    ui.post(() -> fail("MEDIA", "低延迟连接未能继续，请在手机上重新连接。"));
                 else ui.post(() -> { if (!closed) emit(Event.CLOSED); });
                 return true;
             }
-            if (answered || !"answer".equals(type)) return false;
+            if (answered || !"answer".equals(type) || !(data.opt("sdp") instanceof String)
+                    || data.getString("sdp").trim().isEmpty()) return false;
             String answer = new JSONObject().put("type","answer").put("sdp",data.getString("sdp")).toString();
             answered = true;
             writeSignal((answer + "\n").getBytes(StandardCharsets.UTF_8), null);
@@ -537,9 +548,12 @@ final class WebRtcTransport implements RemoteDesktopTransport {
                 out.flush();
                 if (!current()) return;
                 if (proof != null) submittedProof = proof;
-                else ui.post(() -> {
-                    if (!closed && progress.current == Step.MEDIA) scheduleTimeout();
-                });
+                else {
+                    answerFlushed = true;
+                    ui.post(() -> {
+                        if (!closed && progress.current == Step.MEDIA) scheduleTimeout();
+                    });
+                }
             } catch (IOException error) {
                 ui.post(() -> fail("WRITE","连接信息未能发送到 Mac，请重试。"));
             } finally { wipe(); }
@@ -566,7 +580,7 @@ final class WebRtcTransport implements RemoteDesktopTransport {
         if (viewer != null && !closed) viewer.evaluateJavascript("desktopInput('clear-input')", null);
     }
 
-    @Override public void close() {
+    private void stopSession() {
         if (closed) return;
         closed = true;
         submittedProof = null;
@@ -576,6 +590,22 @@ final class WebRtcTransport implements RemoteDesktopTransport {
             if (task instanceof PendingSignal) ((PendingSignal) task).wipe();
         }
         if (ssh != null) ssh.destroy();
+        ssh = null;
+        pairingCode = null;
+    }
+
+    @Override public void freezeFrame(Consumer<Boolean> result) {
+        stopSession();
+        if (viewer == null) {
+            result.accept(false);
+            return;
+        }
+        viewer.acceptInput(false);
+        viewer.evaluateJavascript("desktopInput('freeze-frame')", value -> result.accept("true".equals(value)));
+    }
+
+    @Override public void close() {
+        stopSession();
         if (viewer != null) {
             if (viewer.getParent() instanceof ViewGroup)
                 ((ViewGroup)viewer.getParent()).removeView(viewer);

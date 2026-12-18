@@ -70,7 +70,7 @@ final class DesktopCredentialPrompt implements DesktopCredentialController.Promp
     @Override public void show(DesktopCredentialStatus state, DesktopCredentialController.Entry entry) {
         boolean update = state == DesktopCredentialStatus.NEEDS_UPDATE || state == DesktopCredentialStatus.VALID;
         boolean ard = auth == MacAuth.ARD;
-        String label = ard ? "Mac 登录密码" : auth == MacAuth.VNC ? "独立 VNC 密码" : "桌面连接密码";
+        String label = ard ? "Mac 登录密码" : auth == MacAuth.VNC ? "独立屏幕共享密码" : "桌面连接密码";
         LinearLayout box = new LinearLayout(owner);
         box.setOrientation(LinearLayout.VERTICAL);
         int pad = (int) (22 * owner.getResources().getDisplayMetrics().density);
@@ -133,7 +133,7 @@ final class DesktopCredentialPrompt implements DesktopCredentialController.Promp
                 username = account.getText().toString().trim();
             }
             if (auth == MacAuth.VNC && !validVnc(input.getText())) {
-                input.setError("独立 VNC 密码限 1 至 8 个可打印 ASCII 字符。");
+                input.setError("独立屏幕共享密码限 1 至 8 个可打印 ASCII 字符。");
                 return;
             }
             if (ard && !validArd(input.getText())) {

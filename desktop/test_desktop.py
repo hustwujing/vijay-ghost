@@ -40,9 +40,11 @@ with sync_playwright() as pw:
         config = dict(json.loads(offer[4:]), embedded=True, control=True)
         html = (root.parent / "app/src/main/assets/desktop/index.html").read_text()
         page = browser.new_page(viewport={"width": 390, "height": 844})
+        signals = []
         def signal(dialog):
             assert dialog.message == "vghost-signal"
-            if json.loads(dialog.default_value)["type"] == "answer":
+            signals.append(json.loads(dialog.default_value)["type"])
+            if signals[-1] == "answer":
                 proc.stdin.write(dialog.default_value + "\n")
                 proc.stdin.flush()
             dialog.accept("ok")
@@ -85,8 +87,49 @@ with sync_playwright() as pw:
         assert abs(messages[0]['x']-.5)<.01 and abs(messages[0]['y']-.5)<.01
         assert messages[-2]["value"]=="你好 Mac" and messages[-1]["value"]=="Enter"
         print("Embedded video, coordinate mapping, right click, scroll, Chinese text and Enter passed")
-        page.locator("#end").click()
+        page.locator("#details").click()
+        assert signals[-1] == "details"
+        page.evaluate("""() => {
+            window.ice = value => {
+                Object.defineProperty(pc,'iceConnectionState',{value,configurable:true});
+                pc.dispatchEvent(new Event('iceconnectionstatechange'));
+            };
+            ice('disconnected');
+            ice('closed');
+        }""")
+        assert "ice-failed" not in signals
+        page.evaluate("ice('failed'); ice('failed')")
+        assert signals.count("ice-failed") == 1
+        assert page.evaluate("paused")
+        assert page.evaluate("desktopInput('freeze-frame')") is True
+        assert page.evaluate("pc.connectionState==='closed' && video.srcObject===null && paused")
+        assert page.locator("#frozen").is_visible()
+        assert page.evaluate("document.querySelector('#frozen').width > 0")
+        page.evaluate("stop('late disconnect')")
+        assert page.locator("#frozen").is_visible()
+        page.evaluate("ice('failed')")
+        assert signals.count("ice-failed") == 1
         assert proc.wait(timeout=8)==0
+        # Generic peer errors (including DTLS) do not identify an ICE failure.
+        for state in ("disconnected", "failed", "closed"):
+            peer = browser.new_page()
+            peer.add_init_script("""window.received=[];
+                window.prompt=(_,v)=>{received.push(JSON.parse(v).type);return 'ok'};
+                window.RTCPeerConnection=class extends EventTarget {
+                  constructor(){super();this.iceGatheringState='complete';this.iceConnectionState='connected'}
+                  setRemoteDescription(){}
+                  createAnswer(){return {type:'answer',sdp:'demo'}}
+                  setLocalDescription(answer){this.localDescription=answer}
+                  close(){}
+                };""")
+            peer.route("https://desktop.invalid/",lambda route:route.fulfill(content_type="text/html; charset=utf-8",
+                body=html.replace("__CONFIG__",json.dumps(config))))
+            peer.goto("https://desktop.invalid/")
+            peer.wait_for_function("received.includes('answer')")
+            peer.evaluate("state=>{pc.connectionState=state;pc.onconnectionstatechange()}", state)
+            assert peer.evaluate("received") == ["answer", "stop"]
+            peer.close()
+        print("ICE failure signaled once, stale and generic peer failures excluded, retained frame verified")
     finally:
         browser.close()
         if proc.poll() is None:

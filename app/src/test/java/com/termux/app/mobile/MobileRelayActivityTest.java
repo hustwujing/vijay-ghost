@@ -193,6 +193,33 @@ public class MobileRelayActivityTest {
         return Robolectric.setupActivity(MobileRelayActivity.class);
     }
 
+    @Test public void desktopOffersOnlyModeAndStartsOneAutomaticConnection() {
+        MobileRelayActivity activity = home();
+        for (boolean control : new boolean[]{false, true}) {
+            activity.getWindow().getDecorView().findViewWithTag("desktop_mac").performClick();
+            AlertDialog sheet = ShadowAlertDialog.getLatestAlertDialog();
+            View panel = sheet.getWindow().getDecorView();
+            Assert.assertNull(panel.findViewWithTag("method_vnc"));
+            Assert.assertNull(panel.findViewWithTag("method_webrtc"));
+            Assert.assertNull(findChild(panel, android.widget.RadioButton.class));
+            java.util.ArrayList<View> matches = new java.util.ArrayList<>();
+            for (String value : new String[]{"VNC", "WebRTC", "选择连接方式"})
+                panel.findViewsWithText(matches, value, View.FIND_VIEWS_WITH_TEXT);
+            Assert.assertTrue(matches.isEmpty());
+            panel.findViewsWithText(matches, "Office", View.FIND_VIEWS_WITH_TEXT);
+            Assert.assertEquals(1, matches.size());
+            panel.findViewWithTag(control ? "desktop_control" : "desktop_view").performClick();
+            Assert.assertFalse(sheet.isShowing());
+            Intent launch = Shadows.shadowOf(activity).getNextStartedActivity();
+            Assert.assertEquals(com.termux.app.mobile.desktop.RemoteDesktopActivity.class.getName(),
+                launch.getComponent().getClassName());
+            Assert.assertEquals("mac", launch.getStringExtra("shortcut"));
+            Assert.assertEquals(control, launch.getBooleanExtra("control", !control));
+            Assert.assertFalse(launch.hasExtra("transport"));
+            Assert.assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
+        }
+    }
+
     @Test public void desktopSheetOpensCredentialSettingsForSelectedMachine() {
         MobileRelayActivity activity = home();
         activity.getWindow().getDecorView().findViewWithTag("desktop_mac").performClick();
@@ -288,7 +315,7 @@ public class MobileRelayActivityTest {
         fixture.damage(activity,macScope);
         AlertDialog editor = submitEditor(activity,"Office","new","user");
         String message = Shadows.shadowOf(ShadowAlertDialog.getLatestAlertDialog()).getMessage().toString();
-        Assert.assertTrue(message.contains("低延迟连接密码") && message.contains("Mac 登录 / VNC 密码"));
+        Assert.assertTrue(message.contains("低延迟连接密码") && message.contains("Mac 登录 / 屏幕共享密码"));
         acceptWarning();
         Object first = fixture.confirmation;
         fixture.confirm();

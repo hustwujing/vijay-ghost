@@ -22,7 +22,6 @@ import com.termux.app.mobile.desktop.credential.DesktopCredentialEdit;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialRepository;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialUnlock;
 import com.termux.app.mobile.desktop.RemoteDesktopActivity;
-import com.termux.app.mobile.desktop.DesktopRoutePlanner.Route;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialSettingsActivity;
 import com.termux.app.TermuxActivity;
 import com.termux.app.mobile.enrollment.TotpEnrollmentActivity;
@@ -309,7 +308,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 desktop.setEnabled(connect.isEnabled());
                 desktop.setAlpha(connect.getAlpha());
                 desktop.setOnClickListener(v -> com.termux.app.mobile.ui.DesktopSheet.show(
-                    this, shortcut.getName(), (control, vnc) -> openDesktop(shortcut, control, vnc),
+                    this, shortcut.getName(), control -> openDesktop(shortcut, control),
                     () -> startActivity(new Intent(this, DesktopCredentialSettingsActivity.class)
                         .putExtra("shortcut", shortcut.getId()))));
                 actions.addView(connect, new LinearLayout.LayoutParams(0, RelayUi.dp(this,52),1));
@@ -329,8 +328,8 @@ public final class MobileRelayActivity extends AppCompatActivity {
         }
     }
 
-    private void openDesktop(ConnectionShortcut shortcut, boolean control, boolean vnc) {
-        startActivity(RemoteDesktopActivity.intent(this, shortcut.getId(), control, vnc ? Route.VNC : Route.WEBRTC));
+    private void openDesktop(ConnectionShortcut shortcut, boolean control) {
+        startActivity(RemoteDesktopActivity.intent(this, shortcut.getId(), control));
     }
 
     private void cancelEdit() {

@@ -25,7 +25,8 @@ public final class DesktopRoutePlanner {
     private final boolean spent;
 
     public DesktopRoutePlanner() { this(false); }
-    private DesktopRoutePlanner(boolean spent) { this.spent = spent; }
+    DesktopRoutePlanner(boolean spent) { this.spent = spent; }
+    boolean spent() { return spent; }
 
     public static Route initial(ProbeResult probe) {
         switch (probe) {
@@ -48,6 +49,11 @@ public final class DesktopRoutePlanner {
     }
 
     public RouteDecision fallback(Route current, Failure failure, CredentialAvailability credential) {
+        return decide(current, canFallback(current, failure), credential);
+    }
+
+    boolean canFallback(Route current, Failure failure) {
+        if (spent || current != Route.WEBRTC || failure == null) return false;
         switch (failure) {
             case CAPTURE_START_FAILED:
             case ICE_DIRECT_FAILED:
@@ -58,10 +64,10 @@ public final class DesktopRoutePlanner {
             case RUNTIME_UNAVAILABLE:
             case SCREEN_PERMISSION_REVOKED:
             case ACCESSIBILITY_PERMISSION_REVOKED:
-                return decide(current, true, credential);
+                return true;
             default:
                 // Includes authentication, host key and device proof failures.
-                return new RouteDecision(Action.STOP, this);
+                return false;
         }
     }
 

@@ -79,7 +79,7 @@ public class DesktopCredentialSettingsActivityTest {
         String first = content(view("WEBRTC"));
         String second = content(view("MAC_LOGIN"));
         assertTrue(first.contains("低延迟连接密码") && first.contains("已保存"));
-        assertTrue(second.contains("Mac 登录 / VNC 密码") && second.contains("独立 VNC 密码"));
+        assertTrue(second.contains("Mac 登录 / 屏幕共享密码") && second.contains("独立屏幕共享密码"));
         assertTrue(second.contains("需要更新") && second.contains("验证成功后"));
         assertFalse(first.contains("需要更新") || second.contains("已保存"));
         String all = content(activity.getWindow().getDecorView()) + activity;

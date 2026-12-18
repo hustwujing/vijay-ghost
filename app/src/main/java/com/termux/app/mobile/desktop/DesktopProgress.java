@@ -26,7 +26,7 @@ final class DesktopProgress extends ScrollView {
         AUTH("验证密码与设备","Mac 正在准备验证请求…"),
         WAKE("唤醒桌面","Mac 正在唤醒桌面。"),
         CAPTURE("启动屏幕采集","Mac 正在启动屏幕采集。"),
-        MEDIA("建立媒体网络","正在建立 WebRTC 直连。"),
+        MEDIA("建立媒体网络","正在建立低延迟连接。"),
         FRAME("接收第一帧","等待 Mac 发送桌面画面。"),
         LIVE("桌面已连接","会话已经结束，可在手机上重新连接。");
         final String label, hint;
@@ -34,8 +34,7 @@ final class DesktopProgress extends ScrollView {
     }
 
     enum Recovery {
-        RETRY("重新连接"), PASSWORD("重新输入连接密码"), VIEW_ONLY("改为仅查看"),
-        VNC_LOGIN("使用 VNC 登录 Mac"), COMPATIBLE("改用兼容连接");
+        RETRY("重新连接"), PASSWORD("重新输入连接密码"), VIEW_ONLY("改为仅查看");
 
         final String label;
         Recovery(String label) { this.label=label; }
@@ -199,8 +198,8 @@ final class DesktopProgress extends ScrollView {
                 advice = "请在 Mac 本机解锁 FileVault 后重新连接。";
                 break;
             case USER_SESSION_LOCKED:
-                advice = "Mac 用户会话已锁定，请使用 VNC 登录 Mac。";
-                recovery = Recovery.VNC_LOGIN;
+                advice = "Mac 用户会话已锁定，请登录 Mac 后重新连接。";
+                recovery = Recovery.RETRY;
                 break;
             case LID_CLOSED_NO_DISPLAY:
                 advice = "Mac 已合盖且没有可用显示器，请打开上盖或连接外接显示器。";
@@ -224,8 +223,8 @@ final class DesktopProgress extends ScrollView {
                 advice = "Mac 的远程桌面运行时不可用，请修复或更新 Mac 客户端。";
                 break;
             case ICE_DIRECT_FAILED:
-                advice = "手机与 Mac 无法建立媒体直连，可以改用兼容连接。";
-                recovery = Recovery.COMPATIBLE;
+                advice = "手机与 Mac 无法建立媒体直连，请检查网络后重试。";
+                recovery = Recovery.RETRY;
                 break;
             case CONTROLLER_BUSY:
                 advice = "已有一台手机正在控制 Mac，可以改为仅查看。";

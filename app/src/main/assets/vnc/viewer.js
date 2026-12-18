@@ -9,7 +9,7 @@ const errors = {
   HOST:'主机身份未验证或已经变化，请先在终端核实这台 Mac。',
   POLICY:'SSH 服务不允许本次转发，请联系管理员确认访问策略。',
   SERVICE:'无法访问屏幕共享。请在 Mac 的「系统设置 → 通用 → 共享」中检查屏幕共享是否已开启。',
-  AUTH:'VNC 密码未通过，请核对 Mac 屏幕共享设置中的独立密码。',
+  AUTH:'独立屏幕共享密码未通过，请核对 Mac 屏幕共享设置中的独立密码。',
   ACCOUNT:'Mac 账号认证失败，请检查用户名、登录密码和屏幕共享的用户权限。',
   CANCELLED:'已取消密码输入或手机认证。',
   INSECURE:'请先设置安全锁屏，再使用保存的密码。',
@@ -18,8 +18,8 @@ const errors = {
   UNAVAILABLE:'手机认证或密钥库暂不可用，请稍后重试。',
   RECOVERY:'密码密钥或密文不可用，需要恢复。原记录已保留。',
   STORAGE:'密码记录无法读取或更新，请检查存储空间并重启应用。',
-  SCHEME:'服务器未提供 Mac 账号或标准 VNC 密码认证。',
-  PROTOCOL:'屏幕共享协议协商失败，请确认目标是兼容的 VNC 服务。',
+  SCHEME:'服务器未提供 Mac 账号或独立屏幕共享密码认证。',
+  PROTOCOL:'屏幕共享协议协商失败，请确认目标是兼容的屏幕共享服务。',
   CLOSED:'共享已结束或网络已断开。可从手机重新连接。',
   CLIENT:'查看器未能运行，请检查系统 WebView 版本。',
   DATA:'收到的画面数据无法解码。',
@@ -72,21 +72,22 @@ function stop(code) {
   if(scheme==='ARD' && code==='AUTH')code='ACCOUNT';
   $('note').textContent=errors[code] || errors.PROTOCOL;
   $('failure').hidden=false;
-  $('code').textContent='VNC-'+Math.min(index+1,5)+'-'+code;
+  $('code').textContent='RD-'+Math.min(index+1,5)+'-'+code;
   port?.postMessage('stop');
   if(rfb && !['disconnecting','disconnected'].includes(rfb._rfbConnectionState))rfb.disconnect();
 }
 $('copy').onclick=()=>{
   const code=$('code').textContent;
-  port?.postMessage('copy:'+code);
+  port?.postMessage('copy:VNC-'+code.slice(3));
 };
+$('details').onclick=()=>port?.postMessage('details');
 $('retry').onclick=()=>port?.postMessage('retry');
 $('exit').onclick=$('close').onclick=()=>port?.postMessage('exit');
 window.addEventListener('message',async event=>{
   if(port || !event.ports[0] || !['view','control'].includes(event.data))return;
   port=event.ports[0];
   readOnly=event.data==='view';
-  $('mode').textContent=readOnly?'VNC · 仅查看':'VNC · 控制';
+  $('mode').textContent=readOnly?'仅查看':'控制桌面';
   if(readOnly)document.querySelectorAll('[data-key],#keyboard').forEach(b=>b.hidden=true);
   try {
     const {initLogging}=await import('./novnc/core/util/logging.js');
@@ -241,7 +242,7 @@ window.addEventListener('message',async event=>{
     rfb.addEventListener('credentialsrequired',()=>{
       if(ended || scheme)return;
       scheme=rfb._rfbAuthScheme===30?'ARD':'VNC';
-      $('title').textContent=scheme==='ARD'?'登录 Mac':'验证 VNC 密码';
+      $('title').textContent=scheme==='ARD'?'登录 Mac':'验证独立屏幕共享密码';
       stage(3,'正在等待手机验证登录身份…');
       port.postMessage('credential-request:'+scheme);
     });
@@ -294,7 +295,7 @@ window.addEventListener('message',async event=>{
         return;
       }
       if(data==='relay')stage(1,'正在通过 SSH 访问这台 Mac 的屏幕共享…');
-      if(data==='server')stage(2,'已收到 Mac 的响应，正在协商 VNC 协议…');
+      if(data==='server')stage(2,'已收到 Mac 的响应，正在协商屏幕共享…');
       if(data.startsWith('error:'))stop(data.slice(6));
       if(data.startsWith('b:')){
         try{
@@ -396,14 +397,14 @@ window.addEventListener('message',async event=>{
   }catch(e){stop('CLIENT')}
 },{once:true});
 function showDesktop(){
-  live=true;
-  port.postMessage('live');
   stage(5,'已连接');
   $('title').textContent='连接成功';
-  setTimeout(()=>{
+  $('panel').hidden=true;
+  $('tools').hidden=false;
+  $('close').textContent='断开';
+  requestAnimationFrame(()=>{
     if(ended)return;
-    $('panel').hidden=true;
-    $('tools').hidden=false;
-    $('close').textContent='断开';
-  },350);
+    live=true;
+    port.postMessage('live');
+  });
 }

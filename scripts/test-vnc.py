@@ -60,6 +60,7 @@ def close(page):
             JSON.stringify(sessionStorage), ...rx.filter(x=>!x.startsWith('protocol:'))];
         return outputs.some(v=>markers.some(m=>v.includes(m)));
     }""",LEAK_MARKERS)
+    assert "VNC" not in page.locator("body").inner_text()
     assert not exposed
     assert not issues
     page.close()
@@ -229,6 +230,9 @@ def connected(browser,mode,apple=False):
     page.evaluate("rx.length=0")
     for i in range(0,len(FRAME),5000): send(page,FRAME[i:i+5000])
     wait(page,"rx.includes('live')")
+    assert page.locator('#panel').is_hidden()
+    page.locator('#details').click()
+    wait(page,"rx.includes('details')")
     send(page,'resume-input:1')
     wait(page,"rfb.viewOnly" if mode=="view" else "!rfb.viewOnly")
     page.locator('#tools').wait_for(state="visible")

@@ -43,26 +43,18 @@ public class RuntimeSetupActivityTest {
         root.findViewWithTag("desktop_mac").performClick();
         android.app.AlertDialog choices=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
         android.view.View panel=choices.getWindow().getDecorView();
-        android.widget.RadioButton vnc=panel.findViewWithTag("method_vnc");
-        android.widget.RadioButton rtc=panel.findViewWithTag("method_webrtc");
-        Assert.assertTrue(vnc.isChecked());
-        rtc.performClick();
-        Assert.assertFalse(vnc.isChecked());
-        Assert.assertTrue(rtc.isChecked());
-        vnc.performClick();
         panel.findViewWithTag("desktop_view").performClick();
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         android.content.Intent request=Shadows.shadowOf(lifecycle.get()).getNextStartedActivity();
-        Assert.assertEquals("VNC", request.getStringExtra("transport"));
+        Assert.assertFalse(request.hasExtra("transport"));
         Assert.assertEquals(com.termux.app.mobile.desktop.RemoteDesktopActivity.class.getName(), request.getComponent().getClassName());
         Assert.assertEquals("mac",request.getStringExtra("shortcut"));
         Assert.assertFalse(request.getBooleanExtra("control",true));
         root.findViewWithTag("desktop_mac").performClick();
         panel=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().getWindow().getDecorView();
-        panel.findViewWithTag("method_webrtc").performClick();
         panel.findViewWithTag("desktop_control").performClick();
         request=Shadows.shadowOf(lifecycle.get()).getNextStartedActivity();
-        Assert.assertEquals("WEBRTC", request.getStringExtra("transport"));
+        Assert.assertFalse(request.hasExtra("transport"));
         Assert.assertEquals(com.termux.app.mobile.desktop.RemoteDesktopActivity.class.getName(), request.getComponent().getClassName());
         Assert.assertTrue(request.getBooleanExtra("control",false));
     }

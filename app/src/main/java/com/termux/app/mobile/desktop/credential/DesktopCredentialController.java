@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.security.keystore.UserNotAuthenticatedException;
 
 import com.termux.app.mobile.desktop.log.DesktopLogPolicy;
+import com.termux.app.mobile.shortcut.ConnectionShortcut;
+import com.termux.app.mobile.desktop.credential.DesktopCredentialScope.MacAuth;
 
 import java.security.GeneralSecurityException;
 import java.util.Arrays;
@@ -19,7 +21,7 @@ import static com.termux.app.mobile.desktop.credential.DesktopCredentialType.MAC
 public final class DesktopCredentialController implements AutoCloseable {
     public enum Failure {
         CANCELLED("已取消密码输入或手机认证。"),
-        INSECURE_DEVICE("请先设置安全锁屏，再保存或使用 Mac 登录密码或独立 VNC 密码。"),
+        INSECURE_DEVICE("请先设置安全锁屏，再保存或使用 Mac 登录密码或独立屏幕共享密码。"),
         EXPIRED("手机认证已超时，请重新连接并验证身份。"),
         LOCKED("手机认证暂时锁定，请稍后重试。"),
         UNAVAILABLE("手机认证或密钥库暂不可用，请稍后重试。"),
@@ -69,6 +71,22 @@ public final class DesktopCredentialController implements AutoCloseable {
         this.gate = gate;
         this.io = io;
         this.writeFailure = writeFailure;
+    }
+
+    /** Metadata only. The server still determines the exact scope and request() checks it again. */
+    public static void hasSavedMacPassword(Activity owner, ConnectionShortcut machine, Consumer<Boolean> result) {
+        IO.execute(() -> {
+            boolean saved;
+            try {
+                DesktopCredentialRepository vault = new DesktopCredentialRepository(owner);
+                saved = vault.status(DesktopCredentialScope.from(machine, MAC_LOGIN, MacAuth.ARD)) == VALID
+                    || vault.status(DesktopCredentialScope.from(machine, MAC_LOGIN, MacAuth.VNC)) == VALID;
+            } catch (RuntimeException unavailable) {
+                saved = false;
+            }
+            boolean valid = saved;
+            owner.runOnUiThread(() -> result.accept(valid));
+        });
     }
 
     public void request(DesktopCredentialScope target, String sessionId, Prompt prompt, Callback callback) {
