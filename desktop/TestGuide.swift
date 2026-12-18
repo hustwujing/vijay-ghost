@@ -19,6 +19,7 @@ import AppKit
             panel.update(Permissions(screen:ready,accessibility:false),fresh:nil,active:false)
             view.layoutSubtreeIfNeeded()
             let labels = view.subviews.compactMap { $0 as? NSTextField }.map { $0.stringValue }
+            if !ready { precondition(labels.contains { $0.contains("远程连接设置") }) }
             precondition(labels.contains("已授权") == ready)
             precondition(labels.filter { $0 == "未授权" }.count == (ready ? 1 : 2))
             precondition(view.subviews.compactMap { $0 as? NSButton }.contains { $0.title == (ready ? "完成" : "稍后设置") })

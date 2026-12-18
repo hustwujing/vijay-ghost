@@ -220,7 +220,8 @@ final class DesktopKeychainAccess {
     private let readPassword: (Bool) throws -> ConnectionPassword?
     private let openStore: (Bool) throws -> TrustedPhoneStore
     private(set) var passwordBlocked = false
-    private(set) var trusted: [TrustedPhone] = []
+    private(set) var records: [TrustedPhoneRecord] = []
+    var trusted: [TrustedPhone] { records.map(\.phone) }
     private enum TrustFailure { case read, write }
     private var trustFailure: TrustFailure?
 
@@ -252,7 +253,7 @@ final class DesktopKeychainAccess {
     func openTrust() throws -> TrustedPhoneStore {
         do {
             let store = try openStore(false)
-            trusted = store.records.map(\.phone)
+            records = store.records
             if trustFailure == .read { trustFailure = nil }
             return store
         } catch {
@@ -265,13 +266,13 @@ final class DesktopKeychainAccess {
         guard let trustFailure else { return }
         let store = try openStore(true)
         if trustFailure == .write && !store.authorizeWrite() { throw DesktopFailure.keychainLocked }
-        trusted = store.records.map(\.phone)
+        records = store.records
         self.trustFailure = nil
     }
 
     func commit(_ decision: EnrollmentDecision, to store: TrustedPhoneStore) -> Bool {
         guard store.commit(decision) else { trustFailure = .write; return false }
-        trusted = store.records.map(\.phone)
+        records = store.records
         trustFailure = nil
         return true
     }
@@ -279,14 +280,14 @@ final class DesktopKeychainAccess {
     func remove(fingerprint: Data) -> Bool {
         guard let store = try? openTrust() else { return false }
         guard store.remove(fingerprint: fingerprint) else { trustFailure = .write; return false }
-        trusted = store.records.map(\.phone)
+        records = store.records
         trustFailure = nil
         return true
     }
 
     func revokeAll() -> Bool {
         guard TrustedPhoneStore.revokeAll() else { trustFailure = .write; return false }
-        trusted = []
+        records = []
         trustFailure = nil
         return true
     }

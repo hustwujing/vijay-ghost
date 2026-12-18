@@ -10,6 +10,7 @@ import UserNotifications
     private let menu = NSMenu()
     private let diagnostics = DesktopDiagnosticsMenu(store: .shared)
     private let status = NSTextField(labelWithString: "")
+    private let environment = NSTextField(labelWithString:"")
     private let detail = NSTextField(labelWithString: "")
     private var refreshTimer: Timer?
     private var rendered: [ObjectIdentifier: Indicator] = [:]
@@ -18,7 +19,9 @@ import UserNotifications
     private var fresh: Permissions?
     private var probing = false
     private var lastProbe = Date.distantPast
-    private var guide: PermissionGuide?
+    private var guide: RemoteSetupWindow?
+    private var summary = SetupSummary([])
+    private var checkingSetup = false
     private var watchUntil = Date.distantPast
     private var forgetItem = NSMenuItem()
     private let keychain = DesktopKeychainAccess()
@@ -93,19 +96,22 @@ import UserNotifications
         item.button?.imagePosition = .imageLeading
         menu.delegate = self
         menu.autoenablesItems = false
-        let header = NSView(frame: NSRect(x:0,y:0,width:320,height:88))
-        let icon = NSImageView(frame: NSRect(x:14,y:20,width:48,height:48))
+        let header = NSView(frame: NSRect(x:0,y:0,width:398,height:110))
+        let icon = NSImageView(frame: NSRect(x:14,y:31,width:48,height:48))
         icon.image = NSApp.applicationIconImage
         header.addSubview(icon)
         let title = NSTextField(labelWithString:"Vijay Ghost Desktop")
         title.font = .systemFont(ofSize:14, weight:.semibold)
-        title.frame = NSRect(x:72,y:57,width:222,height:20)
+        title.frame = NSRect(x:72,y:79,width:318,height:20)
         status.font = .systemFont(ofSize:13, weight:.medium)
-        status.frame = NSRect(x:72,y:34,width:220,height:20)
+        status.frame = NSRect(x:72,y:56,width:318,height:20)
         detail.font = .monospacedDigitSystemFont(ofSize:11, weight:.regular)
         detail.textColor = .secondaryLabelColor
-        detail.frame = NSRect(x:72,y:13,width:242,height:18)
-        for label in [title,status,detail] {
+        detail.frame = NSRect(x:72,y:35,width:318,height:18)
+        environment.frame = NSRect(x:72,y:13,width:318,height:18)
+        environment.font = detail.font
+        environment.textColor = .secondaryLabelColor
+        for label in [title,status,detail,environment] {
             label.lineBreakMode = .byTruncatingTail
             header.addSubview(label)
         }
@@ -133,7 +139,7 @@ import UserNotifications
         menu.addItem(.separator())
         screenItem = add("录屏权限", "display", #selector(screenSettings))
         inputItem = add("辅助功能权限", "keyboard", #selector(inputSettings))
-        add("权限设置指南", "questionmark.circle", #selector(showGuide))
+        add("远程连接设置…", "questionmark.circle", #selector(showGuide))
         restartItem = add("重新启动以应用权限", "arrow.clockwise", #selector(restart))
         menu.addItem(.separator())
         diagnostics.install(in: menu)
@@ -178,22 +184,58 @@ import UserNotifications
             NSApp.terminate(nil)
             return
         }
-        if !UserDefaults.standard.bool(forKey:"permissionGuideDismissed") && !active {
+        if !UserDefaults.standard.bool(forKey:"remoteSetupCompleted") && !active {
             showGuide()
         }
     }
 
     @objc private func showGuide() {
         if guide == nil {
-            let panel = PermissionGuide()
-            panel.screenAction = { [weak self] in self?.screenSettings() }
-            panel.inputAction = { [weak self] in self?.inputSettings() }
-            panel.restartAction = { [weak self] in self?.restart() }
+            let panel = RemoteSetupWindow()
+            panel.route = { [weak self] action in self?.performSetup(action) }
+            panel.recheck = { [weak self] in self?.checkSetup() }
+            panel.complete = { UserDefaults.standard.set(true, forKey:"remoteSetupCompleted") }
             guide = panel
         }
-        refresh()
+        checkSetup()
         NSApp.activate(ignoringOtherApps:true)
         guide?.makeKeyAndOrderFront(nil)
+    }
+
+    private func checkSetup() {
+        guide?.checking()
+        summary = SetupSummary([])
+        guard !checkingSetup else { return }
+        checkingSetup = true
+        Task {
+            let control = allowControl
+            let rows = await DesktopReadinessService(control:control).checkAll()
+            checkingSetup = false
+            guard control == allowControl else { checkSetup(); return }
+            summary = SetupSummary(rows)
+            guide?.update(rows)
+            refresh()
+        }
+    }
+
+    private func performSetup(_ action: ReadinessAction) {
+        switch action {
+        case .screen: screenSettings()
+        case .accessibility: inputSettings()
+        case .password: setPassword()
+        case .trust:
+            _ = try? keychain.openTrust()
+            authorizeTrust()
+        case .restart: restart()
+        case .login:
+            if SMAppService.mainApp.status == .notRegistered {
+                do { try SMAppService.mainApp.register() }
+                catch { action.openSettings() }
+            }
+            else { action.openSettings() }
+        case .battery,.energy,.sharing: action.openSettings()
+        case .none: break
+        }
     }
 
     @discardableResult private func add(_ name:String, _ symbol:String, _ action:Selector) -> NSMenuItem {
@@ -213,7 +255,7 @@ import UserNotifications
     func menuNeedsUpdate(_ menu:NSMenu) { refresh(); refreshLists() }
 
     private var menuVisible = false
-    func menuWillOpen(_ menu:NSMenu) { menuVisible = true; refresh(); verifyFreshPermissions() }
+    func menuWillOpen(_ menu:NSMenu) { menuVisible = true; checkSetup(); refresh(); verifyFreshPermissions() }
     func menuDidClose(_ menu:NSMenu) { menuVisible = false }
     @objc private func systemChanged(_ note: Notification) {
         refresh()
@@ -320,13 +362,14 @@ import UserNotifications
         let inputRestart = !trusted && fresh?.accessibility == true
         restartItem.isHidden = !screenRestart && !inputRestart
         restartItem.isEnabled = !active
-        guide?.update(permissions, fresh:fresh, active:active)
+
         cancelControlItem.isHidden = !allowControl || (ready && trusted)
         let login = Indicator.login(SMAppService.mainApp.status)
         let controlState = Indicator.control(requested:allowControl, screen:ready, accessibility:trusted)
         let live = sessions.all.values.filter { $0.connected && !$0.stopping }
         for peer in live where peer.control && !allowControl { peer.stop() }
         let hasController = live.contains(where: { $0.control })
+        environment.stringValue = summary.environment
         if active {
             let waiting = sessions.all.count - live.count
             status.stringValue = "已连接 " + String(live.count) + " 台" + (waiting > 0 ? " · 连接中 " + String(waiting) : "")
@@ -338,8 +381,10 @@ import UserNotifications
                 let delay = latency >= 0 ? String(format:"%.0f ms",latency) : "测量中"
                 detail.stringValue = String(format:"↑ %.0f kbps  ·  ", rate) + (live.count > 1 ? "最高 " : "") + delay
             }
-        } else { status.stringValue = ready ? "待连接" : "需要录屏权限" }
-        status.textColor = active ? .systemGreen : (ready ? .secondaryLabelColor : .systemOrange)
+            status.stringValue += " · " + summary.title
+            detail.stringValue = summary.detail + " · " + detail.stringValue
+            status.textColor = .labelColor
+        }
         #if VG_LOCAL_DEVELOPMENT
         show(passwordOnlyItem, passwordOnly ? .enabled : .disabled, hint:"仍需通过 SSH 和每次连接密码验证，不再要求配对确认。")
         passwordOnlyItem.isEnabled = !active && !editingPassword
@@ -356,17 +401,9 @@ import UserNotifications
         forgetItem.title = keychain.trustAction == nil ? "已信任手机 · " + String(self.trusted.count) : "已信任手机 · 需要授权"
         historyItem.title = "连接记录 · " + String(history.count)
         if !active {
-            if !restartItem.isHidden { detail.stringValue = "权限已更新，请重新启动本应用" }
-            else if !ready { detail.stringValue = "请在系统设置中允许录屏" }
-            else if keychainBlocked { detail.stringValue = "需要本机钥匙串授权" }
-            else if !hasPassword { detail.stringValue = "请先设置桌面连接密码" }
-            else if passwordOnly { detail.stringValue = "开发版 · 每次验密，无需设备配对" }
-            else if !self.trusted.isEmpty {
-                detail.stringValue = "已信任 " + String(self.trusted.count) + " 台 · " + (trusted && allowControl ? "允许申请控制" : "仅查看")
-            }
-            else if !allowControl { detail.stringValue = "仅查看 · 已关闭控制请求" }
-            else if !trusted { detail.stringValue = "可查看 · 控制需要辅助功能权限" }
-            else { detail.stringValue = "可查看和控制 · 每次连接需验密" }
+            status.stringValue = summary.title
+            status.textColor = summary.title == "远程连接已就绪" ? .labelColor : .systemOrange
+            detail.stringValue = summary.detail
         }
         item.button?.title = active ? (hasController ? " 控制中" : live.isEmpty ? " 连接中" : " 共享中") : ""
         item.button?.toolTip = "Vijay Ghost Desktop · " + status.stringValue
@@ -484,8 +521,8 @@ import UserNotifications
                     let reason = "验证 Mac 用户后重置桌面连接密码并撤销手机信任"
                     guard try await LAContext().evaluatePolicy(.deviceOwnerAuthentication,localizedReason:reason) else { return }
                 }
-                guard let password = ConnectionPassword.edit(previous:previous,reset:reset) else { return }
-                if reset {
+                guard let (password, revoke) = ConnectionPassword.edit(previous:previous,reset:reset) else { return }
+                if revoke {
                     guard keychain.revokeAll() else {
                         _ = alert("无法撤销手机信任","请检查钥匙串，连接密码未变更。")
                         return
@@ -541,8 +578,10 @@ import UserNotifications
         refreshLive()
         let saved = NSMenu()
         if trusted.isEmpty { row(saved,"暂无信任设备") }
-        for phone in trusted {
+        for record in keychain.records {
+            let phone = record.phone
             row(saved,phone.code + (phone.control ? " · 查看和控制" : " · 仅查看"))
+            row(saved,"首次信任 " + record.firstSeen.formatted() + " · 最近连接 " + record.lastSeen.formatted())
             row(saved,"撤销信任 · " + phone.code,#selector(forgetPhone(_:)),phone.fingerprint)
         }
         forgetItem.submenu = saved

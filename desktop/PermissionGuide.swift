@@ -85,7 +85,7 @@ import AppKit
         if restart {
             hint.stringValue = active ? "请先结束共享，再重新启动应用。" : "系统权限已更新，请重新启动应用以生效。"
         } else if !current.screen {
-            hint.stringValue = "在系统设置中打开 Vijay Ghost Desktop 的开关。如果列表中没有应用，请点「＋」添加。稍后也可以从菜单栏的「权限设置指南」返回这里。"
+            hint.stringValue = "在系统设置中打开 Vijay Ghost Desktop 的开关。如果列表中没有应用，请点「＋」添加。稍后也可以从菜单栏的「远程连接设置」返回这里。"
         } else {
             hint.stringValue = "现在可以从手机发起只读共享。需要控制时，请授予辅助功能权限，并在 Mac 菜单栏开启「允许手机申请控制」。"
         }

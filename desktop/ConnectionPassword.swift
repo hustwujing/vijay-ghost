@@ -87,7 +87,7 @@ struct ConnectionPassword: Codable, Equatable {
         return SecItemAdd(entry as CFDictionary,nil) == errSecSuccess
     }
 
-    @MainActor static func edit(previous:Self?,reset:Bool) -> Self? {
+    @MainActor static func edit(previous:Self?,reset:Bool) -> (password: Self, revoke: Bool)? {
         let dialog = NSAlert()
         dialog.messageText = reset ? "重置桌面连接密码" : previous == nil ? "设置桌面连接密码" : "修改桌面连接密码"
         dialog.informativeText = "仅用于远程桌面。每次查看或控制都需输入。请使用独立密码，至少 8 个字符。" +
@@ -110,6 +110,9 @@ struct ConnectionPassword: Codable, Equatable {
             field.widthAnchor.constraint(equalToConstant:320).isActive = true
             stack.addArrangedSubview(field)
         }
+        let revoke = NSButton(checkboxWithTitle:"同时撤销所有已信任手机",target:nil,action:nil)
+        revoke.state = .on
+        if checkOld { stack.addArrangedSubview(revoke) }
         let error = NSTextField(labelWithString:"")
         error.textColor = .systemRed
         stack.addArrangedSubview(error)
@@ -129,7 +132,7 @@ struct ConnectionPassword: Codable, Equatable {
             } else if checkOld && previous?.check(old.stringValue) != true {
                 error.stringValue = "当前连接密码不正确。"
                 old.stringValue = ""
-            } else { return Self.create(value) }
+            } else { return Self.create(value).map { ($0, reset || (checkOld && revoke.state == .on)) } }
         }
         return nil
     }
