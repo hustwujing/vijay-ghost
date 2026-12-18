@@ -1,7 +1,28 @@
 import Foundation
 import ScreenCaptureKit
 
+enum InputDisposition: Equatable {
+    case sound, rejectSound(String), resetClipboard(Int?), drop, forward
+}
+
 @MainActor final class SoundConsent {
+    // Revocations must survive owner authentication and capture filter changes.
+    func route(_ input: Input, paused: Bool, eligible: @autoclosure () -> Bool) -> InputDisposition {
+        if input.kind == "audio", let token = input.value,
+           (1...9).contains(token.utf8.count), token.utf8.allSatisfy({ (48...57).contains($0) }) {
+            request(token, eligible: !paused && eligible())
+            return token != "0" && self.token == nil ? .rejectSound(token) : .sound
+        }
+        if input.kind == "clipboard" {
+            guard let value = input.value else { return .resetClipboard(nil) }
+            let fields = value.components(separatedBy: ":")
+            if fields.count == 5 && fields[1] == "-2" && fields[2] == "0", let id = Int(fields[0]) {
+                return .resetClipboard(id)
+            }
+        }
+        return paused || invalidate != nil ? .drop : .forward
+    }
+
     private(set) var token: String?
     private var latest = 0
     private var cancel: (() -> Void)?

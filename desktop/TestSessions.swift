@@ -25,7 +25,16 @@ import Foundation
         precondition(!a.sound.active)
         a.sound.approve("1", eligible: true) { { stopped += 1 } }
         precondition(a.sound.active)
-        a.sound.check(false)
+        func duringAuthentication(_ kind: String, _ value: String?) -> InputDisposition {
+            a.sound.route(Input(kind: kind, value: value), paused: true, eligible: true)
+        }
+        precondition(duringAuthentication("click", nil) == .drop && a.sound.active)
+        precondition(duringAuthentication("clipboard", "7:-2:0:1:") == .resetClipboard(7))
+        precondition(duringAuthentication("clipboard", nil) == .resetClipboard(nil))
+        precondition(duringAuthentication("clipboard", "8:-1:0:1:") == .drop)
+        precondition(duringAuthentication("audio", "0") == .sound)
+        precondition(!a.sound.active && stopped == 1 && a.sound.token == nil)
+        precondition(duringAuthentication("audio", "2") == .rejectSound("2"))
         precondition(!a.sound.active && stopped == 1 && a.sound.token == nil)
         let screen = Screen(2,2)
         let test = Data(repeating:42,count:16)

@@ -54,6 +54,8 @@ import AppKit
         }
         precondition(text == full)
         precondition(board.receive("6:4:0:0:YQ") == nil)
+        board.pause(through: 7)
+        precondition(board.receive("7:-1:0:1:") == nil)
         precondition(board.receive("7:-2:0:1:") == nil)
         precondition(board.receive("8:4:0:1:YQ==") == nil)
         precondition(board.receive("9:-1:0:1:") == "9:4:")

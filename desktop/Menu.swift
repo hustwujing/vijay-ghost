@@ -874,15 +874,22 @@ import UserNotifications
     }
 
     private func receive(_ input:Input, peer:DesktopSession, clipboard: DesktopClipboard?) {
-        guard !peer.stopping, curtain?.paused != true else { return }
-        if input.kind == "audio", let token = input.value,
-           (1...9).contains(token.utf8.count), token.utf8.allSatisfy({ (48...57).contains($0) }) {
-            peer.sound.request(token, eligible: soundPeer === peer)
-            if token != "0", peer.sound.token == nil { hub.rejectSound(peer, token: token) }
+        guard !peer.stopping else { return }
+        switch peer.sound.route(input, paused: curtain?.paused == true, eligible: soundPeer === peer) {
+        case .rejectSound(let token):
+            hub.rejectSound(peer, token: token)
             refresh()
             return
+        case .sound:
+            refresh()
+            return
+        case .resetClipboard(let id):
+            clipboard?.pause(through: id)
+            if input.value == nil, clipboard != nil { hub.sendClipboard("0:0:-", to: peer) }
+            return
+        case .drop: return
+        case .forward: break
         }
-        guard peer.sound.invalidate == nil else { return }
         if input.kind == "ready" {
             if !peer.connected { peer.diagnostics?.record(.info, .webrtc, .ready, stage: .connected) }
             peer.connected = true
@@ -901,11 +908,7 @@ import UserNotifications
         } else if sessions.acceptsInput(peer) && allowControl && AXIsProcessTrusted(),
                   let bounds = hub.inputBounds(for: peer) {
             if input.kind == "clipboard" {
-                guard let value = input.value else {
-                    clipboard?.pause()
-                    hub.sendClipboard("0:0:-", to: peer)
-                    return
-                }
+                guard let value = input.value else { return }
                 if let response = clipboard?.receive(value) {
                     hub.sendClipboard(response, to: peer)
                 } else if value.contains(":0:0:") {

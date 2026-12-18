@@ -88,7 +88,8 @@ final class DesktopClipboard {
         return "0:0:-"
     }
 
-    func pause() {
+    func pause(through id: Int? = nil) {
+        if let id { sequence = max(sequence, id) }
         pending = ""
         part = -1
         acknowledged = -1
