@@ -16,15 +16,19 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -47,14 +51,16 @@ public final class DesktopLogStore {
     final LongSupplier wall, mono;
     private final Writer writer;
     private final Executor worker;
+    private final Scheduler scheduler;
+    private final AtomicLong dropped = new AtomicLong();
+    private final AtomicBoolean scheduled = new AtomicBoolean();
+    private long highWater;
+    private long elapsedAnchor = -1;
+    private boolean clockDirty;
 
     static ThreadPoolExecutor newWriter() {
         return new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(128));
     }
-
-    private final Scheduler scheduler;
-    private final AtomicLong dropped = new AtomicLong();
-    private final AtomicBoolean scheduled = new AtomicBoolean();
 
     public static synchronized DesktopLogStore get(Context context) {
         if (instance == null) {
@@ -87,20 +93,34 @@ public final class DesktopLogStore {
             worker.execute(task);
             return true;
         } catch (RuntimeException unavailable) {
-            dropped.incrementAndGet();
+            drop();
             return false;
         }
     }
 
-    // User-initiated operations run off the UI thread and include previously queued writes.
-    private boolean drain() {
-        CountDownLatch marker = new CountDownLatch(1);
-        if (!enqueue(marker::countDown)) return false;
+    // The operation itself takes its place in the queue. Only its background caller waits.
+    private <T> T ordered(Callable<T> operation, Consumer<T> discard) throws IOException {
+        CompletableFuture<T> result = new CompletableFuture<>();
+        if (!enqueue(() -> {
+            if (result.isCancelled()) return;
+            try {
+                T value = operation.call();
+                if (!result.complete(value)) discard.accept(value);
+            } catch (Exception failure) {
+                result.completeExceptionally(failure);
+            }
+        })) throw new IOException();
         try {
-            return marker.await(5, TimeUnit.SECONDS);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            return false;
+            return result.get(5, TimeUnit.SECONDS);
+        } catch (InterruptedException | TimeoutException abandoned) {
+            // Close descriptors even if completion raced cancellation.
+            if (!result.cancel(false)) result.thenAccept(discard);
+            if (abandoned instanceof InterruptedException) Thread.currentThread().interrupt();
+            drop();
+            throw new IOException();
+        } catch (ExecutionException failed) {
+            drop();
+            throw new IOException();
         }
     }
 
@@ -108,10 +128,12 @@ public final class DesktopLogStore {
         try {
             return scheduler.schedule(task, period);
         } catch (RuntimeException unavailable) {
-            dropped.incrementAndGet();
+            drop();
             return null;
         }
     }
+
+    void drop() { dropped.incrementAndGet(); }
 
     public long dropped() { return dropped.get(); }
 
@@ -129,7 +151,7 @@ public final class DesktopLogStore {
                 salt = new byte[32];
                 new SecureRandom().nextBytes(salt);
                 if (!prefs.edit().putString("salt", Base64.encodeToString(salt, Base64.NO_WRAP)).commit()) {
-                    dropped.incrementAndGet();
+                    drop();
                     return null;
                 }
             } else {
@@ -137,21 +159,39 @@ public final class DesktopLogStore {
             }
             return DesktopLogPolicy.targetTag(salt, shortcutId);
         } catch (RuntimeException unavailable) {
-            dropped.incrementAndGet();
+            drop();
             return null;
         }
     }
 
     // Persist the elapsed-time anchor as well. A rolled-back wall clock must not freeze the cutoff.
-    private long cleanupTime() throws IOException {
-        SharedPreferences prefs = preferences();
+    private long cleanupTime() {
         long elapsed = mono.getAsLong();
-        long previous = prefs.getLong("highWater", 0);
-        long anchor = prefs.getLong("elapsed", elapsed);
-        long now = Math.max(wall.getAsLong(), previous + Math.max(0, elapsed - anchor));
-        if (now != previous || elapsed != anchor) {
-            if (!prefs.edit().putLong("highWater", now).putLong("elapsed", elapsed).commit())
-                throw new IOException();
+        SharedPreferences prefs;
+        try {
+            prefs = preferences();
+            long saved = prefs.getLong("highWater", 0);
+            if (elapsedAnchor < 0 || saved > highWater) {
+                elapsedAnchor = prefs.getLong("elapsed", elapsed);
+                highWater = saved;
+            }
+        } catch (RuntimeException unavailable) {
+            prefs = null;
+            drop();
+        }
+        long delta = elapsedAnchor < 0 ? 0 : Math.max(0, elapsed - elapsedAnchor);
+        long now = Math.max(wall.getAsLong(), highWater + delta);
+        clockDirty |= now != highWater || elapsed != elapsedAnchor;
+        highWater = now;
+        elapsedAnchor = elapsed;
+        // A failed commit can still change Android's memory cache. Keep the cutoff and retry.
+        if (clockDirty && prefs != null) {
+            try {
+                clockDirty = !prefs.edit().putLong("highWater", now).putLong("elapsed", elapsed).commit();
+            } catch (RuntimeException unavailable) {
+                clockDirty = true;
+            }
+            if (clockDirty) drop();
         }
         return now;
     }
@@ -205,14 +245,14 @@ public final class DesktopLogStore {
             else result.add(segment);
         }
         result.sort(Comparator.comparingLong((Segment s) -> s.created).thenComparing(s -> s.file.getName()));
-        trim(result);
+        reserve(result, 0, 0);
         return result;
     }
 
-    private static void trim(List<Segment> segments) throws IOException {
-        long total = 0;
+    private static void reserve(List<Segment> segments, int extraFiles, long bytes) throws IOException {
+        long total = bytes;
         for (Segment segment : segments) total += segment.file.length();
-        while (segments.size() > 5 || total > MAX_TOTAL) {
+        while (segments.size() + extraFiles > 5 || total > MAX_TOTAL) {
             File oldest = segments.remove(0).file;
             total -= oldest.length();
             delete(oldest);
@@ -228,7 +268,7 @@ public final class DesktopLogStore {
     synchronized void append(DesktopLogEvent event) {
         String line = DesktopLogPolicy.encode(event);
         if (line == null) {
-            dropped.incrementAndGet();
+            drop();
             return;
         }
         try {
@@ -236,16 +276,17 @@ public final class DesktopLogStore {
             File root = directory();
             long now = cleanupTime();
             List<Segment> segments = retained(root, now);
+            reserve(segments, 0, bytes.length);
             Segment active = null;
             for (Segment segment : segments) if (segment.sequence >= 0) active = segment;
             if (active == null || active.file.length() + bytes.length > MAX_FILE) {
+                reserve(segments, 1, bytes.length);
                 // Atomic exclusive creation in the final location. Never rename or truncate a live segment.
                 int sequence = active != null && active.created == now ? active.sequence + 1 : 0;
                 String name = String.format(Locale.ROOT, "events-%d-%09d.jsonl", now, sequence);
                 File file = new File(root, name);
                 if (!file.createNewFile()) throw new IOException();
                 active = new Segment(file);
-                segments.add(active);
             }
             long originalLength = active.file.length();
             try {
@@ -258,11 +299,9 @@ public final class DesktopLogStore {
                     }
                 }
                 throw partial;
-            } finally {
-                trim(segments);
             }
         } catch (IOException | RuntimeException unavailable) {
-            dropped.incrementAndGet();
+            drop();
         }
     }
 
@@ -270,23 +309,23 @@ public final class DesktopLogStore {
         try {
             retained(directory(), cleanupTime());
         } catch (IOException | RuntimeException unavailable) {
-            dropped.incrementAndGet();
+            drop();
         }
     }
 
     /** Call from a background thread only, after user confirmation. */
     public boolean clearAll(boolean confirmed) {
-        return confirmed && drain() && clearNow();
-    }
-
-    private synchronized boolean clearNow() {
+        if (!confirmed) return false;
         try {
-            for (File file : entries(directory())) delete(file);
-            return true;
-        } catch (IOException | RuntimeException unavailable) {
-            dropped.incrementAndGet();
+            return ordered(this::clearNow, ignored -> {});
+        } catch (IOException unavailable) {
             return false;
         }
+    }
+
+    private synchronized boolean clearNow() throws IOException {
+        for (File file : entries(directory())) delete(file);
+        return true;
     }
 
     static final class Snapshot {
@@ -305,8 +344,7 @@ public final class DesktopLogStore {
 
     // Open bounded snapshots under the lock. Slow archive destinations must not block writers.
     List<Snapshot> snapshot() throws IOException {
-        if (!drain()) throw new IOException();
-        return openSnapshots();
+        return ordered(this::openSnapshots, files -> files.forEach(Snapshot::close));
     }
 
     private synchronized List<Snapshot> openSnapshots() throws IOException {
@@ -317,7 +355,6 @@ public final class DesktopLogStore {
             }
             return files;
         } catch (IOException | RuntimeException unavailable) {
-            dropped.incrementAndGet();
             for (Snapshot file : files) file.close();
             throw new IOException();
         }

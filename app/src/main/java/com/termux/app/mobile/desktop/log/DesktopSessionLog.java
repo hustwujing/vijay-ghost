@@ -53,8 +53,14 @@ public final class DesktopSessionLog implements AutoCloseable {
 
     private void emit(Level level, Component component, Event event, Consumer<Builder> metadata) {
         Builder builder = builder(store.wall.getAsLong(), store.mono.getAsLong(), level, component, event, sessionId);
-        metadata.accept(builder);
-        store.enqueue(() -> store.append(builder.targetTag(tag).build()));
+        try {
+            metadata.accept(builder);
+        } catch (RuntimeException invalidMetadata) {
+            store.drop();
+            return;
+        }
+        DesktopLogEvent frozen = builder.targetTag(null).build();
+        store.enqueue(() -> store.append(tag == null ? frozen : frozen.withTargetTag(tag)));
     }
 
     public synchronized void input(Event event) {

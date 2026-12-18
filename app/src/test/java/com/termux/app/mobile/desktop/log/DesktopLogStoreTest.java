@@ -1,6 +1,8 @@
 package com.termux.app.mobile.desktop.log;
 
 import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.util.Base64;
 
@@ -14,6 +16,7 @@ import org.robolectric.annotation.Config;
 import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -88,6 +91,104 @@ public class DesktopLogStoreTest {
         assertTrue(onlyFile().exists());
         assertTrue(store.clearAll(true));
         assertEquals(0, root.listFiles().length);
+    }
+
+    @Test public void clearPreservesWritesImmediatelyAfterItsQueuePosition() throws Exception {
+        store.append(event(1));
+        DesktopLogStore ordered = new DesktopLogStore(context, () -> now, () -> elapsed, DesktopLogStore::write,
+            task -> { task.run(); store.append(event(2)); }, (task, period) -> () -> {});
+        assertTrue(ordered.clearAll(true));
+        assertEquals(DesktopLogPolicy.encode(event(2)), read());
+    }
+
+    @Test public void interruptedCallerCancelsPendingClearWithoutTouchingFiles() throws Exception {
+        store.append(event(1));
+        List<Runnable> pending = new ArrayList<>();
+        DesktopLogStore paused = new DesktopLogStore(context, () -> now, () -> elapsed,
+            DesktopLogStore::write, pending::add, (task, period) -> () -> {});
+        Thread.currentThread().interrupt();
+        try {
+            assertFalse(paused.clearAll(true));
+        } finally {
+            assertTrue(Thread.interrupted());
+        }
+        assertEquals(1, paused.dropped());
+        pending.forEach(Runnable::run);
+        assertEquals(DesktopLogPolicy.encode(event(1)), read());
+    }
+
+    @Test public void reservesCountAndSizeBeforeAnInterruptedWrite() throws Exception {
+        for (int i = 0; i < 5; i++) {
+            store.append(event(i));
+            for (File file : root.listFiles()) {
+                try (RandomAccessFile out = new RandomAccessFile(file, "rw")) { out.setLength(MAX); }
+            }
+        }
+        assertEquals(5, root.listFiles().length);
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        DesktopLogStore interrupted = new DesktopLogStore(context, () -> now, () -> elapsed, (file, bytes) -> {
+            DesktopLogStore.write(file, bytes);
+            writing.countDown();
+            try {
+                release.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            throw new IOException();
+        }, Runnable::run, (task, period) -> () -> {});
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        Future<?> attempt = pool.submit(() -> interrupted.append(event(9)));
+        try {
+            assertTrue(writing.await(3, TimeUnit.SECONDS));
+            assertEquals(5, root.listFiles().length);
+            assertTrue(Arrays.stream(root.listFiles()).mapToLong(File::length).sum() <= 10 * 1024 * 1024);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+        attempt.get(3, TimeUnit.SECONDS);
+        assertEquals(1, interrupted.dropped());
+        assertEquals(5, root.listFiles().length);
+    }
+
+    @Test public void failedClockPersistenceStillCleansAndRetriesAtSameTime() throws Exception {
+        store.append(event(1));
+        File expired = onlyFile();
+        now += DAY * 8;
+        for (int i = 0; i < 7; i++) {
+            File file = new File(root, "unknown-" + i);
+            assertTrue(file.createNewFile());
+            assertTrue(file.setLastModified(now - 1000 + i));
+        }
+        int[] commits = {0};
+        Context broken = new ContextWrapper(context) {
+            @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+                SharedPreferences prefs = super.getSharedPreferences(name, mode);
+                return (SharedPreferences) Proxy.newProxyInstance(getClassLoader(), new Class[]{SharedPreferences.class},
+                    (proxy, method, args) -> {
+                        if (!method.getName().equals("edit")) return method.invoke(prefs, args);
+                        SharedPreferences.Editor editor = prefs.edit();
+                        return Proxy.newProxyInstance(getClassLoader(), new Class[]{SharedPreferences.Editor.class},
+                            (wrapper, action, values) -> {
+                                Object result = action.invoke(editor, values);
+                                // Android changes the in-memory values even when the disk commit fails.
+                                if (action.getName().equals("commit")) return ++commits[0] > 1;
+                                return result == editor ? wrapper : result;
+                            });
+                    });
+            }
+        };
+        DesktopLogStore failing = new DesktopLogStore(broken, () -> now, () -> elapsed,
+            DesktopLogStore::write, Runnable::run, (task, period) -> () -> {});
+        failing.cleanup();
+        assertEquals(1, failing.dropped());
+        assertFalse(expired.exists());
+        assertEquals(5, root.listFiles().length);
+        assertFalse(new File(root, "unknown-1").exists());
+        failing.cleanup();
+        assertEquals(2, commits[0]);
+        assertEquals(1, failing.dropped());
     }
 
     @Test public void rotatesBeforeOverflowAllowsExactFitAndEvictsOldest() throws Exception {
@@ -248,6 +349,42 @@ public class DesktopLogStoreTest {
         }
     }
 
+    @Test public void tagCopyPreservesAllMetadataAndOriginalAndUsesExistingValidation() {
+        DesktopLogEvent original = builder(now, 42, Level.WARN, Component.WEBRTC, Event.STATS, ID)
+            .stage(Stage.MEDIA_CONNECTING).outcome(Outcome.FAILURE).code(Code.ICE_DIRECT_FAILED)
+            .targetTag("abcdef0123456789").durationMs(99).frames(1).bytesIn(7).bytesOut(8)
+            .count(10).width(1920).height(1080).build();
+        String saved = DesktopLogPolicy.encode(original);
+        DesktopLogEvent copy = original.withTargetTag("1111111111111111");
+        assertNotSame(original, copy);
+        assertEquals(saved.replace("\"abcdef0123456789\"", "\"1111111111111111\""), DesktopLogPolicy.encode(copy));
+        assertNull(DesktopLogPolicy.encode(original.withTargetTag("private-host")));
+        assertEquals(saved, DesktopLogPolicy.encode(original));
+    }
+
+    @Test public void metadataExceptionDropsOnlyThatEvent() throws Exception {
+        DesktopSessionLog session = DesktopSessionLog.start(store, null);
+        session.record(Level.INFO, Component.SSH, Event.ROUTE, b -> { throw new IllegalStateException(); });
+        session.record(Level.INFO, Component.SSH, Event.READY, b -> b.durationMs(9));
+        assertEquals(1, store.dropped());
+        assertEquals(2, read().split("\n").length);
+        assertTrue(read().contains("\"durationMs\":9"));
+    }
+
+    @Test public void retainingBuilderCannotChangeQueuedMetadata() throws Exception {
+        List<Runnable> pending = new ArrayList<>();
+        DesktopLogStore queued = new DesktopLogStore(context, () -> now, () -> elapsed,
+            DesktopLogStore::write, pending::add, (task, period) -> () -> {});
+        DesktopSessionLog session = DesktopSessionLog.start(queued, "machine");
+        Builder[] captured = new Builder[1];
+        session.record(Level.INFO, Component.SSH, Event.ROUTE, b -> captured[0] = b.durationMs(7));
+        captured[0].durationMs(999).targetTag("untrusted");
+        pending.forEach(Runnable::run);
+        assertTrue(read().contains("\"durationMs\":7"));
+        assertFalse(read().contains("\"durationMs\":999"));
+        assertTrue(read().contains(queued.targetTag("machine")));
+    }
+
     @Test public void monotonicDetailDeadlineDoesNotRelaxPolicyAndEndIsFinal() throws Exception {
         DesktopSessionLog session = DesktopSessionLog.start(store, "secret-shortcut");
         assertTrue(session.sessionId.matches("[0-9a-f]{32}"));
@@ -286,8 +423,13 @@ public class DesktopLogStoreTest {
         assertTrue(read().contains("\"bytesIn\":600,\"bytesOut\":200,\"frames\":200"));
         assertEquals(3, read().split("\n").length);
         session.input(Event.TAP_COUNT);
-        elapsed += 5000;
+        session.media(Component.VNC, 1, 1, 1);
+        elapsed += 4999;
         tasks.get(0).run();
+        assertEquals(3, read().split("\n").length);
+        elapsed++;
+        tasks.get(0).run();
+        assertEquals(5, read().split("\n").length);
         assertTrue(read().contains("\"count\":1}"));
         session.close();
         assertTrue(tasks.isEmpty());

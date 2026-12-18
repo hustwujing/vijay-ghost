@@ -64,6 +64,20 @@ public final class DesktopLogEvent {
         count = b.count;
     }
 
+    // Apply the installation tag after the serial writer has loaded its private salt.
+    DesktopLogEvent withTargetTag(String value) {
+        Builder copy = builder(timeMs, monoMs, level, component, event, sessionId)
+            .targetTag(value).stage(stage).outcome(outcome).code(code);
+        copy.durationMs = durationMs;
+        copy.bytesIn = bytesIn;
+        copy.bytesOut = bytesOut;
+        copy.frames = frames;
+        copy.width = width;
+        copy.height = height;
+        copy.count = count;
+        return copy.build();
+    }
+
     /** timeMs is Unix epoch milliseconds. monoMs is a monotonic clock reading. */
     public static Builder builder(long timeMs, long monoMs, Level level, Component component,
                                   Event event, String sessionId) {

@@ -79,6 +79,22 @@ public class DesktopLogExporterTest {
         assertEquals(valid, export(0, Long.MAX_VALUE, null));
     }
 
+    @Test public void snapshotExcludesWriteImmediatelyAfterItsQueuePosition() throws Exception {
+        DesktopLogEvent first = builder(NOW, 1, Level.INFO, Component.SESSION, Event.START, ID).build();
+        DesktopLogEvent later = builder(NOW, 2, Level.INFO, Component.SESSION, Event.END, ID).build();
+        store.append(first);
+        DesktopLogStore ordered = new DesktopLogStore(context, () -> NOW, () -> 42, DesktopLogStore::write,
+            task -> { task.run(); store.append(later); }, (task, period) -> () -> {});
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        DesktopLogExporter.export(ordered, output, 0, NOW, null);
+        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(output.toByteArray()))) {
+            zip.getNextEntry();
+            zip.getNextEntry();
+            assertEquals(DesktopLogPolicy.encode(first), entry(zip));
+        }
+        assertEquals(DesktopLogPolicy.encode(first) + DesktopLogPolicy.encode(later), export(0, NOW, null));
+    }
+
     @Test public void slowDestinationDoesNotBlockWritersOrExportLaterAppends() throws Exception {
         DesktopLogEvent first = builder(NOW, 1, Level.INFO, Component.SESSION, Event.START, ID).build();
         DesktopLogEvent later = builder(NOW, 2, Level.INFO, Component.SESSION, Event.END, ID).build();
