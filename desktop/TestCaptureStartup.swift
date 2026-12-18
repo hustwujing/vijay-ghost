@@ -178,13 +178,20 @@ private final class Hardware: DesktopEnvironmentReading, PowerManaging {
         precondition(f.hub.options(a.session, alone: false) == "none")
         precondition(f.hub.options(b.session, alone: true) == "none")
         f.hub.detach(b.session.id)
+        a.started()
+        a.session.sound.request("1", eligible: true)
+        a.session.sound.check(false)
+        a.session.sound.check(false)
+        a.session.sound.request("2", eligible: true)
         let token = String(f.hub.options(a.session, alone: true).split(separator: ":")[1])
         precondition(!f.hub.select(a.session, "old:2", alone: true))
         precondition(!f.hub.select(a.session, token+":2", alone: false))
         precondition(f.hub.select(a.session, token+":2", alone: true))
+        precondition(a.session.sound.token == nil)
         f.display = 72
         f.bounds.origin.x = -4
         while f.stops == 0 { await Task.yield() }
+        a.expect("VG-AUDIO 1 0\nVG-AUDIO 2 0\nVG-DISPLAY start:\(token)\n")
         f.hub.presented(a.session, "old")
         precondition(f.hub.inputBounds(for:a.session) == nil)
         f.hub.presented(a.session, token)

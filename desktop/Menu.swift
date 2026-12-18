@@ -382,7 +382,6 @@ import UserNotifications
                 hub.approveSound(peer, token: token, eligible: true)
             } else {
                 peer.sound.check(false)
-                hub.rejectSound(peer, token: token)
             }
             refresh()
         }

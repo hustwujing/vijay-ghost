@@ -6,14 +6,16 @@ import ScreenCaptureKit
     private var latest = 0
     private var cancel: (() -> Void)?
     var active: Bool { cancel != nil }
+    var ended: ((String) -> Void)?
     var invalidate: (() -> Void)?
     func check(_ eligible: Bool) {
-        if !eligible {
+        if !eligible, let revoked = token {
             token = nil
             invalidate?()
             invalidate = nil
             cancel?()
             cancel = nil
+            ended?(revoked)
         }
     }
     func request(_ value: String, eligible: Bool) {
@@ -327,7 +329,6 @@ struct CaptureStartError: Error {
                 output.revoke()
                 task.cancel()
                 if let stream = current { Task { try? await stream.stopCapture() } }
-                sink.soundEnded(token)
             }
         }
     }
@@ -437,6 +438,7 @@ struct CaptureStartError: Error {
             try session.output.write(contentsOf: Data("VG-FRAMES 1\n".utf8))
             if !viewers.isEmpty { lease.retainCapture() }
             viewers[id] = Viewer(session: session, sink: sink)
+            session.sound.ended = { [weak sink] token in sink?.soundEnded(token) }
             session.diagnostics?.record(.info, .power, .powerAssertion, stage: .captureStarting, outcome: .success)
             current.screen.attach(id, viewer: sink)
             pending.removeValue(forKey: id)
