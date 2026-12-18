@@ -5,7 +5,7 @@ import IOKit.ps
 
 enum ReadinessItem: String, Codable, CaseIterable {
     case install, screen, accessibility, password, trustedKeychain, loginItem, runtime, launcher
-    case graphicalSession, display, lid, battery, networkWake, fileVault, remoteLogin, screenSharing, vncRecovery
+    case graphicalSession, sessionLock, display, lid, battery, networkWake, fileVault, remoteLogin, screenSharing, vncRecovery
 }
 
 enum ReadinessSeverity: String, Codable {
@@ -43,7 +43,7 @@ struct ReadinessResult: Codable {
 }
 
 struct ReadinessSnapshot {
-    var install, password, trust, runtime, launcher, session, display: Bool?
+    var install, password, trust, runtime, launcher, session, sessionLocked, display: Bool?
     var portable, closed, external, onBattery, critical, wake, fileVault, remoteLogin, sharing: Bool?
     var level: Int?
     var current, fresh: Permissions?
@@ -106,7 +106,12 @@ struct DesktopReadinessService {
         let runtimeText = d.runtime == true ? "离线媒体测试通过" : "未通过离线媒体测试，请检查安装"
         add(.runtime, .required, d.runtime, runtimeText + (d.missingArch.map { "，缺少 " + $0.rawValue } ?? ""))
         add(.launcher, .required, d.launcher, d.launcher == true ? "启动器可执行" : "请重新安装 SSH 启动器")
-        add(.graphicalSession, .required, d.session, d.session == true ? "当前用户已登录图形桌面" : "请确认已登录并解锁 Mac")
+        add(.graphicalSession, .required, d.session, d.session == true ? "当前用户已登录图形桌面" : "请确认当前用户已登录图形桌面")
+        // WindowServer can omit the lock flag even for a valid console session.
+        let unlocked = d.session == true ? d.sessionLocked.map { !$0 } : nil
+        add(.sessionLock, unlocked == nil ? .limit : .required, unlocked,
+            unlocked == nil ? "无法核实锁屏状态，连接前请确认 Mac 已解锁" :
+                unlocked == true ? "桌面已解锁" : "请先解锁 Mac")
         add(.display, .required, d.display, d.display == true ? "有活动显示器" : "请连接并唤醒显示器")
         let lid = d.portable == false ? true : d.closed.flatMap { closed in
             closed ? d.external.flatMap { $0 ? d.onBattery.map { !$0 } : false } : true
@@ -158,7 +163,8 @@ struct SystemReadinessProbe: DesktopReadinessProbing {
            let user = session[kCGSessionUserIDKey] as? uid_t,
            let console = session[kCGSessionOnConsoleKey] as? Bool,
            let login = session[kCGSessionLoginDoneKey] as? Bool {
-            data.session = user == getuid() && console && login && env.sessionLocked != true
+            data.session = user == getuid() && console && login
+            data.sessionLocked = env.sessionLocked
         }
         data.display = env.displayCount.map { $0 > 0 }
         data.external = env.externalDisplayAvailable

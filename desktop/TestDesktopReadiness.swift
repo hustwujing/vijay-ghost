@@ -22,6 +22,19 @@ private struct FakeProbe: DesktopReadinessProbing {
         var r = await rows()
         precondition(r.values.allSatisfy { $0.state == .unavailable })
         precondition(r[.screen]?.severity == .required && r[.networkWake]?.severity == .limit)
+        data.session = true
+        r = await rows()
+        precondition(r[.graphicalSession]?.state == .pass)
+        precondition(r[.sessionLock]?.state == .unavailable && r[.sessionLock]?.severity == .limit)
+        data.sessionLocked = true
+        r = await rows()
+        precondition(r[.sessionLock]?.state == .action && r[.sessionLock]?.severity == .required)
+        data.sessionLocked = false
+        r = await rows()
+        precondition(r[.sessionLock]?.state == .pass)
+        data.session = false
+        r = await rows()
+        precondition(r[.graphicalSession]?.state == .action && r[.sessionLock]?.state == .unavailable)
         data.current = Permissions(screen: false, accessibility: false)
         data.fresh = Permissions(screen: true, accessibility: false)
         data.runtime = false
