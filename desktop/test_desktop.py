@@ -255,6 +255,30 @@ with sync_playwright() as pw:
             assert peer.evaluate("received") == ["answer", "stop"]
             peer.close()
         print("ICE failure signaled once, stale and generic peer failures excluded, retained frame verified")
+        standalone = browser.new_page()
+        standalone.add_init_script("""window.RTCPeerConnection=class {
+          setRemoteDescription(){return new Promise(()=>{})}
+          close(){}
+        }""")
+        standalone.route("https://desktop.invalid/",lambda route:route.fulfill(content_type="text/html",
+            body=(root.parent / "app/src/main/assets/desktop/index.html").read_text().replace(
+                "__CONFIG__",json.dumps(dict(config,embedded=False)))))
+        standalone.goto("https://desktop.invalid/")
+        standalone_events=standalone.evaluate("""()=>{
+          const sent=[];
+          channel={readyState:'open',send:v=>sent.push(JSON.parse(v).kind)};
+          Object.defineProperties(video,{videoWidth:{value:800},videoHeight:{value:600}});
+          function finger(type,y=360){
+            video.dispatchEvent(new PointerEvent('pointer'+type,{pointerType:'touch',
+              clientX:640,clientY:y,isPrimary:true,button:0,pointerId:1}));
+          }
+          finger('down');finger('up');
+          finger('down');finger('move',400);finger('up',400);
+          channel=null;
+          return sent;
+        }""")
+        assert standalone_events==['click','scroll'],standalone_events
+        standalone.close()
     finally:
         browser.close()
         if proc.poll() is None:

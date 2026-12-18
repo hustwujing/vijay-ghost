@@ -148,29 +148,42 @@ function releasePointer(){
 }
 if(config.control){
   const inside=p=>p.x>=0&&p.x<=1&&p.y>=0&&p.y<=1;
-  const physical=e=>!paused&&e.isPrimary&&e.pointerType!=='touch'&&(!config.embedded||reported);
+  // Standalone pages have no APK touchpad adapter.
+  const acceptPointer=e=>!paused&&e.isPrimary&&(!config.embedded||(reported&&e.pointerType!=='touch'));
   video.oncontextmenu=e=>e.preventDefault();
   video.onpointerdown=e=>{
-    if(!physical(e)||![0,2].includes(e.button))return;
+    if(!acceptPointer(e)||![0,2].includes(e.button))return;
     releasePointer();
     const start=point(e);
     if(!inside(start))return;
-    video.setPointerCapture(e.pointerId);
-    gesture={id:e.pointerId,start,button:e.button,x:e.clientX,y:e.clientY};
+    if(e.pointerType!=='touch')video.setPointerCapture(e.pointerId);
+    gesture={id:e.pointerId,start,button:e.button,x:e.clientX,y:e.clientY,time:performance.now()};
   };
   video.onpointercancel=video.onlostpointercapture=e=>{
     if(gesture?.id===e.pointerId)releasePointer();
   };
   window.addEventListener('blur',releasePointer);
   video.onpointerup=e=>{
-    if(!physical(e)||gesture?.id!==e.pointerId)return;
+    if(!acceptPointer(e)||gesture?.id!==e.pointerId)return;
     const g=gesture;
     releasePointer();
     const pos=point(e);
-    if(!g.dragging&&inside(pos))send({kind:g.button===2?'right':'click',...pos});
+    const touch=e.pointerType==='touch';
+    if(touch&&(g.scroll||Math.hypot(e.clientX-g.x,e.clientY-g.y)>=10))return;
+    if(!g.dragging&&inside(pos))send({kind:g.button===2||(touch&&performance.now()-g.time>550)?'right':'click',...pos});
   };
   video.onpointermove=e=>{
-    if(!physical(e))return;
+    if(!acceptPointer(e))return;
+    if(e.pointerType==='touch'){
+      if(gesture?.id!==e.pointerId)return;
+      const dy=e.clientY-gesture.y;
+      if(Math.abs(dy)>8){
+        gesture.scroll=true;
+        gesture.y=e.clientY;
+        send({kind:'scroll',y:Math.round(dy*2)});
+      }
+      return;
+    }
     const pos=point(e);
     if(!gesture){
       if(!e.buttons&&inside(pos))send({kind:'move',...pos});
