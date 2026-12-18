@@ -38,7 +38,10 @@ struct Permissions: Equatable {
     }
 
     static func probe(_ complete: @escaping @MainActor (Permissions?) -> Void) {
-        guard let executable = Bundle.main.executableURL else { return }
+        guard let executable = Bundle.main.executableURL else {
+            Task { @MainActor in complete(nil) }
+            return
+        }
         let task = Process()
         task.executableURL = executable
         task.arguments = ["--permission-probe"]

@@ -62,6 +62,15 @@ import UserNotifications
         }
         if CommandLine.arguments.contains("--permission-probe") { exit(Permissions.current().code) }
         signal(SIGPIPE, SIG_IGN)
+        if CommandLine.arguments.contains("--readiness-json") {
+            Task {
+                let results = await DesktopReadinessService(control: !CommandLine.arguments.contains("--view")).checkAll()
+                guard let output = try? JSONEncoder().encode(results) else { exit(1) }
+                print(String(decoding: output, as: UTF8.self))
+                exit(0)
+            }
+            dispatchMain()
+        }
         let app = NSApplication.shared
         let delegate = Desktop()
         app.delegate = delegate

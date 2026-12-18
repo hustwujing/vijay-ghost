@@ -247,6 +247,7 @@ public final class RemoteDesktopActivity extends Activity {
                 case READY: b.outcome(DesktopLogEvent.Outcome.SUCCESS); return;
                 case TIMEOUT: b.outcome(DesktopLogEvent.Outcome.TIMEOUT); return;
                 case CANCELLED: b.outcome(DesktopLogEvent.Outcome.CANCELLED); return;
+                case SSH_KEY_REJECTED: b.code(DesktopLogEvent.Code.SSH_KEY_REJECTED); break;
                 case HOST_KEY_REJECTED: b.code(DesktopLogEvent.Code.HOST_KEY_REJECTED); break;
                 case LOCKED: b.code(DesktopLogEvent.Code.USER_SESSION_LOCKED); break;
                 case RUNTIME_UNAVAILABLE: b.code(DesktopLogEvent.Code.RUNTIME_UNAVAILABLE); break;
@@ -272,8 +273,12 @@ public final class RemoteDesktopActivity extends Activity {
             return;
         }
         log.record(Level.INFO, Component.ROUTER, DesktopLogEvent.Event.STOP,
-            b -> b.outcome(probeResult == ProbeResult.CANCELLED ? DesktopLogEvent.Outcome.CANCELLED
-                : DesktopLogEvent.Outcome.FAILURE));
+            b -> {
+                if (probeResult == ProbeResult.SSH_KEY_REJECTED) b.code(DesktopLogEvent.Code.SSH_KEY_REJECTED);
+                if (probeResult == ProbeResult.HOST_KEY_REJECTED) b.code(DesktopLogEvent.Code.HOST_KEY_REJECTED);
+                b.outcome(probeResult == ProbeResult.CANCELLED ? DesktopLogEvent.Outcome.CANCELLED
+                    : DesktopLogEvent.Outcome.FAILURE);
+            });
         overlay.tip.dismiss();
         stage = Event.FAILED;
         error = probeResult == null ? "CANCELLED" : probeResult.name();

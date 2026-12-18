@@ -82,6 +82,7 @@ struct DesktopLogEvent {
 
     enum Code: String, CaseIterable {
         case sshUnavailable = "SSH_UNAVAILABLE"
+        case sshKeyRejected = "SSH_KEY_REJECTED"
         case hostKeyRejected = "HOST_KEY_REJECTED"
         case keychainLocked = "KEYCHAIN_LOCKED"
         case passwordRejected = "PASSWORD_REJECTED"

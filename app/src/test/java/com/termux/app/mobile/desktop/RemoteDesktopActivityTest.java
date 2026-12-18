@@ -224,6 +224,20 @@ public class RemoteDesktopActivityTest {
         }
     }
 
+    @Test public void rejectedSshKeyProbeStopsWithTypedCode() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner = build(RemoteDesktopActivity.intent(context,"office",true))) {
+            owner.get().probe = (target, control) -> ProbeResult.SSH_KEY_REJECTED;
+            owner.setup();
+            awaitSelection(owner.get());
+            assertTrue(sessions.isEmpty());
+            String records = events(pick(owner.get(), 0));
+            for (String event : new String[]{"CLASSIFICATION", "STOP"}) {
+                assertTrue(records, records.lines().anyMatch(line ->
+                    line.contains(event) && line.contains("SSH_KEY_REJECTED")));
+            }
+        }
+    }
+
     @Test public void failedLogWritesDoNotBlockLiveInputOrFallback() {
         DesktopLogStore previous = DesktopLogStore.get(context);
         DesktopLogStore broken = FailingWriter.store(context);
