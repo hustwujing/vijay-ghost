@@ -48,7 +48,7 @@ Assert round trips for `AUTHENTICATED`, `DEVICE_ENROLLED`, `POWER_WAKING`, `CAPT
 
 - [ ] **Step 2: Run tests and verify failure**
 
-Run: `swiftc desktop/DesktopStatusProtocol.swift desktop/TestDesktopStatusProtocol.swift -o desktop/.build/test-status && desktop/.build/test-status` and `./gradlew :app:testDebugUnitTest --tests '*DesktopStatusProtocolTest'`
+Run: `swiftc -parse-as-library desktop/DesktopStatusProtocol.swift desktop/TestDesktopStatusProtocol.swift -o desktop/.build/test-status && desktop/.build/test-status` and `./gradlew :app:testDebugUnitTest --tests '*DesktopStatusProtocolTest'`
 
 Expected: FAIL because protocol types do not exist.
 
@@ -86,7 +86,7 @@ Cover first view enrollment, first control enrollment, existing view reuse, deni
 
 - [ ] **Step 2: Run the Swift test and verify failure**
 
-Run: `swiftc desktop/ConnectionPassword.swift desktop/TrustedPhone.swift desktop/DesktopStatusProtocol.swift desktop/TestTrustedPhone.swift -o desktop/.build/test-phone && desktop/.build/test-phone`
+Run: `swiftc -parse-as-library desktop/ConnectionPassword.swift desktop/TrustedPhone.swift desktop/DesktopStatusProtocol.swift desktop/TestTrustedPhone.swift -o desktop/.build/test-phone && desktop/.build/test-phone`
 
 Expected: FAIL for missing enrollment/store APIs.
 
