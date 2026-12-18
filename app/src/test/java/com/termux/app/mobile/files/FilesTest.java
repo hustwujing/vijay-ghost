@@ -11,6 +11,19 @@ import java.nio.file.Files;
 import javax.crypto.spec.SecretKeySpec;
 
 public class FilesTest {
+    @Test(timeout = 3000)
+    public void stalledHandshakeKillsChild() throws Exception {
+        Process child = new ProcessBuilder("/bin/sleep", "10").start();
+        try {
+            new SftpClient(child, 100);
+            fail();
+        } catch (IOException expected) {
+            assertTrue(child.waitFor(1, java.util.concurrent.TimeUnit.SECONDS));
+        } finally {
+            child.destroyForcibly();
+        }
+    }
+
     @Rule public TemporaryFolder tmp = new TemporaryFolder();
 
     @Test

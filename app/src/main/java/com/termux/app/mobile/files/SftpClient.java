@@ -28,36 +28,7 @@ final class SftpClient implements Closeable {
             new RuntimeProvisioner(c).configureConnection(state.getAccount(), m);
             if (!new RelayAuthenticator(c).isConnected()) throw new IOException();
             DeviceSshKeyManager key = new DeviceSshKeyManager(c);
-            File config =
-                    new File(
-                            TermuxConstants.TERMUX_HOME_DIR,
-                            ".local/config/mobile-relay/targets/" + m.getId() + ".conf");
-            ProcessBuilder b =
-                    new ProcessBuilder(
-                            new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH, "ssh").getPath(),
-                            "-T",
-                            "-F",
-                            config.getPath(),
-                            "-o",
-                            "BatchMode=yes",
-                            "-o",
-                            "ConnectTimeout=8",
-                            "-o",
-                            "IdentitiesOnly=yes",
-                            "-o",
-                            "StrictHostKeyChecking=yes",
-                            "-o",
-                            "ControlMaster=no",
-                            "-o",
-                            "ControlPath=none",
-                            "-o",
-                            "ServerAliveInterval=10",
-                            "-o",
-                            "ServerAliveCountMax=2",
-                            "-s",
-                            "target",
-                            "sftp");
-            b.environment().putAll(RuntimeProvisioner.termuxCommandEnvironment());
+            ProcessBuilder b = command(m);
             try {
                 key.stageExistingPrivateKey();
                 return new SftpClient(b.start());
@@ -67,12 +38,52 @@ final class SftpClient implements Closeable {
         }
     }
 
+    static ProcessBuilder command(ConnectionShortcut m) {
+        File config =
+                new File(
+                        TermuxConstants.TERMUX_HOME_DIR,
+                        ".local/config/mobile-relay/targets/" + m.getId() + ".conf");
+        ProcessBuilder b =
+                new ProcessBuilder(
+                        new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH, "ssh").getPath(),
+                        "-T",
+                        "-F",
+                        config.getPath(),
+                        "-o",
+                        "BatchMode=yes",
+                        "-o",
+                        "ConnectTimeout=8",
+                        "-o",
+                        "IdentitiesOnly=yes",
+                        "-o",
+                        "StrictHostKeyChecking=yes",
+                        "-o",
+                        "ControlMaster=no",
+                        "-o",
+                        "ControlPath=none",
+                        "-o",
+                        "ServerAliveInterval=10",
+                        "-o",
+                        "ServerAliveCountMax=2",
+                        "-s",
+                        "target",
+                        "sftp");
+        b.environment().putAll(RuntimeProvisioner.termuxCommandEnvironment());
+        return b;
+    }
+
+    final long handshakeMillis;
     final Process process;
     final DataInputStream input;
     final DataOutputStream output;
     int id;
 
     SftpClient(Process p) throws IOException {
+        this(p, 9000);
+    }
+
+    SftpClient(Process p, long handshakeMillis) throws IOException {
+        this.handshakeMillis = handshakeMillis;
         process = p;
         input = new DataInputStream(p.getInputStream());
         output = new DataOutputStream(p.getOutputStream());
@@ -122,7 +133,9 @@ final class SftpClient implements Closeable {
                 d.write(b);
             }
         }
-        ScheduledFuture<?> timeout = TIMER.schedule(this::close, 20, TimeUnit.SECONDS);
+        ScheduledFuture<?> timeout =
+                TIMER.schedule(
+                        this::close, op == 1 ? handshakeMillis : 20000, TimeUnit.MILLISECONDS);
         try {
             output.writeInt(bytes.size());
             output.write(bytes.toByteArray());

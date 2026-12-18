@@ -110,8 +110,11 @@ final class TransferQueue {
     }
 
     void save(Job j) throws Exception {
-        AtomicFile f = record(j);
-        byte[] b = seal(key, j.data.toString());
+        write(record(j), j.data);
+    }
+
+    void write(AtomicFile f, JSONObject data) throws Exception {
+        byte[] b = seal(key, data.toString());
         FileOutputStream out = f.startWrite();
         try {
             out.write(b);
@@ -122,23 +125,129 @@ final class TransferQueue {
         }
     }
 
-    List<Job> restore() throws Exception {
-        List<Job> jobs = new ArrayList<>();
-        File[] records = dir.listFiles();
-        if (records == null) throw new IOException();
-        for (File f : records) {
-            if (!f.getName().matches("[a-f0-9-]+\\.job(\\.bak)?")) continue;
-            AtomicFile file = new AtomicFile(new File(dir, f.getName().replace(".bak", "")));
-            Job j = new Job(new JSONObject(unseal(key, file.readFully())));
-            if (expired(j) && (!j.upload() || !j.data.optBoolean("owned") || j.data.has("done"))) {
-                discard(j);
-                continue;
+    boolean partialRecovery;
+
+    private List<Job> records() throws IOException {
+        List<Job> all = new ArrayList<>();
+        File[] files = dir.listFiles();
+        if (files == null) throw new IOException();
+        Set<String> seen = new HashSet<>();
+        for (File f : files) {
+            String name = f.getName().replaceFirst("\\.bak$", "");
+            if (!name.matches("[a-f0-9-]+\\.job") || !seen.add(name)) continue;
+            try {
+                AtomicFile file = new AtomicFile(new File(dir, name));
+                Job j = new Job(new JSONObject(unseal(key, file.readFully())));
+                if (!name.equals(j.value("id") + ".job")) throw new IOException();
+                SftpClient.leaf(j.value("name"));
+                all.add(j);
+            } catch (Exception unreadable) {
+                partialRecovery = true;
             }
-            if (owner.equals(j.value("owner"))
-                    && jobs.stream().noneMatch(x -> x.value("id").equals(j.value("id"))))
-                jobs.add(j);
         }
+        return all;
+    }
+
+    List<Job> restore() throws IOException {
+        partialRecovery = false;
+        List<Job> jobs = new ArrayList<>();
+        for (Job j : records()) {
+            try {
+                if (expired(j)
+                        && (!j.upload() || !j.data.optBoolean("owned") || j.data.has("done"))) {
+                    deleteFiles(j);
+                    continue;
+                }
+                if (!owner.equals(j.value("owner"))) continue;
+                if (!j.upload() && j.data.has("pending") && result(j).exists()) recover(j);
+                jobs.add(j);
+            } catch (Exception failed) {
+                partialRecovery = true;
+                if (owner.equals(j.value("owner"))) jobs.add(j);
+            }
+        }
+        releaseUnused();
         return jobs;
+    }
+
+    private void recover(Job j) throws Exception {
+        File copy = result(j);
+        if (copy.length() != j.data.getLong("size")) throw new Changed();
+        MessageDigest sha = MessageDigest.getInstance("SHA-256");
+        try (InputStream in = new FileInputStream(copy)) {
+            byte[] b = new byte[BLOCK];
+            int n;
+            while ((n = in.read(b)) != -1) sha.update(b, 0, n);
+        }
+        if (!hex(sha.digest()).equals(j.value("pending"))) throw new Changed();
+        j.data.put("done", j.data.remove("pending"));
+        save(j);
+    }
+
+    // Persist only grants acquired by this module. All machines share Android's URI permission set.
+    private AtomicFile grants() {
+        return new AtomicFile(new File(dir, "grants"));
+    }
+
+    private JSONObject ownedGrants() throws Exception {
+        try {
+            return new JSONObject(unseal(key, grants().readFully()));
+        } catch (FileNotFoundException missing) {
+            return new JSONObject();
+        }
+    }
+
+    void retain(Job j, Uri uri) throws Exception {
+        source(j, uri);
+        retainVerified(uri);
+    }
+
+    private void retainVerified(Uri uri) throws Exception {
+        ContentResolver resolver = context.getContentResolver();
+        for (UriPermission p : resolver.getPersistedUriPermissions())
+            if (p.isReadPermission() && uri.equals(p.getUri())) return;
+        JSONObject owned = ownedGrants();
+        owned.put(uri.toString(), true);
+        write(grants(), owned);
+        try {
+            resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (SecurityException transientOnly) {
+            owned.remove(uri.toString());
+            write(grants(), owned);
+        }
+    }
+
+    void releaseUnused() {
+        try {
+            JSONObject owned = ownedGrants();
+            if (owned.length() == 0) return;
+            Set<String> used = new HashSet<>();
+            for (Job j : records())
+                if (j.upload()
+                        && !expired(j)
+                        && !j.data.has("done")
+                        && !j.data.optBoolean("cancelled")) used.add(j.value("uri"));
+            Iterator<String> it = owned.keys();
+            while (it.hasNext()) {
+                String uri = it.next();
+                if (used.contains(uri)) continue;
+                try {
+                    context.getContentResolver()
+                            .releasePersistableUriPermission(
+                                    Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } catch (SecurityException revoked) {
+                }
+                it.remove();
+            }
+            write(grants(), owned);
+        } catch (Exception failed) {
+            partialRecovery = true;
+        }
+    }
+
+    void cancelUpload(Job j) throws Exception {
+        j.data.put("cancelled", true);
+        save(j);
     }
 
     boolean expired(Job j) {
@@ -147,8 +256,13 @@ final class TransferQueue {
     }
 
     void discard(Job j) throws IOException {
+        deleteFiles(j);
+        releaseUnused();
+    }
+
+    private void deleteFiles(Job j) throws IOException {
         if (part(j).exists() && !part(j).delete()) throw new IOException();
-        if (!j.upload() && j.data.has("done")) {
+        if (!j.upload() && (j.data.has("done") || j.data.has("pending"))) {
             File copy = result(j);
             if (copy.exists() && !copy.delete()) throw new IOException();
             copy.getParentFile().delete();
@@ -172,6 +286,7 @@ final class TransferQueue {
             d.put("name", name);
         }
         save(j);
+        if (uri != null) retainVerified(uri);
         return j;
     }
 
@@ -403,9 +518,13 @@ final class TransferQueue {
             File dest = result(j);
             dest.getParentFile().mkdirs();
             active(j);
+            d.put("pending", hash);
+            save(j);
+            active(j);
             if (dest.exists() || !part(j).renameTo(dest)) throw new IOException();
-            d.put("done", hash);
+            d.put("done", d.remove("pending"));
         }
         save(j);
+        if (j.upload()) releaseUnused();
     }
 }

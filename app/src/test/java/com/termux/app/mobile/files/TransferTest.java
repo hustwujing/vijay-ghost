@@ -29,6 +29,74 @@ public class TransferTest {
     }
 
     @Test
+    public void strictCommand() {
+        List<String> args =
+                SftpClient.command(
+                                new com.termux.app.mobile.shortcut.ConnectionShortcut(
+                                        "mac", "Mac", "raw_host", "raw_user"))
+                        .command();
+        assertEquals(
+                Arrays.asList("-s", "target", "sftp"), args.subList(args.size() - 3, args.size()));
+        assertTrue(
+                args.containsAll(
+                        Arrays.asList(
+                                "StrictHostKeyChecking=yes",
+                                "BatchMode=yes",
+                                "IdentitiesOnly=yes",
+                                "ControlPath=none")));
+        assertFalse(args.toString().contains("raw_"));
+    }
+
+    @Test
+    public void restartAfterPublishWithDamagedSibling() throws Exception {
+        TransferQueue q = queue("one");
+        Job healthy = q.add("", "ok.apk", null),
+                bad = q.add("", "bad", null),
+                stale = q.add("", "stale", null);
+        stale.data.put("start", 1);
+        q.save(stale);
+        assertTrue(q.part(stale).createNewFile());
+        Files.write(q.record(bad).getBaseFile().toPath(), new byte[3]);
+        byte[] data = {1, 2, 3};
+        String hash =
+                TransferQueue.hex(java.security.MessageDigest.getInstance("SHA-256").digest(data));
+        healthy.data.put("size", 3).put("pending", hash);
+        q.save(healthy);
+        Files.write(q.part(healthy).toPath(), data);
+        q.result(healthy).getParentFile().mkdirs();
+        assertTrue(q.part(healthy).renameTo(q.result(healthy)));
+        TransferQueue restarted = queue("one");
+        List<Job> jobs = restarted.restore();
+        assertTrue(restarted.partialRecovery);
+        assertFalse(q.part(stale).exists());
+        assertEquals(1, jobs.size());
+        assertEquals(hash, jobs.get(0).value("done"));
+        restarted.discard(jobs.get(0));
+        assertFalse(q.result(healthy).exists());
+    }
+
+    @Test
+    public void alteredPendingPublishNeverOpensAndCanBeRemoved() throws Exception {
+        TransferQueue q = queue("one");
+        Job j = q.add("", "app.apk", null);
+        j.data.put("size", 3)
+                .put(
+                        "pending",
+                        TransferQueue.hex(
+                                java.security.MessageDigest.getInstance("SHA-256")
+                                        .digest(new byte[] {1, 2, 3})));
+        q.save(j);
+        q.result(j).getParentFile().mkdirs();
+        Files.write(q.result(j).toPath(), new byte[] {1, 2, 4});
+        TransferQueue restarted = queue("one");
+        Job recovered = restarted.restore().get(0);
+        assertTrue(restarted.partialRecovery);
+        assertFalse(recovered.data.has("done"));
+        restarted.discard(recovered);
+        assertFalse(q.result(j).exists());
+    }
+
+    @Test
     public void readOnlyInstaller() {
         Intent i = RemoteFilesActivity.view(Uri.parse("content://example/build.apk"), true);
         assertEquals(Intent.ACTION_VIEW, i.getAction());
@@ -138,6 +206,10 @@ public class TransferTest {
         File original = tmp.newFile("app.apk");
         TransferQueue q = queue("one");
         Job j = q.add("", null, uri);
+        assertFalse(resolver.getPersistedUriPermissions().isEmpty());
+        Job second = queue("two").add("", null, uri);
+        queue("two").discard(second);
+        assertFalse(resolver.getPersistedUriPermissions().isEmpty());
         try (SftpClient s = server()) {
             try {
                 q.run(j, s, (p, total) -> j.stopped = true);
@@ -153,6 +225,23 @@ public class TransferTest {
         }
         assertEquals(0, original.length());
         assertArrayEquals(data, qBytes(new File(tmp.getRoot(), "app (1).apk")));
+        assertTrue(resolver.getPersistedUriPermissions().isEmpty());
+        try {
+            q.retain(restored, Uri.parse("content://sample/wrong"));
+            fail();
+        } catch (TransferQueue.Changed expected) {
+        }
+        assertTrue(resolver.getPersistedUriPermissions().isEmpty());
+        Job cancelled = q.add("", null, uri);
+        q.cancelUpload(cancelled);
+        q.releaseUnused();
+        assertTrue(resolver.getPersistedUriPermissions().isEmpty());
+        Job old = q.add("", null, uri);
+        old.data.put("start", 1);
+        q.save(old);
+        q.restore();
+        assertTrue(resolver.getPersistedUriPermissions().isEmpty());
+        resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
         Job partial = q.add("", null, uri);
         try (SftpClient s = server()) {
             try {
@@ -166,6 +255,7 @@ public class TransferTest {
             q.cleanup(partial, s);
         }
         assertFalse(new File(tmp.getRoot(), partial.temp()).exists());
+        assertFalse(resolver.getPersistedUriPermissions().isEmpty());
     }
 
     @Test

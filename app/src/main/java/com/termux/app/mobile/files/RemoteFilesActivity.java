@@ -114,6 +114,7 @@ public final class RemoteFilesActivity extends Activity {
                         List<Job> restored = queue.restore();
                         runOnUiThread(
                                 () -> {
+                                    if (queue.partialRecovery) message("部分传输记录无法恢复，其余任务仍可继续");
                                     for (Job j : restored) {
                                         tasks.put(j.value("id"), j);
                                         if (queue.expired(j)) cancel(j);
@@ -254,11 +255,6 @@ public final class RemoteFilesActivity extends Activity {
         for (int i = 0; i < (clip == null ? 1 : clip.getItemCount()); i++) {
             Uri uri = clip == null ? intent.getData() : clip.getItemAt(i).getUri();
             if (uri == null || !"content".equals(uri.getScheme())) continue;
-            try {
-                getContentResolver()
-                        .takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            } catch (SecurityException ignored) {
-            }
             if (retryId == null) add(folder, null, uri);
             else {
                 String id = retryId;
@@ -268,7 +264,15 @@ public final class RemoteFilesActivity extends Activity {
                                         () -> {
                                             Job j = tasks.get(id);
                                             if (j != null && uri.toString().equals(j.value("uri")))
-                                                start(j);
+                                                WORK.execute(
+                                                        () -> {
+                                                            try {
+                                                                queue.retain(j, uri);
+                                                                runOnUiThread(() -> start(j));
+                                                            } catch (Exception e) {
+                                                                error(e);
+                                                            }
+                                                        });
                                             else message("请选择原文件，或重新上传");
                                         }));
                 break;
@@ -322,7 +326,7 @@ public final class RemoteFilesActivity extends Activity {
                 button(bar, "暂停", () -> j.stopped = true);
                 button(bar, "取消", () -> cancel(j));
             } else {
-                if (!queue.expired(j)) {
+                if (!queue.expired(j) && !j.data.optBoolean("cancelled")) {
                     button(bar, "继续", () -> start(j));
                     if (j.upload()) button(bar, "重选", () -> pick(j));
                 }
@@ -340,9 +344,12 @@ public final class RemoteFilesActivity extends Activity {
                 () -> {
                     try {
                         if (j.upload() && !j.data.has("done") && j.data.optBoolean("owned")) {
+                            queue.cancelUpload(j);
                             j.stopped = false;
                             try (SftpClient s = connect()) {
                                 queue.cleanup(j, s);
+                            } finally {
+                                queue.releaseUnused();
                             }
                         } else queue.discard(j);
                         runOnUiThread(

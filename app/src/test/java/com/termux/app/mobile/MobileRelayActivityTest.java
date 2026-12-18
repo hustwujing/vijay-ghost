@@ -193,6 +193,20 @@ public class MobileRelayActivityTest {
         return Robolectric.setupActivity(MobileRelayActivity.class);
     }
 
+    @Test public void filesOnlyOnOrdinarySsh() {
+        new ConnectionShortcutRepository(RuntimeEnvironment.getApplication()).save(
+            new ConnectionShortcut("jump", "Jump", ConnectionShortcut.Type.BASTION, "proxy", ""));
+        MobileRelayActivity activity = home();
+        View root = activity.getWindow().getDecorView();
+        Assert.assertNotNull(root.findViewWithTag("machine_jump"));
+        Assert.assertNull(root.findViewWithTag("files_jump"));
+        root.findViewWithTag("files_mac").performClick();
+        Intent launch = Shadows.shadowOf(activity).getNextStartedActivity();
+        Assert.assertEquals(com.termux.app.mobile.files.RemoteFilesActivity.class.getName(),
+            launch.getComponent().getClassName());
+        Assert.assertEquals("mac", launch.getStringExtra("shortcut"));
+    }
+
     @Test public void desktopOffersOnlyModeAndStartsOneAutomaticConnection() {
         MobileRelayActivity activity = home();
         for (boolean control : new boolean[]{false, true}) {
