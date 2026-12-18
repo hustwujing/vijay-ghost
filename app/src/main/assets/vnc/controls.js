@@ -222,7 +222,7 @@ window.installDesktopControls=function({root,size,render,enabled,control,send,on
 };
 
 // Both embedded transports keep their own IME editor and packet encoding.
-window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,clear,exit,pan}){
+window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,clear,exit,pan,clipboard}){
   const get=id=>document.getElementById(id);
   const header=document.querySelector('header'), footer=document.querySelector('footer');
   const input=editor.querySelector('input');
@@ -323,6 +323,14 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   if(label)menu.append(label);
   if(pan&&control)menu.append(pan);
   button(menu,'手势帮助',()=>guide.hidden=false);
+  if(control){
+    if(clipboard)button(menu,'剪贴板同步',clipboard);
+    else {
+      const notice=document.createElement('small');
+      notice.textContent='当前连接暂不支持自动同步';
+      menu.append(notice);
+    }
+  }
   menu.append(details,exit);
   if(get('stats'))menu.append(get('stats'));
   menu.onclick=e=>{

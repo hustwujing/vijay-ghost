@@ -502,6 +502,11 @@ final class WebRtcTransport implements RemoteDesktopTransport {
         try {
             JSONObject data = new JSONObject(value);
             String type = data.getString("type");
+            if ("clipboard".equals(type) || "clipboard-menu".equals(type)) {
+                if (control && answered && macAuthenticated && listener != null && !closed)
+                    listener.onClipboard(generation, "clipboard-menu".equals(type) ? null : data.optString("value"));
+                return true;
+            }
             if ("input-counts".equals(type)) {
                 // Optional telemetry cannot affect connection or authentication.
                 if (!control || !answered || !macAuthenticated || listener == null || data.length() != 4) return true;
@@ -621,6 +626,11 @@ final class WebRtcTransport implements RemoteDesktopTransport {
     }
 
     private boolean pageResumed;
+
+    @Override public void clipboard(String value) {
+        if (viewer != null && !closed && macAuthenticated && control)
+            viewer.evaluateJavascript("desktopClipboard(" + JSONObject.quote(value) + ")", null);
+    }
 
     @Override public void setInputEnabled(boolean enabled) {
         if (viewer == null || closed) return;

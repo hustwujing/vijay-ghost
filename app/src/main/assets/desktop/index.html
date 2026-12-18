@@ -214,6 +214,7 @@ if(config.control){
 }
 if(config.embedded){
   toolbar=installDesktopToolbar({
+    clipboard:()=>post({type:'clipboard-menu'}),
     controls:desktopControls,control:config.control,enabled:()=>reported&&!paused&&!ended,
     editor:$('form'),exit:$('#end'),clear:()=>{$('form input').value=''},
     shortcut:(flags,key)=>send({kind:'shortcut',value:[...flags,key].join('+')})
@@ -281,11 +282,23 @@ pc.onconnectionstatechange=()=>{
   }
   if(['failed','disconnected','closed'].includes(pc.connectionState))stop(config.embedded?'连接已断开，请在手机上重试。':'连接已断开，请从 Mac 重新发起。');
 };
+function desktopClipboard(value){
+  if(config.embedded && config.control && reported && !paused && !ended &&
+     !iceFailed && channel?.readyState==='open' && channel.bufferedAmount<105000)
+    channel.send('clip:'+value);
+}
 pc.ondatachannel=e=>{
   channel=e.channel;
   channel.onopen=reportPlaying;
   reportPlaying();
-  channel.onmessage=m=>$('#stats').textContent=Math.round(performance.now()-Number(m.data.slice(5)))+' ms';
+  channel.onmessage=m=>{
+    if(typeof m.data!=='string')return;
+    if(m.data.startsWith('clip:')){
+      if(config.embedded && config.control && reported && !paused && !ended &&
+         !iceFailed && m.data.length<=3010)post({type:'clipboard',value:m.data.slice(5)});
+    }else if(m.data.startsWith('ping:'))
+      $('#stats').textContent=Math.round(performance.now()-Number(m.data.slice(5)))+' ms';
+  };
   setTimeout(()=>{if(channel.readyState==='open' && video.getVideoPlaybackQuality)
     channel.send('frames:'+video.getVideoPlaybackQuality().totalVideoFrames)},5000);
   let nextCounts=performance.now()+5000;

@@ -943,11 +943,106 @@ public final class RemoteDesktopActivity extends Activity {
             return consumed;
         }
 
+        private DesktopClipboard clipboard;
+        private View conflict;
+        private boolean disclosed, unsupported;
+        private final Runnable clipboardTick = this::syncClipboard;
+
+        private boolean eligible() {
+            return current == this && accepts(generation) && control && route == Route.WEBRTC &&
+                authenticated && firstFrame && live && inputEnabled && resumed && hasWindowFocus() &&
+                !disconnected && !restoring && now() < recovery.deadline && transport instanceof WebRtcTransport;
+        }
+
+        private boolean syncEnabled() {
+            return getSharedPreferences("desktop_clipboard", MODE_PRIVATE).getBoolean(machine.getId(), true);
+        }
+
+        private void stopClipboard() {
+            ui.removeCallbacks(clipboardTick);
+            if (clipboard != null) clipboard.stop();
+            if (conflict != null) content.removeView(conflict);
+            conflict = null;
+        }
+
+        private void syncClipboard() {
+            ui.removeCallbacks(clipboardTick);
+            if (!eligible() || !syncEnabled()) { stopClipboard(); return; }
+            if (unsupported) return;
+            if (clipboard != null && clipboard.baselineTimedOut(now())) {
+                unsupported = true;
+                stopClipboard();
+                android.widget.Toast.makeText(RemoteDesktopActivity.this,
+                    "当前连接暂不支持自动同步", android.widget.Toast.LENGTH_LONG).show();
+                return;
+            }
+            if (!disclosed) {
+                disclosed = true;
+                android.widget.Toast.makeText(RemoteDesktopActivity.this,
+                    "已开启双向文本同步，可能包含未标记的秘密。可在悬浮菜单关闭。",
+                    android.widget.Toast.LENGTH_LONG).show();
+            }
+            if (clipboard == null) clipboard = new DesktopClipboard(
+                DesktopClipboard.system(RemoteDesktopActivity.this), transport::clipboard, this::showConflict);
+            try { clipboard.poll(now()); }
+            catch (RuntimeException unavailable) { stopClipboard(); return; }
+            ui.postDelayed(clipboardTick, 650);
+        }
+
+        private void showConflict() {
+            android.widget.LinearLayout choices = new android.widget.LinearLayout(RemoteDesktopActivity.this);
+            choices.setOrientation(android.widget.LinearLayout.VERTICAL);
+            choices.setBackgroundColor(0xff162439);
+            android.widget.TextView title = new android.widget.TextView(RemoteDesktopActivity.this);
+            title.setText("两端都有新内容");
+            title.setTextColor(android.graphics.Color.WHITE);
+            choices.addView(title);
+            String[] labels = {"跳过", "使用 Mac 内容", "使用手机内容"};
+            for (int i = 0; i < labels.length; i++) {
+                int choice = i;
+                android.widget.Button button = new android.widget.Button(RemoteDesktopActivity.this);
+                button.setText(labels[i]);
+                button.setOnClickListener(v -> {
+                    if (conflict != choices || !eligible() || !syncEnabled()) return;
+                    content.removeView(choices);
+                    conflict = null;
+                    try { clipboard.resolve(choice); }
+                    catch (RuntimeException unavailable) { stopClipboard(); }
+                });
+                choices.addView(button);
+            }
+            conflict = choices;
+            content.addView(choices, new FrameLayout.LayoutParams(-2, -2, android.view.Gravity.CENTER));
+        }
+
+        @Override public void onClipboard(long token, String value) {
+            if (token != generation || !eligible()) return;
+            if (value == null) {
+                boolean enabled = syncEnabled();
+                new android.app.AlertDialog.Builder(RemoteDesktopActivity.this)
+                    .setTitle(unsupported ? "当前连接暂不支持自动同步" :
+                        enabled ? "剪贴板同步已开启" : "剪贴板同步已关闭")
+                    .setMessage("仅在前台控制时双向同步新复制的纯文本，可能包含未标记的秘密。不会自动粘贴。")
+                    .setPositiveButton(enabled ? "关闭同步" : "开启同步", (dialog, which) -> {
+                        if (current != this || stopped) return;
+                        unsupported = false;
+                        getSharedPreferences("desktop_clipboard", MODE_PRIVATE).edit()
+                            .putBoolean(machine.getId(), !enabled).apply();
+                        syncClipboard();
+                    }).setNegativeButton("返回", null).show();
+            } else if (clipboard != null && syncEnabled()) {
+                try { clipboard.receive(value, now()); }
+                catch (RuntimeException unavailable) { stopClipboard(); }
+            }
+        }
+
         void updateInput() {
             boolean enabled = resumed && live && !disconnected && !stopped && now() < recovery.deadline;
+            if (!enabled) stopClipboard();
             if (inputEnabled == enabled) return;
             inputEnabled = enabled;
             transport.setInputEnabled(enabled);
+            if (enabled) syncClipboard();
             if (!enabled) transport.clearInputState();
         }
 
@@ -964,6 +1059,14 @@ public final class RemoteDesktopActivity extends Activity {
             if (stopped) return;
             retire();
             if (transport != null) transport.close();
+        }
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (current != null) {
+            if (focused) current.syncClipboard();
+            else current.stopClipboard();
         }
     }
 

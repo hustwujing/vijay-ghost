@@ -75,6 +75,16 @@ final class FrameSink: @unchecked Sendable {
     func afterCurrentFrame(_ action: @escaping @Sendable () -> Void) {
         queue.async(execute: action)
     }
+    private let clipboardSlot = DispatchSemaphore(value: 1)
+    func sendClipboard(_ value: String) {
+        guard clipboardSlot.wait(timeout: .now()) == .success else { return }
+        queue.async { [self] in
+            defer { clipboardSlot.signal() }
+            do {
+                try file.write(contentsOf: Data("VG-CLIP \(value.utf8.count)\n\(value)".utf8))
+            } catch { stop() }
+        }
+    }
     func send(header: Data, bytes: Data) {
         guard busy.wait(timeout:.now()) == .success else { return }
         queue.async { [self] in
@@ -135,6 +145,9 @@ struct CaptureStartError: Error {
     private let discover: @MainActor () async throws -> StartCapture?
     private let waitUntil: @MainActor (ContinuousClock.Instant) async throws -> Void
     private var pending: [UUID: Pending] = [:]
+    func sendClipboard(_ value: String, to peer: DesktopSession) {
+        viewers[peer.id]?.sink.sendClipboard(value)
+    }
     private var viewers: [UUID: Viewer] = [:]
     private var starting: Task<Void, Never>?
     private var expiry: Task<Void, Never>?

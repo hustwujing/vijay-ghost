@@ -769,6 +769,7 @@ import UserNotifications
                 peer.stop()
             }
             defer { deadline.cancel() }
+            let clipboard = controlling ? DesktopClipboard.system() : nil
             await Task.detached {
                 var pending = Data()
                 while let chunk = output.receiveChunk(limit:4096) {
@@ -777,7 +778,7 @@ import UserNotifications
                         let line = pending[..<end]
                         pending.removeSubrange(...end)
                         if let input = try? JSONDecoder().decode(Input.self,from:line) {
-                            await self.receive(input, peer:peer)
+                            await self.receive(input, peer:peer, clipboard:clipboard)
                         }
                     }
                     if pending.count > 16384 { break }
@@ -789,7 +790,7 @@ import UserNotifications
         }
     }
 
-    private func receive(_ input:Input, peer:DesktopSession) {
+    private func receive(_ input:Input, peer:DesktopSession, clipboard: DesktopClipboard?) {
         guard !peer.stopping else { return }
         if input.kind == "ready" {
             if !peer.connected { peer.diagnostics?.record(.info, .webrtc, .ready, stage: .connected) }
@@ -805,6 +806,22 @@ import UserNotifications
             refresh()
         } else if sessions.acceptsInput(peer) && allowControl && AXIsProcessTrusted(),
                   let bounds = hub.inputBounds(for: peer) {
+            if input.kind == "clipboard" {
+                guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+                      session[kCGSessionOnConsoleKey] as? Bool == true,
+                      session[kCGSessionLoginDoneKey] as? Bool == true,
+                      session["CGSSessionScreenIsLocked"] as? Bool != true,
+                      let value = input.value else { clipboard?.pause(); return }
+                if let response = clipboard?.receive(value) {
+                    hub.sendClipboard(response, to: peer)
+                } else if value.contains(":0:0:") {
+                    Task { @MainActor [weak clipboard] in
+                        try? await Task.sleep(nanoseconds: 3_100_000_000)
+                        clipboard?.expire()
+                    }
+                }
+                return
+            }
             switch input.kind {
             case "click", "right", "double": peer.diagnostics?.input(.tapCount)
             case "scroll": peer.diagnostics?.input(.scrollCount)

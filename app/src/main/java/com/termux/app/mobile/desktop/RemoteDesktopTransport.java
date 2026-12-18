@@ -37,6 +37,7 @@ interface RemoteDesktopTransport extends AutoCloseable {
         default void onViewerReady(long generation) {}
         default void recoveredFrame(long token) {}
         default void connectivity(long token, boolean connected) {}
+        default void onClipboard(long generation, String value) {}
         default void onDetails(long generation) {}
         void requestCredential(long generation, String attempt, MacAuth auth, CredentialReady callback);
         boolean credentialResult(long generation, DesktopCredentialLease lease, boolean accepted);
@@ -45,6 +46,7 @@ interface RemoteDesktopTransport extends AutoCloseable {
     View view();
     default boolean hasDetailsAction() { return false; }
     void start(Listener listener);
+    default void clipboard(String value) {}
     void setInputEnabled(boolean enabled);
     void clearInputState();
     /** Called after disabling native input. Null means the old page could not quiesce. */

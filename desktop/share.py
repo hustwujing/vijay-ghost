@@ -151,6 +151,15 @@ class Screen(VideoStreamTrack):
     async def read(self):
         while True:
             header = await frame_header(self.reader)
+            match = re.fullmatch(rb"VG-CLIP ([0-9]{1,5})\n", header)
+            if match:
+                length = int(match[1])
+                if length > 87500:
+                    raise CaptureProtocolError("Invalid clipboard size")
+                payload = await asyncio.wait_for(self.reader.readexactly(length), 3)
+                if getattr(self, "clipboard", None):
+                    self.clipboard(payload.decode("ascii", "replace"))
+                continue
             if header in ERROR_HEADERS:
                 print(header.decode("ascii"), end="", file=self.wire, flush=True)
                 raise CaptureProtocolError("Mac 已结束共享。")
@@ -208,6 +217,12 @@ ERROR_HEADERS = {b"VG-ERROR 1 " + code + b"\n" for code in (
 
 class CaptureProtocolError(Exception):
     pass
+
+
+def clip_chunks(data):
+    if len(data) <= 87500 and re.fullmatch(r'[0-9]+:[0-9]+:[A-Za-z0-9+/=-]*', data):
+        for start in range(0, len(data), 3000):
+            yield f"clip:{int(start+3000 >= len(data))}:" + data[start:start+3000]
 
 
 async def frame_header(reader):
@@ -409,6 +424,13 @@ async def main(args):
             print("发送尺寸", track.size or "随主屏调整", "20 fps / 850 kbps", flush=True)
         channel = pc.createDataChannel("desktop")
 
+        if args.control and capture is not None:
+            def clipboard(data):
+                if channel.readyState == "open" and channel.bufferedAmount < 8192:
+                    for part in clip_chunks(data):
+                        channel.send(part)
+            track.clipboard = clipboard
+
         @channel.on("open")
         def input_ready():
             if capture is not None and not capture.is_closing():
@@ -429,7 +451,13 @@ async def main(args):
             elif raw.startswith("ping:"):
                 channel.send(raw)
             elif args.control and "\n" not in raw and "\r" not in raw:
-                if capture.transport.get_write_buffer_size() < 8192:
+                if raw.startswith("clip:"):
+                    if (re.fullmatch(r"clip:[0-9]{1,17}:-?[0-9]{1,17}:[0-9]{1,2}:[01]:[A-Za-z0-9+/=]{0,3000}", raw)
+                            and capture.transport.get_write_buffer_size() < 100000):
+                        capture.write((json.dumps(dict(kind="clipboard", value=raw[5:])) + "\n").encode())
+                    return
+                # Reserve input headroom above one bounded clipboard transfer.
+                if capture.transport.get_write_buffer_size() < 108192:
                     try:
                         event = json.loads(raw)
                     except ValueError:

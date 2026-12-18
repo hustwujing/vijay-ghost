@@ -26,11 +26,15 @@ import Foundation
             }
             precondition(bytes == record)
         }
-        screen.attach(a.id, viewer:try FrameSink(a.output))
+        let controller = try FrameSink(a.output)
+        screen.attach(a.id, viewer:controller)
         screen.publish(test)
+        controller.sendClipboard("1:7:YQ==")
         screen.attach(b.id, viewer:try FrameSink(b.output))
         expectRecord(ra)
         expectRecord(rb)
+        let response = Data("VG-CLIP 8\n1:7:YQ==".utf8)
+        precondition(ra.readData(ofLength: response.count) == response)
         let (duplicate, duplicateRemote) = make(2, false)
         defer { try? duplicateRemote.close() }
         precondition(peers.reserve(duplicate))
