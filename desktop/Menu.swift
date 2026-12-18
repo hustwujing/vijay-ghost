@@ -53,6 +53,7 @@ import UserNotifications
     private let sessions = Sessions()
     private let hub = CaptureHub()
     private var curtain: PrivacyCurtain?
+    private var grantingCurtain = false
     private var curtainItem = NSMenuItem()
     private var active:Bool { !sessions.all.isEmpty }
     private var allowControl: Bool {
@@ -124,7 +125,7 @@ import UserNotifications
         soundItem = add("共享系统声音", "speaker.wave.2", #selector(toggleSound))
         connectionsItem = add("当前连接", "display.2", #selector(refreshLists))
         curtainItem = add("本机隐私遮罩…", "eye.slash", #selector(toggleCurtain))
-        hub.curtainReset = { [weak self] in self?.curtain?.end() }
+        hub.curtainReset = { [weak self] in self?.curtain?.end("display") }
         disconnectItem = add("断开全部连接", "stop.circle", #selector(disconnect))
         menu.addItem(.separator())
         #if VG_LOCAL_DEVELOPMENT
@@ -371,23 +372,62 @@ import UserNotifications
         return peer
     }
 
+    private func permission(_ peer: DesktopSession) -> TrustedPhoneRecord? {
+        guard !passwordOnly, let phone = peer.phone, phone.control else { return nil }
+        return keychain.records.first { $0.phone == phone }
+    }
+
+    private func reportCurtain(_ peer: DesktopSession, _ reason: String) {
+        let allowed = curtainPeer === peer && permission(peer)?.curtainAllowed == true
+        let result = !allowed && (reason == "status" || curtain?.status == "on") ? "unauthorized" : reason
+        hub.reportCurtain(curtain?.status ?? "off", result, to: peer)
+    }
+
+    private func requestCurtain(_ peer: DesktopSession, _ value: String?) {
+        curtain?.check()
+        guard sessions.acceptsInput(peer) else {
+            hub.reportCurtain("unknown", "unauthorized", to: peer)
+            return
+        }
+        if value == "status" { reportCurtain(peer, "status"); return }
+        guard curtainPeer === peer, permission(peer)?.curtainAllowed == true else {
+            reportCurtain(peer, "unauthorized")
+            return
+        }
+        guard !grantingCurtain, curtain?.paused != true else { reportCurtain(peer, "denied"); return }
+        switch value {
+        case "on" where curtain?.active != true: beginCurtain(peer, remote: true)
+        case "off" where curtain?.active == true: curtain?.end("phone")
+        case "on", "off": reportCurtain(peer, "status")
+        default: reportCurtain(peer, "denied")
+        }
+    }
+
     @objc private func toggleCurtain() {
-        guard PrivacyCurtain.localClick else { return }
-        if curtain?.active == true { curtain?.end(); refresh(); return }
-        // Only a local menu click may initiate owner authentication.
-        guard let peer = curtainPeer, let source = hub.curtainSource(for: peer),
+        guard PrivacyCurtain.localClick, !grantingCurtain else { return }
+        if curtain?.active == true { curtain?.reveal(); return }
+        if let peer = curtainPeer { beginCurtain(peer, remote: false) }
+    }
+
+    private func beginCurtain(_ peer: DesktopSession, remote: Bool) {
+        peer.checkedAutoCurtain = true
+        guard curtain?.available != false, let source = hub.curtainSource(for: peer),
               let stream = source.screen.captureStream,
               let screen = NSScreen.screens.first(where: {
                   ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == source.display
-              }) else { return }
+              }) else { reportCurtain(peer, "failed"); return }
         if curtain == nil { curtain = PrivacyCurtain() }
-        peer.inputDevice.release()
-        curtain?.begin(screen: screen, id: source.display, stream: stream, phone: peer.phone?.code ?? "",
+        curtain?.changed = { [weak self, weak peer] reason in
+            guard let self, let peer else { return }
+            self.reportCurtain(peer, reason)
+        }
+        curtain?.releaseInput = { [weak peer] in peer?.inputDevice.release() }
+        if !remote { peer.inputDevice.release() }
+        curtain?.begin(screen: screen, id: source.display, stream: stream, phone: peer.phone?.code ?? "", remote: remote,
             valid: { [weak self, weak peer] in
                 guard let self, let peer, self.curtainPeer === peer else { return false }
                 return self.hub.curtainSource(for: peer)?.screen === source.screen
             }, stop: { [weak peer] in peer?.stop() })
-        refresh()
     }
 
     @objc private func toggleSound() {
@@ -419,6 +459,11 @@ import UserNotifications
 
     private func refresh() {
         curtain?.check()
+        if let peer = curtainPeer, !peer.checkedAutoCurtain, !grantingCurtain {
+            peer.checkedAutoCurtain = true
+            if permission(peer)?.automatic == true { beginCurtain(peer, remote: true) }
+            else { reportCurtain(peer, "status") }
+        }
         curtainItem.title = curtain?.active == true ? "退出本机隐私遮罩" : "本机隐私遮罩…"
         if curtain?.failed == true { curtainItem.title = "遮罩不可用 · 未遮挡桌面" }
         curtainItem.isEnabled = curtain?.active == true || (curtain?.available != false && curtainPeer != nil)
@@ -661,6 +706,14 @@ import UserNotifications
             let phone = record.phone
             row(saved,phone.code + (phone.control ? " · 查看和控制" : " · 仅查看"))
             row(saved,"首次信任 " + record.firstSeen.formatted() + " · 最近连接 " + record.lastSeen.formatted())
+            if phone.control {
+                for auto in [false, true] {
+                    let enabled = auto ? record.automatic : record.curtainAllowed
+                    let title = auto ? "连接时自动开启" : "允许手机开关"
+                    row(saved, (enabled ? "关闭" : "启用") + "隐私遮罩 · " + title + " · " + phone.code,
+                        curtain?.active == true ? nil : #selector(configureCurtain(_:)), (record, auto))
+                }
+            }
             row(saved,"撤销信任 · " + phone.code,#selector(forgetPhone(_:)),phone.fingerprint)
         }
         forgetItem.submenu = saved
@@ -672,6 +725,30 @@ import UserNotifications
             for line in history { row(records,line) }
         }
         historyItem.submenu = records
+    }
+
+    @objc private func configureCurtain(_ sender: NSMenuItem) {
+        guard PrivacyCurtain.localClick, !grantingCurtain, curtain?.active != true,
+              let (record, auto) = sender.representedObject as? (TrustedPhoneRecord, Bool) else { return }
+        let enable = !(auto ? record.automatic : record.curtainAllowed)
+        grantingCurtain = true
+        for peer in sessions.all.values { peer.inputDevice.release() }
+        Task {
+            defer {
+                grantingCurtain = false
+                refreshLists()
+                if let peer = curtainPeer { reportCurtain(peer, "status") }
+            }
+            if enable {
+                let operation = auto ? "每次连接时自动开启" : "远程开关"
+                let auth = LAContext()
+                guard (try? await auth.evaluatePolicy(.deviceOwnerAuthentication,
+                    localizedReason: "允许控制手机 \(record.phone.code) \(operation)本机隐私遮罩。共享时本机仍显示停止按钮。")) == true else { return }
+            }
+            if !keychain.setCurtain(record, enabled: enable, auto: auto) {
+                _ = alert("无法保存遮罩设置","请重新检查已信任手机和登录钥匙串。")
+            }
+        }
     }
 
     @objc private func dropSession(_ sender:NSMenuItem) {
@@ -875,7 +952,8 @@ import UserNotifications
 
     private func receive(_ input:Input, peer:DesktopSession, clipboard: DesktopClipboard?) {
         guard !peer.stopping else { return }
-        switch peer.sound.route(input, paused: curtain?.paused == true, eligible: soundPeer === peer) {
+        if input.kind == "curtain" { requestCurtain(peer, input.value); return }
+        switch peer.sound.route(input, paused: grantingCurtain || curtain?.paused == true, eligible: soundPeer === peer) {
         case .rejectSound(let token):
             hub.rejectSound(peer, token: token)
             refresh()

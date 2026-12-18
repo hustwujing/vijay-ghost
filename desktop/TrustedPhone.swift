@@ -92,6 +92,11 @@ struct TrustedPhoneRecord: Codable, Equatable {
     let phone: TrustedPhone
     let firstSeen: Date
     let lastSeen: Date
+    // Missing fields in previously saved records grant nothing.
+    var remoteCurtain: Bool?
+    var autoCurtain: Bool?
+    var curtainAllowed: Bool { phone.control && remoteCurtain == true }
+    var automatic: Bool { phone.control && autoCurtain == true }
 }
 
 enum EnrollmentDecision: Equatable {
@@ -128,7 +133,8 @@ final class TrustedPhoneStore {
         if let index = records.firstIndex(where: { $0.phone.fingerprint == phone.fingerprint }) {
             let old = records[index]
             let permitted = old.phone.permits(phone)
-            let record = TrustedPhoneRecord(phone: permitted ? old.phone : phone, firstSeen: old.firstSeen, lastSeen: now)
+            let record = TrustedPhoneRecord(phone: permitted ? old.phone : phone, firstSeen: old.firstSeen, lastSeen: now,
+                remoteCurtain: permitted ? old.remoteCurtain : nil, autoCurtain: permitted ? old.autoCurtain : nil)
             updated[index] = record
             decision = permitted ? .permitted(existingIndex: index) : .upgrade(record)
         } else {
@@ -144,6 +150,17 @@ final class TrustedPhoneStore {
         defer { pending = nil }
         guard let pending, pending.decision == decision, persist(pending.records) else { return false }
         records = pending.records
+        return true
+    }
+
+    func setCurtain(_ record: TrustedPhoneRecord, enabled: Bool, auto: Bool = false) -> Bool {
+        pending = nil
+        guard record.phone.control, let index = records.firstIndex(of: record) else { return false }
+        var updated = records
+        if auto { updated[index].autoCurtain = enabled }
+        else { updated[index].remoteCurtain = enabled }
+        guard persist(updated) else { return false }
+        records = updated
         return true
     }
 
@@ -274,6 +291,12 @@ final class DesktopKeychainAccess {
         guard store.commit(decision) else { trustFailure = .write; return false }
         records = store.records
         trustFailure = nil
+        return true
+    }
+
+    func setCurtain(_ record: TrustedPhoneRecord, enabled: Bool, auto: Bool) -> Bool {
+        guard let store = try? openTrust(), store.setCurtain(record, enabled: enabled, auto: auto) else { return false }
+        records = store.records
         return true
     }
 

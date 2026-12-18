@@ -100,6 +100,7 @@ private final class SoundOutput: NSObject, SCStreamOutput, SCStreamDelegate, @un
     let inputDevice = DesktopInput()
     let control: Bool
     var phone: TrustedPhone?
+    var checkedAutoCurtain = false
     var connected = false
     var stopping = false
     var onStop: (() -> Void)?
@@ -172,6 +173,16 @@ final class FrameSink: @unchecked Sendable {
     private let clipboardSlot = DispatchSemaphore(value: 1)
     private let resetSlot = DispatchSemaphore(value: 1)
     private let displaySlot = DispatchSemaphore(value: 1)
+    private let curtainSlots = DispatchSemaphore(value: 16)
+    func curtain(_ state: String, _ reason: String) {
+        guard curtainSlots.wait(timeout: .now()) == .success else { return }
+        queue.async { [self] in
+            defer { curtainSlots.signal() }
+            do { try file.write(contentsOf: Data("VG-CURTAIN \(state) \(reason)\n".utf8)) }
+            catch { stop() }
+        }
+    }
+
     func display(_ value: String) {
         guard displaySlot.wait(timeout: .now()) == .success else { stop(); return }
         queue.async { [self] in
@@ -319,6 +330,10 @@ struct CaptureStartError: Error {
     private var discover: @MainActor () async throws -> StartCapture?
     private let waitUntil: @MainActor (ContinuousClock.Instant) async throws -> Void
     private var pending: [UUID: Pending] = [:]
+    func reportCurtain(_ state: String, _ reason: String, to peer: DesktopSession) {
+        viewers[peer.id]?.sink.curtain(state, reason)
+    }
+
     func rejectSound(_ peer: DesktopSession, token: String) { viewers[peer.id]?.sink.soundEnded(token) }
 
     func approveSound(_ peer: DesktopSession, token: String, eligible: Bool) {

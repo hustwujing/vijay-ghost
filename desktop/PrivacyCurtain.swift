@@ -3,12 +3,25 @@ import LocalAuthentication
 import ScreenCaptureKit
 
 struct CurtainState {
-    private enum Phase { case idle, authenticating, filtering, visible }
+    private enum Phase { case idle, authenticating, filtering, visible, revealing }
     private var phase = Phase.idle
     private(set) var token: UUID?
     var active: Bool { token != nil }
-    var paused: Bool { active && !visible }
-    var visible: Bool { phase == .visible }
+    var paused: Bool { phase == .authenticating || phase == .revealing }
+    var visible: Bool { phase == .visible || phase == .revealing }
+
+    mutating func beginReveal() -> UUID? {
+        guard phase == .visible else { return nil }
+        phase = .revealing
+        return token
+    }
+
+    mutating func finishReveal(_ attempt: UUID, approved: Bool) -> Bool {
+        guard token == attempt, phase == .revealing else { return false }
+        phase = .visible
+        if approved { end() }
+        return approved
+    }
 
     mutating func begin(eligible: Bool) -> UUID? {
         guard eligible, !active else { return nil }
@@ -50,7 +63,10 @@ struct CurtainState {
     private var busy = false
     private(set) var failed = false
     var active: Bool { state.active }
-    var paused: Bool { state.paused }
+    var status: String { state.visible ? "on" : active ? "pending" : "off" }
+    var changed: ((String) -> Void)?
+    var releaseInput: (() -> Void)?
+    var paused: Bool { context != nil }
     var available: Bool { !busy && !active }
 
     private static func panel() -> NSPanel {
@@ -89,16 +105,34 @@ struct CurtainState {
         }
     }
 
-    @objc private func reset(_ notification: Notification) { end() }
+    @objc private func reset(_ notification: Notification) {
+        end(notification.name == NSApplication.didChangeScreenParametersNotification ? "display" : "lost")
+    }
     static var localClick: Bool {
         guard let event = NSApp.currentEvent, event.type == .leftMouseUp else { return false }
         return event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) == 0
     }
 
-    @objc private func reveal() { if Self.localClick { end() } }
+    @objc func reveal() {
+        guard Self.localClick, let token = state.beginReveal() else { return }
+        releaseInput?()
+        let auth = LAContext()
+        context = auth
+        Task {
+            let ok = try? await auth.evaluatePolicy(.deviceOwnerAuthentication,
+                localizedReason: "在本机显示桌面，手机仍可查看和控制。")
+            guard context === auth else { return }
+            context = nil
+            if state.finishReveal(token, approved: ok == true) { end("local") }
+            else { changed?("denied") }
+        }
+    }
     @objc private func stop() { stopSharing?(); end() }
 
-    @objc func end() {
+    func end(_ reason: String = "lost") {
+        let notify = changed
+        changed = nil
+        releaseInput = nil
         state.end()
         context?.invalidate()
         context = nil
@@ -106,36 +140,38 @@ struct CurtainState {
         stopSharing = nil
         shade.orderOut(nil)
         controls.orderOut(nil)
+        notify?(failed ? "failed" : reason)
     }
 
     func check() {
         guard active else { return }
         state.check(valid: valid?() == true && (!state.visible ||
-            (controls.isVisible && shade.isVisible && controls.occlusionState.contains(.visible))))
+            (controls.isVisible && shade.isVisible && (paused || (controls.occlusionState.contains(.visible) && shade.occlusionState.contains(.visible))))))
         if !active { end() }
     }
 
-    func begin(screen: NSScreen, id: CGDirectDisplayID, stream: SCStream, phone: String,
+    func begin(screen: NSScreen, id: CGDirectDisplayID, stream: SCStream, phone: String, remote: Bool,
                valid: @escaping () -> Bool, stop: @escaping () -> Void) {
         failed = true
         let auth = LAContext()
-        guard available, auth.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil),
-              let attempt = state.begin(eligible: valid()) else { return }
+        guard available, remote || auth.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil),
+              let attempt = state.begin(eligible: valid()) else { end(); return }
         failed = false
-        context = auth
+        context = remote ? nil : auth
         self.valid = valid
         stopSharing = stop
         let frame = screen.visibleFrame
         shade.setFrame(frame, display: false)
         controls.setFrameOrigin(NSPoint(x: frame.midX - controls.frame.width / 2,
                                         y: frame.minY + 12))
+        changed?("status")
         Task {
-            let ok = try? await auth.evaluatePolicy(.deviceOwnerAuthentication,
+            let ok = remote ? true : try? await auth.evaluatePolicy(.deviceOwnerAuthentication,
                 localizedReason: "仅本次遮挡共享屏幕。手机 \(phone) 仍可查看和控制桌面，本机点击会穿透黑色区域。")
             guard state.token == attempt else { return }
             context = nil
             guard state.authorize(attempt, approved: ok == true && valid()),
-                  frame.contains(controls.frame) else { end(); return }
+                  frame.contains(controls.frame) else { end("denied"); return }
             busy = true
             let timeout = Task {
                 try? await Task.sleep(for: .seconds(8))
@@ -159,10 +195,21 @@ struct CurtainState {
                 excluded = true
             } catch { excluded = false }
             guard state.token == attempt else { return }
-            guard state.show(attempt, excluded: excluded && valid() && screen.visibleFrame == frame)
-                else { failed = true; end(); return }
+            guard excluded, valid(), screen.visibleFrame == frame else { failed = true; end(); return }
             shade.orderFrontRegardless()
             controls.orderFrontRegardless()
+            // WindowServer may publish occlusion changes on the next run loop.
+            for _ in 0..<20 {
+                guard state.token == attempt else { return }
+                guard valid(), screen.visibleFrame == frame else { end(); return }
+                if shade.isVisible, controls.isVisible, shade.occlusionState.contains(.visible),
+                   controls.occlusionState.contains(.visible), state.show(attempt, excluded: excluded) {
+                    changed?(remote ? "phone" : "local")
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            if state.token == attempt { failed = true; end() }
         }
     }
 }

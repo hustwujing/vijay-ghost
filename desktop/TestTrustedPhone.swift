@@ -55,6 +55,7 @@ import Foundation
         guard case .enroll = add, store.commit(add) else { fatalError("First view enrollment") }
         precondition(saved == [TrustedPhoneRecord(phone: view, firstSeen: first, lastSeen: first)])
         guard case .reject = decide(control, later, allow: false) else { fatalError("Scope escalation") }
+        precondition(!store.setCurtain(saved[0], enabled: true))
         let reuse = decide(view, later)
         guard case .permitted(existingIndex: 0) = reuse, store.commit(reuse) else { fatalError("Reuse") }
         precondition(saved[0].lastSeen == later && saved[0].firstSeen == first)
@@ -68,7 +69,20 @@ import Foundation
         let other = TrustedPhone(fingerprint: Data(repeating: 127, count: 32), control: true)
         let firstControl = decide(other, later)
         guard case .enroll = firstControl, store.commit(firstControl) else { fatalError("First control") }
-        precondition(saved.map(\.phone) == [control, other])
+        precondition(saved.allSatisfy { !$0.curtainAllowed })
+        precondition(store.setCurtain(saved[0], enabled: true))
+        precondition(store.commit(decide(control, later)))
+        precondition(saved[0].curtainAllowed && !saved[1].curtainAllowed)
+        precondition(store.setCurtain(saved[0], enabled: false))
+        precondition(!saved[0].curtainAllowed)
+        precondition(store.setCurtain(saved[0], enabled: true, auto: true))
+        precondition(saved[0].automatic && !saved[0].curtainAllowed)
+        let prior = saved[0]
+        precondition(store.remove(fingerprint: control.fingerprint))
+        precondition(!store.setCurtain(prior, enabled: true))
+        precondition(store.commit(decide(control, later)))
+        precondition(!saved[1].automatic && !saved[1].curtainAllowed)
+        precondition(saved.map(\.phone) == [other, control])
         for (legacy, expected) in [(try JSONEncoder().encode([view, other]), [view, other]),
                                    (try JSONEncoder().encode(view), [view])] {
             let migrated = try TrustedPhoneStore.decode(legacy, now: first)

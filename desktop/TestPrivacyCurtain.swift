@@ -18,11 +18,13 @@ import Foundation
         for manual in [true, false] {
             let token = state.begin(eligible: true)!
             precondition(state.begin(eligible: true) == nil)
-            precondition(state.authorize(token, approved: true) && state.paused)
+            precondition(state.authorize(token, approved: true) && !state.paused)
             precondition(state.show(token, excluded: true) && state.visible && !state.paused)
+            precondition(state.beginReveal() == token && state.paused)
+            precondition(!state.finishReveal(token, approved: false) && !state.paused)
             state.check(valid: true)
             precondition(state.visible)
-            if manual { state.end() } else { state.check(valid: false) }
+            if manual { precondition(state.beginReveal() == token && state.finishReveal(token, approved: true)) } else { state.check(valid: false) }
             precondition(!state.active && !state.show(token, excluded: true))
         }
         print("Privacy curtain lifecycle passed")
