@@ -58,6 +58,7 @@ function stage(n,hint) {
 stage(0,'正在检查 Relay 通道…');
 function stop(code) {
   if(ended)return;
+  window.desktopControls?.reset();
   ended=true;
   attempt=null;
   submitted=acknowledged=false;
@@ -122,6 +123,10 @@ window.addEventListener('message',async event=>{
           };
         }
       }
+      _updateScale(){
+        if(window.desktopControls)desktopControls.layout();
+        else super._updateScale();
+      }
       _resize(width,height){
         // Invalidate even a flushed update awaiting its animation callback.
         this.pendingFrame=null;
@@ -137,6 +142,7 @@ window.addEventListener('message',async event=>{
         paused=false;
       }
       pauseInput(){
+        window.desktopControls?.reset();
         paused=true;
         $('input').blur();
         resetEcho();
@@ -317,7 +323,7 @@ window.addEventListener('message',async event=>{
           wantsInput=false;
           rfb.pauseInput();
           if(action[1]==='clear-input')
-            port.postMessage('cleared:'+epoch+':'+(rfb.scaleViewport?'fit':'original'));
+            port.postMessage('cleared:'+epoch+':'+(desktopControls.geometry==='fit'?'fit':'original'));
         }
         return;
       }
@@ -427,18 +433,52 @@ window.addEventListener('message',async event=>{
       special(Number(b.dataset.key));
       if(!$('typing').hidden)input.focus();
     });
+    rfb._screen.style.overflow='hidden';
+    Object.assign(rfb._canvas.style,{position:'absolute',margin:'0'});
+    const residual={x:0,y:0};
+    const controls=installDesktopControls({
+      onReset(){residual.x=residual.y=0},
+      root:$('screen'),control:!readOnly,enabled:()=>live&&!paused&&!ended,
+      size:()=>[rfb._fbWidth,rfb._fbHeight],
+      render(left,top,scale,geometry){
+        rfb._display.scale=scale;
+        Object.assign(rfb._canvas.style,{left:left+'px',top:top+'px'});
+        $('fit').textContent=geometry==='fit'?'原始大小':'适应屏幕';
+        $('drag').hidden=geometry==='fit';
+      },
+      send({kind,x,y}){
+        clearTimeout(rfb._mouseMoveTimer);
+        rfb._mouseMoveTimer=null;
+        const scale=rfb._display.scale;
+        if(kind!=='scroll')rfb._mousePos={
+          x:Math.min(rfb._fbWidth-1,x*rfb._fbWidth)*scale,
+          y:Math.min(rfb._fbHeight-1,y*rfb._fbHeight)*scale
+        };
+        const button=mask=>rfb._sendMouse(rfb._mousePos.x,rfb._mousePos.y,mask);
+        const press=mask=>{button(mask);button(0)};
+        if(kind==='scroll'){
+          if(!Number.isFinite(rfb._mousePos.x))rfb._mousePos={x:rfb._fbWidth*scale/2,y:rfb._fbHeight*scale/2};
+          // One VNC wheel notch per 40 signed pixels. Keep sub-notch
+          // motion across events and bound bursts from a stalled renderer.
+          for(const [axis,delta,positive,negative] of [['x',x,32,64],['y',y,8,16]]){
+            residual[axis]+=delta;
+            const steps=Math.trunc(residual[axis]/40);
+            residual[axis]%=40;
+            for(let i=0;i<Math.min(8,Math.abs(steps));i++)press(steps>0?positive:negative);
+          }
+        }else if(kind==='right')press(4);
+        else if(kind==='click'||kind==='double'){
+          press(1);
+          if(kind==='double')press(1);
+        }else button(kind==='down'||kind==='drag'?1:0);
+      }
+    });
     $('fit').onclick=()=>{
-      rfb.scaleViewport=!rfb.scaleViewport;
-      rfb.clipViewport=!rfb.scaleViewport;
-      rfb.dragViewport=!rfb.scaleViewport;
-      $('fit').textContent=rfb.scaleViewport?'原始大小':'适应屏幕';
-      $('drag').hidden=rfb.scaleViewport;
-      $('drag').classList.toggle('selected',rfb.dragViewport);
+      if(controls.mode==='pan')controls.setMode('trackpad');
+      controls.setGeometry(controls.geometry==='fit'?'original':'fit');
     };
-    $('drag').onclick=()=>{
-      rfb.dragViewport=!rfb.dragViewport;
-      $('drag').classList.toggle('selected',rfb.dragViewport);
-    };
+    $('drag').onclick=()=>controls.setMode(controls.mode==='pan'?'trackpad':'pan');
+    window.addEventListener('desktopchange',()=>$('drag').classList.toggle('selected',controls.mode==='pan'));
     $('full').onclick=()=>{
       const header=document.querySelector('header');
       header.hidden=!header.hidden;

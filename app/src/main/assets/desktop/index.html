@@ -23,6 +23,7 @@ input{min-width:0;flex:1;font-size:16px}form button{background:#96c6ff;color:#08
 <button data-key="Escape" hidden>Esc</button><button data-key="Tab" hidden>Tab</button>
 <small id="stats">等待画面</small></footer>
 <script>
+/*__CONTROLS__*/
 const config=__CONFIG__, pc=new RTCPeerConnection({iceServers:[]});
 const $=q=>document.querySelector(q), video=$('video'), statusText=$('p');
 $('#mode').textContent=config.demo?'测试画面':config.control?'允许控制':'仅查看';
@@ -52,6 +53,7 @@ function freezeFrame(){
 }
 let fit=true;
 function setFit(value){
+  if(config.embedded)return desktopControls.setGeometry(value?'fit':'original');
   fit=value;
   $('#fit').textContent=fit?'原始大小':'适应屏幕';
   $('main').style.overflow=fit?'hidden':'auto';
@@ -70,8 +72,10 @@ function desktopInput(command,geometry){
     paused=false;
     return true;
   }
-  if(command==='pause-input')paused=true;
+
   if(command==='clear-input'||command==='pause-input'){
+    window.desktopControls?.reset();
+    if(command==='pause-input')paused=true;
     gesture=null;
     $('input').blur();
     $('input').value='';
@@ -83,6 +87,7 @@ const post=async body=>config.embedded
   : fetch(location.href,{method:'POST',body:JSON.stringify(body),keepalive:true});
 function stop(reason){
   if(ended)return;
+  desktopInput('pause-input');
   ended=true;clearInterval(timer);
   if(channel?.readyState==='open')channel.send('stop');
   post({type:'stop',failed:reason!=='已断开连接' && reason!=='已结束'}).catch(()=>{});
@@ -111,6 +116,7 @@ function send(obj){
   if(paused || !config.control || channel?.readyState!=='open')return;
   channel.send(JSON.stringify(obj));
   if(obj.kind==='click' || obj.kind==='right')taps++;
+  if(obj.kind==='double')taps+=2;
   if(obj.kind==='key' || obj.kind==='text')keys++;
   if(obj.kind==='scroll')scrolls++;
 }
@@ -120,21 +126,35 @@ function point(e){
   return {x:(e.clientX-box.left-box.width/2)/(video.videoWidth*scale)+.5,
           y:(e.clientY-box.top-box.height/2)/(video.videoHeight*scale)+.5};
 }
+if(config.embedded){
+  const controls=installDesktopControls({
+    root:$('main'),control:config.control,enabled:()=>reported&&!paused&&!ended,send,
+    size:()=>[video.videoWidth,video.videoHeight],
+    render(left,top,scale,geometry){
+      fit=geometry==='fit';
+      $('#fit').textContent=fit?'原始大小':'适应屏幕';
+      video.style.cssText=fit?'touch-action:none':
+        'touch-action:none;left:'+left+'px;top:'+top+'px;width:'+video.videoWidth*scale+'px;height:'+video.videoHeight*scale+'px';
+    }
+  });
+  video.onresize=()=>{controls.reset();controls.layout()};
+}
 if(config.control){
   video.oncontextmenu=e=>e.preventDefault();
   video.onpointerdown=e=>{
+    if(config.embedded&&e.pointerType==='touch')return;
     gesture=!paused&&e.isPrimary?{x:e.clientX,y:e.clientY,time:performance.now(),scroll:false}:null;
   };
   video.onpointercancel=()=>gesture=null;
   video.onpointerup=e=>{
-    if(!gesture)return;
+    if(!gesture||(config.embedded&&e.pointerType==='touch'))return;
     const g=gesture;gesture=null;
     const pos=point(e);
     if(!g.scroll&&Math.hypot(e.clientX-g.x,e.clientY-g.y)<10&&pos.x>=0&&pos.x<=1&&pos.y>=0&&pos.y<=1)
       send({kind:performance.now()-g.time>550?'right':'click',...pos});
   };
   video.onpointermove=e=>{
-    if(!gesture)return;
+    if(!gesture||(config.embedded&&e.pointerType==='touch'))return;
     const y=e.clientY-gesture.y;
     if(Math.abs(y)>8){gesture.scroll=true;gesture.y=e.clientY;send({kind:'scroll',y:Math.round(y*2)})}
   };

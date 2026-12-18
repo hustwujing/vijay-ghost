@@ -186,6 +186,26 @@ def assert_result(page, expected):
     }""",expected+':'+ATTEMPT if expected else None)
 
 
+def wheel_gesture(page, mode):
+    page.evaluate("""() => {
+        rx.length=0;
+        const target=rfb._canvas;
+        function pair(type,y){
+            const changedTouches=[1,2].map(identifier=>new Touch({
+                target,identifier,clientX:identifier*100,clientY:y
+            }));
+            target.dispatchEvent(new TouchEvent(type,{changedTouches,bubbles:true,cancelable:true}));
+        }
+        pair('touchstart',200);
+        for(let y=201;y<=221;y++)pair('touchmove',y);
+        pair('touchend',221);
+    }""")
+    page.wait_for_timeout(300)
+    masks=page.evaluate("""rx.filter(v=>v.startsWith('input:')||v.startsWith('release:'))
+        .map(v=>atob(v.split(':')[2]).charCodeAt(1))""")
+    assert masks==([8,0] if mode=='control' else []),masks
+
+
 def cancel_pending_gestures(page):
     page.evaluate("""() => {
         rx.length=0;
@@ -195,7 +215,7 @@ def cancel_pending_gestures(page):
             target.dispatchEvent(new TouchEvent(type,{changedTouches:[finger],bubbles:true,cancelable:true}));
         };
         touch('touchstart',81);
-        if (!rfb._gestures._longpressTimeoutId)throw Error('missing gesture timer');
+        if (!desktopControls.active)throw Error('missing gesture timer');
         rfb._mouseLastMoveTime=Date.now()+1000;
         rfb._handleMouseMove(70,80);
         if (!rfb._mouseMoveTimer)throw Error('missing motion timer');
@@ -205,7 +225,7 @@ def cancel_pending_gestures(page):
     send(page,'resume-input:5')
     page.wait_for_timeout(1200)
     assert page.evaluate("""!rfb.viewOnly && !rfb._mouseButtonMask && rfb._mouseMoveTimer==null &&
-        rfb._gestures._tracked.length===0 && !rfb._gestures._longpressTimeoutId &&
+        !desktopControls.active && rfb._gestures._tracked.length===0 && !rfb._gestures._longpressTimeoutId &&
         !rx.some(v=>v.startsWith('input:') || v.startsWith('release:') || v.startsWith('b:'))""")
     page.evaluate("touch('touchend',81)")
     page.evaluate("touch('touchstart',82);touch('touchend',82)")
@@ -427,6 +447,7 @@ def connected(browser,mode,apple=False):
     events=[base64.b64decode(s.split(':')[2])[0] for s in page.evaluate("rx") if s.startswith('input:')]
     assert (5 in events)==(mode=='control'),events
     assert (4 in events)==(mode=='control'),events
+    wheel_gesture(page,mode)
     if mode=='control':cancel_pending_gestures(page)
     page.locator('#exit').click()
     wait(page,"rx.includes('exit')")

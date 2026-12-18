@@ -452,12 +452,17 @@ final class WebRtcTransport implements RemoteDesktopTransport {
         JSONObject config = new JSONObject().put("embedded", true).put("control",control)
             .put("offer", new JSONObject().put("type","offer").put("sdp", offer.getString("sdp")));
         String payload = Base64.encodeToString(config.toString().getBytes(StandardCharsets.UTF_8),Base64.NO_WRAP);
-        try (InputStream in = host.getAssets().open("desktop/index.html")) {
+        return asset("desktop/index.html").replace("/*__CONTROLS__*/", asset("vnc/controls.js"))
+            .replace("__CONFIG__",
+                "JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('" + payload + "'),c=>c.charCodeAt(0))))");
+    }
+
+    private String asset(String path) throws IOException {
+        try (InputStream in = host.getAssets().open(path)) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buffer = new byte[4096];
             for (int n; (n = in.read(buffer)) != -1;) out.write(buffer,0,n);
-            return out.toString("UTF-8").replace("__CONFIG__",
-                "JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('" + payload + "'),c=>c.charCodeAt(0))))");
+            return out.toString("UTF-8");
         }
     }
 

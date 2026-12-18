@@ -43,6 +43,8 @@ with sync_playwright() as pw:
         assert offer.startswith("VG1 ")
         config = dict(json.loads(offer[4:]), embedded=True, control=True)
         html = (root.parent / "app/src/main/assets/desktop/index.html").read_text()
+        controls = (root.parent / "app/src/main/assets/vnc/controls.js").read_text()
+        html = html.replace("/*__CONTROLS__*/", controls)
         page = browser.new_page(viewport={"width": 390, "height": 844})
         signals = []
         counts = []
@@ -81,10 +83,10 @@ with sync_playwright() as pw:
         assert page.evaluate("desktopInput('resume-input',false)")
         assert page.evaluate("video.clientWidth===video.videoWidth && video.clientHeight===video.videoHeight")
         original = page.locator("video").bounding_box()
-        page.mouse.click(original['x']+75,original['y']+84)
+        page.mouse.click(75, original['y']+84)
         events = page.evaluate("messages.splice(0)")
         assert len(events)==1 and events[0]["kind"]=="click"
-        assert abs(events[0]["x"]-75/original["width"]) < .005
+        assert abs(events[0]["x"]-(75-original["x"])/original["width"]) < .005
         assert abs(events[0]["y"]-84/original["height"]) < .005
         page.locator("#fit").click()
         assert page.evaluate("fit")
@@ -118,6 +120,33 @@ with sync_playwright() as pw:
         assert counts and all(set(c) == {"type","taps","keys","scrolls"} for c in counts), counts
         assert [sum(c[k] for c in counts) for k in ("taps","keys","scrolls")] == [3,2,1], counts
         print("Embedded video, coordinate mapping, right click, scroll, Chinese text and Enter passed")
+        page.evaluate("""() => {
+            messages.length=0;
+            window.touch=(type,...points)=>video.dispatchEvent(new TouchEvent('touch'+type,{
+                bubbles:true,cancelable:true,changedTouches:points.map(([identifier,clientX,clientY])=>
+                    new Touch({identifier,target:video,clientX,clientY}))
+            }));
+            window.a=[1,110,320]; window.b=[2,210,320];
+            touch('start',a); touch('move',[1,140,320]); touch('end',a);
+            for(let i=0;i<2;i++){touch('start',a);touch('end',a)}
+            touch('start',a,b);touch('end',a,b);
+            touch('start',a,b);touch('end',a,b);
+            touch('start',a);touch('start',b);
+            touch('move',[1,134,340]);touch('move',[2,234,340]);
+            touch('end',a);touch('move',[2,260,380]);touch('end',b);
+            touch('start',a);
+        }""")
+        page.wait_for_timeout(550)
+        page.evaluate("""touch('move',[1,130,330]);touch('cancel',a)""")
+        events=page.evaluate("messages.splice(0)")
+        assert [e['kind'] for e in events]==['move','double','right','right','scroll','down','drag','up'],events
+        assert events[0]['x']>.5 and events[4]==dict(kind='scroll',x=48,y=40)
+        page.evaluate("""touch('start',a);touch('start',b);
+            touch('move',[1,50,320],[2,270,320]);touch('end',a,b);
+            touch('start',a);desktopInput('pause-input');desktopInput('resume-input');touch('end',a)""")
+        page.wait_for_timeout(550)
+        assert page.evaluate("desktopControls.geometry==='free' && messages.length===0")
+        print("Relative pointer, double tap, right click, scroll, drag cancellation, zoom and pause passed")
         page.locator("#details").click()
         assert signals[-1] == "details"
         page.evaluate("""() => {
