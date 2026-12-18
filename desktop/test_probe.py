@@ -104,7 +104,11 @@ exit "${STATUS:-0}"
 
         unavailable = b"VG-PROBE 1 RUNTIME_UNAVAILABLE\n"
         update = b"VG-PROBE 1 CLIENT_UNAVAILABLE\n"
-        check_supervisor(dict(STATUS="1", DIAGNOSTICS="secret"), unavailable, 0)
+        check_supervisor(dict(OUTPUT="", STATUS="1"), unavailable, 0)
+        check_supervisor(dict(OUTPUT="", STATUS="1", DIAGNOSTICS="secret"), unavailable, 0)
+        for bad in ["VG-PROBE 2 READY", "VG-PROBE 1 READY", "0", "VG-PROBE 1 READY\nVG-PROBE 1 LOCKED\n",
+                    "VG-PROBE 1 READY\nextra", "x"*129]:
+            check_supervisor(dict(OUTPUT=bad, STATUS="1", DIAGNOSTICS="secret"), update, 65)
         check_supervisor(dict(OUTPUT="VG-PROBE 1 READY\n", DIAGNOSTICS="secret"), b"VG-PROBE 1 READY\n", 0)
         check_supervisor(dict(OUTPUT="VG-PROBE 1 READY\n", DIAGNOSTICS="secret", STATUS="65"), update, 65)
         check_supervisor(dict(OUTPUT="VG-PROBE 2 READY\n", DIAGNOSTICS="x"*16000), update, 65)
