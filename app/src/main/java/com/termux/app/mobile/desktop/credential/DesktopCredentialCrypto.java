@@ -8,11 +8,13 @@ import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.security.Key;
 import java.security.KeyStore;
 import java.security.UnrecoverableKeyException;
 import java.util.Arrays;
@@ -49,7 +51,7 @@ final class DesktopCredentialCrypto implements CredentialCipher {
     private final Keys keys;
 
     DesktopCredentialCrypto(Context context) {
-        this(context, DesktopCredentialCrypto::keystoreKey);
+        this(context, new KeystoreKeys(context));
     }
 
     DesktopCredentialCrypto(Context context, Keys keys) {
@@ -161,23 +163,64 @@ final class DesktopCredentialCrypto implements CredentialCipher {
         return key;
     }
 
-    private static synchronized SecretKey keystoreKey(KeyGenParameterSpec spec, boolean create)
-        throws GeneralSecurityException {
-        KeyStore store = KeyStore.getInstance(KEYSTORE);
-        try {
+    static class KeystoreKeys implements Keys {
+        private final Context app;
+
+        KeystoreKeys(Context context) {
+            app = context.getApplicationContext();
+        }
+
+        @Override public final SecretKey get(KeyGenParameterSpec spec, boolean create)
+            throws GeneralSecurityException {
+            synchronized (KeystoreKeys.class) {
+                String alias = spec.getKeystoreAlias();
+                try {
+                    Key key = readKey(alias);
+                    if (key != null) {
+                        if (!(key instanceof SecretKey) || !KeyProperties.KEY_ALGORITHM_AES.equals(key.getAlgorithm())) {
+                            throw new RecoveryRequiredException();
+                        }
+                        reserve(alias, true);
+                        return (SecretKey) key;
+                    }
+                    if (!create || readEntry(alias) != null) throw new RecoveryRequiredException();
+                    reserve(alias, false);
+                    return generate(spec);
+                } catch (IOException | GeneralSecurityException | RuntimeException failure) {
+                    throw new RecoveryRequiredException();
+                }
+            }
+        }
+
+        // Some Android providers report lookup failures as absence. Claim the alias atomically
+        // before generation and keep the empty marker even if generation or the process fails.
+        private void reserve(String alias, boolean foundKey) throws IOException, RecoveryRequiredException {
+            File directory = app.getNoBackupFilesDir();
+            if (directory == null) throw new RecoveryRequiredException();
+            File marker = new File(directory, alias + ".reserved");
+            if ((!marker.createNewFile() && !foundKey) || !marker.isFile() || marker.length() != 0) {
+                throw new RecoveryRequiredException();
+            }
+        }
+
+        private KeyStore load() throws GeneralSecurityException, IOException {
+            KeyStore store = KeyStore.getInstance(KEYSTORE);
             store.load(null);
-        } catch (IOException unavailable) {
-            throw new GeneralSecurityException();
+            return store;
         }
-        String alias = spec.getKeystoreAlias();
-        if (store.containsAlias(alias)) {
-            java.security.Key key = store.getKey(alias, null);
-            if (!(key instanceof SecretKey)) throw new RecoveryRequiredException();
-            return (SecretKey) key;
+
+        Key readKey(String alias) throws GeneralSecurityException, IOException {
+            return load().getKey(alias, null);
         }
-        if (!create) throw new RecoveryRequiredException();
-        KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
-        generator.init(spec);
-        return generator.generateKey();
+
+        KeyStore.Entry readEntry(String alias) throws GeneralSecurityException, IOException {
+            return load().getEntry(alias, null);
+        }
+
+        SecretKey generate(KeyGenParameterSpec spec) throws GeneralSecurityException {
+            KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
+            generator.init(spec);
+            return generator.generateKey();
+        }
     }
 }

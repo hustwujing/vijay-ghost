@@ -125,6 +125,20 @@ public class DesktopCredentialLeaseTest {
         assertArrayEquals(new char[2], latest.owned);
     }
 
+    @Test public void deliveredLeaseOutlivesThePromptTimeoutOnlyWhileForegrounded() throws Exception {
+        DesktopCredentialLease lease = unlock();
+        shadowOf(Looper.getMainLooper()).idleFor(61, TimeUnit.SECONDS);
+        char[] copy = lease.copy();
+        try {
+            assertArrayEquals(new char[] {'p', 'w'}, copy);
+            assertEquals(1, result.calls);
+        } finally {
+            Arrays.fill(copy, '\0');
+        }
+        controller.pause().stop();
+        assertWiped(lease, secret.owned);
+    }
+
     @Test public void pauseRevokesLeaseEvenIfTheSameActivityResumes() throws Exception {
         DesktopCredentialLease lease = unlock();
         controller.pause();

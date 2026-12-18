@@ -17,14 +17,26 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
+import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.security.Key;
+import java.security.KeyStore;
+import java.security.KeyStoreException;
+import java.security.ProviderException;
 import java.util.Arrays;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 import static com.termux.app.mobile.desktop.credential.DesktopCredentialType.*;
 import static org.junit.Assert.*;
@@ -141,6 +153,144 @@ public class DesktopCredentialCryptoTest {
         assertThrows(UserNotAuthenticatedException.class, () -> crypto.decrypt(MAC, envelope));
         assertEquals(envelope, repository.readCiphertext(MAC));
         assertEquals(DesktopCredentialStatus.VALID, repository.status(MAC));
+    }
+
+    @Test public void lookupErrorsAndConflictingEntriesNeverAuthorizeGeneration() {
+        Store store = new Store();
+        crypto = new DesktopCredentialCrypto(context, store);
+        store.lookupFailure = new KeyPermanentlyInvalidatedException();
+        assertSaveNeedsRecovery();
+        store.lookupFailure = new KeyStoreException();
+        assertSaveNeedsRecovery();
+        store.lookupFailure = null;
+        store.metadataFailure = new ProviderException();
+        assertSaveNeedsRecovery();
+        store.metadataFailure = null;
+        store.conflict = new KeyStore.SecretKeyEntry(key);
+        assertSaveNeedsRecovery();
+        assertEquals(0, store.generations.get());
+    }
+
+    @Test public void wrongKeyTypeAndMissedDecryptionLookupCannotClaimAnAlias() throws Exception {
+        String envelope = crypto.encrypt(MAC, new char[] {'p'});
+        Store store = new Store();
+        crypto = new DesktopCredentialCrypto(context, store);
+        assertRecovery(MAC, envelope);
+        store.lookupFailure = new KeyStoreException();
+        assertRecovery(MAC, envelope);
+        store.lookupFailure = null;
+        store.stored = new SecretKeySpec(new byte[32], "HmacSHA256");
+        assertSaveNeedsRecovery();
+        assertEquals(0, store.generations.get());
+    }
+
+    @Test public void confirmedAbsenceAllowsOneCreationAndMissingReservedKeyFailsClosed() throws Exception {
+        Store store = new Store();
+        crypto = new DesktopCredentialCrypto(context, store);
+        String envelope = crypto.encrypt(MAC, new char[] {'p'});
+        assertArrayEquals(new char[] {'p'}, crypto.decrypt(MAC, envelope));
+        assertEquals(1, store.generations.get());
+
+        // Even a fresh crypto instance must reject a provider silently reporting an empty store.
+        Store restarted = new Store();
+        crypto = new DesktopCredentialCrypto(context, restarted);
+        assertSaveNeedsRecovery();
+        assertRecovery(MAC, envelope);
+        assertEquals(0, restarted.generations.get());
+        assertNotNull(crypto.encrypt(WEB, new char[] {'a'}));
+        assertEquals(1, restarted.generations.get());
+    }
+
+    @Test public void existingKeyWithoutAMarkerIsProtectedOnFirstRead() throws Exception {
+        String envelope = crypto.encrypt(MAC, new char[] {'p'});
+        Store store = new Store();
+        store.stored = key;
+        crypto = new DesktopCredentialCrypto(context, store);
+        assertArrayEquals(new char[] {'p'}, crypto.decrypt(MAC, envelope));
+        store.stored = null;
+        assertSaveNeedsRecovery();
+        assertEquals(0, store.generations.get());
+    }
+
+    @Test public void unusableReservationPreventsGenerationAndUseOfAnUntrackedKey() {
+        File invalid = new File(context.getNoBackupFilesDir(), "vghost_desktop_mac_login_v1.reserved");
+        assertTrue(invalid.mkdir());
+        Store store = new Store();
+        crypto = new DesktopCredentialCrypto(context, store);
+        assertSaveNeedsRecovery();
+        store.stored = key;
+        assertSaveNeedsRecovery();
+        assertEquals(0, store.generations.get());
+    }
+
+    @Test public void failedGenerationLeavesTheReservationIntactAcrossRestarts() {
+        Store store = new Store();
+        store.generationFailure = new ProviderException();
+        crypto = new DesktopCredentialCrypto(context, store);
+        assertSaveNeedsRecovery();
+        assertEquals(1, store.generations.get());
+        Store restarted = new Store();
+        crypto = new DesktopCredentialCrypto(context, restarted);
+        assertSaveNeedsRecovery();
+        assertEquals(0, restarted.generations.get());
+    }
+
+    @Test public void concurrentFirstWritersGenerateOnlyOneKey() throws Exception {
+        Store store = new Store();
+        DesktopCredentialCrypto first = new DesktopCredentialCrypto(context, store);
+        DesktopCredentialCrypto second = new DesktopCredentialCrypto(context, store);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try {
+            Future<String> a = threads.submit(() -> {
+                start.await();
+                return first.encrypt(WEB, new char[] {'a'});
+            });
+            Future<String> b = threads.submit(() -> {
+                start.await();
+                return second.encrypt(WEB, new char[] {'b'});
+            });
+            start.countDown();
+            assertArrayEquals(new char[] {'a'}, second.decrypt(WEB, a.get(5, TimeUnit.SECONDS)));
+            assertArrayEquals(new char[] {'b'}, first.decrypt(WEB, b.get(5, TimeUnit.SECONDS)));
+            assertEquals(1, store.generations.get());
+        } finally {
+            threads.shutdownNow();
+        }
+    }
+
+    private void assertSaveNeedsRecovery() {
+        GeneralSecurityException error = assertThrows(DesktopCredentialCrypto.RecoveryRequiredException.class,
+            () -> crypto.encrypt(MAC, new char[] {'x'}));
+        assertNull(error.getCause());
+    }
+
+    // Only the external provider operations are substituted. Reservation and creation policy are real.
+    private final class Store extends DesktopCredentialCrypto.KeystoreKeys {
+        final AtomicInteger generations = new AtomicInteger();
+        SecretKey stored;
+        KeyStore.Entry conflict;
+        GeneralSecurityException lookupFailure;
+        ProviderException metadataFailure;
+        ProviderException generationFailure;
+
+        Store() { super(DesktopCredentialCryptoTest.this.context); }
+
+        @Override Key readKey(String alias) throws GeneralSecurityException {
+            if (lookupFailure != null) throw lookupFailure;
+            return stored;
+        }
+
+        @Override KeyStore.Entry readEntry(String alias) {
+            if (metadataFailure != null) throw metadataFailure;
+            return conflict;
+        }
+
+        @Override SecretKey generate(KeyGenParameterSpec spec) {
+            generations.incrementAndGet();
+            if (generationFailure != null) throw generationFailure;
+            return stored = key;
+        }
     }
 
     private void assertRecovery(DesktopCredentialScope scope, String envelope) {
