@@ -36,17 +36,17 @@
 - Modify: `desktop/build-mac.sh`
 
 **Interfaces:**
-- Produces `struct DesktopEnvironmentSnapshot` with `sessionLocked`, `displayCount`, `lidClosed`, `externalDisplayAvailable`, `onBattery`, `batteryLevel`, `batteryCritical`.
+- Produces `struct DesktopEnvironmentSnapshot` with `sessionLocked`, `displayCount`, `lidClosed`, `externalDisplayAvailable`, `onBattery`, `batteryLevel`, `batteryCritical`, `thermalCritical`, `screenAuthorized`, `accessibilityAuthorized`.
 - Produces `protocol DesktopEnvironmentReading { func snapshot() -> DesktopEnvironmentSnapshot }` and `SystemDesktopEnvironmentReader`.
 - Produces `DesktopEnvironmentSnapshot.captureFailure(control:) -> DesktopFailure?`.
 
 - [ ] **Step 1: Write the failing environment matrix test**
 
-Assert locked → `USER_SESSION_LOCKED`; no display + lid closed → `LID_CLOSED_NO_DISPLAY`; no display otherwise → `DISPLAY_UNAVAILABLE`; lid closed + external display → allowed; critical battery → `BATTERY_CRITICAL`; view mode ignores missing Accessibility but control mode does not.
+Assert locked → `USER_SESSION_LOCKED`; no display + lid closed → `LID_CLOSED_NO_DISPLAY`; no display otherwise → `DISPLAY_UNAVAILABLE`; lid closed + external display → allowed; critical battery or critical thermal state → `BATTERY_CRITICAL`; view mode ignores missing Accessibility but control mode does not.
 
 - [ ] **Step 2: Run and verify failure**
 
-Run: `swiftc desktop/DesktopStatusProtocol.swift desktop/DesktopEnvironment.swift desktop/TestDesktopEnvironment.swift -o desktop/.build/test-environment && desktop/.build/test-environment`
+Run: `swiftc -parse-as-library desktop/DesktopStatusProtocol.swift desktop/DesktopEnvironment.swift desktop/TestDesktopEnvironment.swift -o desktop/.build/test-environment && desktop/.build/test-environment`
 
 - [ ] **Step 3: Implement the reader and pure classifier**
 
@@ -81,7 +81,7 @@ Assert no calls before `beginHandshake`; one remote-user declaration and 45-seco
 
 - [ ] **Step 2: Run and verify failure**
 
-Run: `swiftc desktop/DesktopPowerLease.swift desktop/TestDesktopPowerLease.swift -o desktop/.build/test-power && desktop/.build/test-power`
+Run: `swiftc -parse-as-library desktop/DesktopPowerLease.swift desktop/TestDesktopPowerLease.swift -o desktop/.build/test-power && desktop/.build/test-power`
 
 - [ ] **Step 3: Implement the lease and IOKit backend**
 
@@ -115,6 +115,8 @@ git commit -m "feat: manage desktop wake and sleep assertions"
 - [ ] **Step 1: Write failing startup tests with fake environment, power, and capture factories**
 
 Cover display available immediately, display appearing on the final allowed poll, timeout, locked session, compliant clamshell external display, critical battery, permission revoked, ScreenCaptureKit start error, cancellation, two consumers, and stream reconfiguration after geometry change.
+
+While a session is active, use the existing bounded menu/session timer to re-read battery and thermal state; stop with the typed failure if either becomes critical, without polling or waking when no session exists.
 
 - [ ] **Step 2: Run and verify failure**
 
