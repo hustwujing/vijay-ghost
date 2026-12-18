@@ -1,4 +1,5 @@
 """Single-user, same-volume installer. Journal both renames before touching live files."""
+import ctypes
 import fcntl
 import hashlib
 import json
@@ -90,19 +91,38 @@ def verify(app, pin, candidate):
     return int(version)
 
 
-def probe(app, upgrade):
+def check_permissions(app):
+    check = output(app / "Contents/MacOS" / NAME, "--check")
+    match = re.search(r"^screen=(true|false) accessibility=(true|false)(?:\s|$)", check, re.M)
+    require(match, "Invalid --check")
+    return match.groups()
+
+
+def probe(app, prior):
     exe = app / "Contents/MacOS" / NAME
-    check = output(exe, "--check")
-    require(re.search(r"^screen=(true|false) accessibility=(true|false)", check, re.M), "Invalid --check")
+    screen, accessibility = check_permissions(app)
+    optional = set()
+    if prior is None:
+        optional.update(("password", "trustedKeychain", "screen", "accessibility"))
+    elif prior[1] == "false":
+        optional.add("accessibility")
     rows = json.loads(output(exe, "--readiness-json"))
     states = {row["item"]: row["state"] for row in rows}
     require(len(states) == len(rows), "Duplicate readiness result")
     for key in ("install", "launcher", "runtime", "screen", "accessibility", "password", "trustedKeychain"):
-        require(key in states and (states[key] == "PASS" or
-                (not upgrade and key in ("password", "trustedKeychain", "screen", "accessibility")
-                 and states[key] == "ACTION")), "Readiness failed for " + key)
-    if upgrade:
-        require("screen=true accessibility=true" in check, "TCC check failed")
+        require(states.get(key) == "PASS" or (key in optional and states.get(key) == "ACTION"),
+                "Readiness failed for " + key)
+    if prior is not None:
+        require(screen == "true" and (prior[1] == "false" or accessibility == "true"), "TCC check failed")
+
+
+def rename_exclusive(source, destination):
+    # Darwin renamex_np with RENAME_EXCL fails atomically if destination exists.
+    rename = ctypes.CDLL(None, use_errno=True).renamex_np
+    rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    if rename(os.fsencode(source), os.fsencode(destination), 0x00000004):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), destination)
 
 
 def inode(path):
@@ -118,17 +138,17 @@ def recover(tx, targets):
     require(journal.is_file(), "Unknown recovery directory")
     records = json.loads(journal.read_bytes())
     require(set(records) == {b for _, b in targets}, "Unknown recovery journal")
-    for target, backup in reversed(targets):
+    for target, backup in targets:
         old, new = records[backup]
         saved = tx / backup
         require(type(new) is int and new > 0, "Invalid recovery entry")
         if inode(target) == new:
             tree(target)
             require(not inode(tx / ("failed-" + backup)), "Recovery conflict")
-            target.rename(tx / ("failed-" + backup))
+            rename_exclusive(target, tx / ("failed-" + backup))
         if inode(saved):
             require(inode(saved) == old and inode(target) is None, "Recovery conflict")
-            saved.rename(target)
+            rename_exclusive(saved, target)
         require(inode(target) == old, "Recovery destination changed")
     shutil.rmtree(tx)
 
@@ -165,21 +185,23 @@ def install(home, source, pin):
             require(previous is None or version > previous, "Build number must increase")
             subprocess.run(["/bin/bash", Path(__file__).with_name("install-launcher.sh")],
                            env=dict(HOME=str(staging), PATH="/usr/bin:/bin"), check=True)
+            prior = check_permissions(app) if previous is not None else None
             staged = [new, staging / ".local/bin/vijay-desktop"]
             journal = {b: [old[b], inode(s)] for (_, b), s in zip(targets, staged)}
             (staging / "journal").write_text(json.dumps(journal))
-            staging.rename(tx)
+            rename_exclusive(staging, tx)
         try:
             staged = [tx / "candidate.app", tx / ".local/bin/vijay-desktop"]
             for (target, backup), candidate in zip(targets, staged):
                 require(inode(target) == old[backup], "Destination changed")
                 if old[backup]:
-                    target.rename(tx / backup)
-                candidate.rename(target)
-            probe(app, previous is not None)
+                    rename_exclusive(target, tx / backup)
+                    require(inode(tx / backup) == old[backup], "Backup changed")
+                rename_exclusive(candidate, target)
+            probe(app, prior)
             # Atomic commit point. A crash during cleanup cannot trigger partial rollback.
             with tempfile.TemporaryDirectory(dir=apps) as cleanup:
-                tx.rename(Path(cleanup) / "committed")
+                rename_exclusive(tx, Path(cleanup) / "committed")
         except Exception:
             recover(tx, targets)
             raise

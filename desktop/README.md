@@ -92,6 +92,6 @@ swiftc -parse-as-library Screen.swift TrustedPhone.swift ConnectionPassword.swif
 
 ## 签名升级与恢复
 
-退出旧版后运行 `VG_BUILD_NUMBER=12 desktop/build-mac.sh`，每次升级使用高于已安装版本的整数构建号。目标固定为 `~/Applications/Vijay Ghost Desktop.app`。首次安装允许密码、信任和系统权限待设置。升级时须在新进程中通过密码、信任钥匙串、录屏、辅助功能以及运行时和启动器检查，即使平时只查看也需要辅助功能授权。失败时恢复旧应用和启动器。若安装进程中断，重新运行安装器会先处理 `~/Applications/.vijay-recovery`。遇到恢复冲突请保留目录，核对目标，避免覆盖其他文件。
+退出旧版后运行 `VG_BUILD_NUMBER=12 desktop/build-mac.sh`，每次升级使用高于已安装版本的整数构建号。目标固定为 `~/Applications/Vijay Ghost Desktop.app`。首次安装允许密码、信任和系统权限待设置。升级时须在新进程中通过密码、信任钥匙串、录屏以及运行时和启动器检查。升级前已有的辅助功能授权必须保留，仅查看且此前未授权的用户无需新增授权。失败时恢复旧应用和启动器。若安装进程中断，重新运行安装器会先处理 `~/Applications/.vijay-recovery`。遇到恢复冲突请保留目录，核对目标，避免覆盖其他文件。
 
 正式构建在两个原生构建机均设置 `VG_RELEASE=1` 和 `VG_DEVELOPER_ID`（Developer ID Application 身份），重新生成两份媒体程序。打包机还需导出独立核实的十位 `VG_TEAM_ID`、已配置的 `VG_NOTARY_PROFILE` 和递增的 `VG_BUILD_NUMBER`。运行 `desktop/build-mac.sh` 将向 Apple 提交签名包、等待公证并装订票据，然后在本机安装。已有公证包可用 `VG_RELEASE=1 VG_TEAM_ID=已核实的团队编号 desktop/install-app.sh /完整路径/应用.app` 安装。不同签名身份之间禁止自动覆盖。

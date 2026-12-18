@@ -44,6 +44,7 @@ class Install(unittest.TestCase):
         shutil.copytree(self.new, self.target)
         self.plist("11", root=self.target)
         self.failed = ""
+        self.previous_ax = True
         self.observed = False
         self.tx = self.target.parent / ".vijay-recovery"
         mock = patch.object(installer, "output", self.output)
@@ -66,7 +67,8 @@ class Install(unittest.TestCase):
             return json.dumps([dict(item=k, state="ACTION" if self.failed == k else "PASS")
                                for k in "install runtime launcher screen accessibility password trustedKeychain".split()])
         if args[-1] == "--check":
-            return "screen=true accessibility=true"
+            granted = self.failed != "accessibility" if self.tx.exists() else self.previous_ax
+            return "screen=true accessibility=" + str(granted).lower()
         if "csreq" in str(args[0]):
             return args[2][1:]
         if "lipo" in str(args[0]):
@@ -102,6 +104,41 @@ class Install(unittest.TestCase):
         for self.failed in ("password", "trustedKeychain", "screen", "accessibility", "runtime"):
             self.rollback()
             self.assertTrue(self.observed)
+
+    def test_view_only(self):
+        self.previous_ax = False
+        self.failed = "accessibility"
+        self.install()
+        self.assertTrue(self.observed)
+
+    def test_lost_accessibility(self):
+        self.failed = "accessibility"
+        self.rollback()
+        self.assertTrue(self.observed)
+
+    def test_launcher_conflict(self):
+        move = installer.rename_exclusive
+
+        def race(source, destination):
+            if destination == self.launch:
+                self.launch.write_text("unrelated")
+            move(source, destination)
+
+        with patch.object(installer, "rename_exclusive", race):
+            with self.assertRaises((ValueError, FileExistsError)):
+                self.install()
+        self.assertEqual(self.launch.read_text(), "unrelated")
+        self.assertEqual((self.tx / "previous-launcher").read_text(), self.old)
+        self.assertEqual(plistlib.loads((self.target/"Contents/Info.plist").read_bytes())["CFBundleVersion"], "11")
+        self.launch.unlink()
+        with patch.object(installer, "rename_exclusive", race):
+            with self.assertRaises(FileExistsError):
+                self.install()
+        self.assertEqual(self.launch.read_text(), "unrelated")
+        self.assertEqual((self.tx / "previous-launcher").read_text(), self.old)
+        self.launch.unlink()
+        self.plist("9")
+        self.rollback()
 
     def test_success(self):
         self.install()
