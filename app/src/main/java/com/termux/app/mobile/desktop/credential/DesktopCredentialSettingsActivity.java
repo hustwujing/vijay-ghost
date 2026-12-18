@@ -124,6 +124,7 @@ public final class DesktopCredentialSettingsActivity extends Activity {
         row.addView(text(this, status + " · " + method, 15, R.color.mr_blue, true));
         String hint = missing ? "连接时可选择安全保存密码。" :
             (reset ? "请先重置，再连接并勾选安全保存。" : "连接时输入新密码。") + "验证成功后更新保存的密码。";
+        if (state.unavailable) hint = "手机密钥库暂不可用，请稍后重试连接。";
         if (state.recovery == Recovery.SHARED_KEY) {
             hint = (state.resuming ? "重置中断，需重新认证后继续。" : "共享密钥丢失或已失效。")
                 + "重置会清除所有机器的此类密码。重新连接并验证成功后可安全保存。";
@@ -133,13 +134,23 @@ public final class DesktopCredentialSettingsActivity extends Activity {
         space(row, 8);
         row.addView(text(this, hint, 14, R.color.mr_secondary, false));
         space(row, 16);
-        Button action = button(this, state.resuming ? "继续重置" : reset ? "重置密码记录" : missing ? "连接并设置" : "连接并更新", true);
+        if (state.unavailable) {
+            Button retry = button(this, "重试连接", true);
+            retry.setTag("retry_" + type);
+            retry.setOnClickListener(v -> {
+                if (!busy) startActivity(new Intent(this, mac ? VncActivity.class : DesktopActivity.class)
+                    .putExtra("shortcut", machine.getId()).putExtra("control", false));
+            });
+            row.addView(retry);
+            space(row, 10);
+        }
+        Button action = button(this, state.resuming ? "继续重置" : reset ? "重置密码记录" : missing ? "连接并设置" : "连接并更新", !state.unavailable);
         action.setTag((reset ? "reset_" : "update_") + type);
         action.setEnabled(secure || (!mac && !reset));
         action.setAlpha(action.isEnabled() ? 1f : .5f);
         action.setOnClickListener(v -> {
             if (busy || !action.isEnabled()) return;
-            if (reset) confirmReset(state, label);
+            if (reset) confirmReset(state, label, false);
             else {
                 Intent intent = new Intent(this, mac ? VncActivity.class : DesktopActivity.class)
                     .putExtra("shortcut", machine.getId()).putExtra("control", false)
@@ -162,10 +173,21 @@ public final class DesktopCredentialSettingsActivity extends Activity {
             });
             row.addView(delete);
         }
+        if (state.advancedReset && secure) {
+            space(row, 10);
+            Button advanced = button(this, "高级重置此类已保存密码…", false);
+            advanced.setTag("advanced_" + type);
+            advanced.setOnClickListener(v -> {
+                if (!busy) confirmReset(state, label, true);
+            });
+            row.addView(advanced);
+        }
     }
 
-    private void confirmReset(Diagnosis state, String label) {
-        String warning = state.recovery == Recovery.SHARED_KEY
+    private void confirmReset(Diagnosis state, String label, boolean advanced) {
+        String warning = advanced
+            ? "密钥可能只是暂时无法读取，请优先重试连接。继续将清除所有机器的" + label + "及其共享密钥。"
+            : state.recovery == Recovery.SHARED_KEY
             ? "共享密钥不可用。将清除所有机器的" + label + "及其共享密钥。"
             : "将删除这台机器的" + label + "记录。";
         confirm("重置密码记录", warning + "此操作无法撤销。需要解锁手机确认。", "继续重置", () -> {
@@ -177,7 +199,7 @@ public final class DesktopCredentialSettingsActivity extends Activity {
                     if (failure != DesktopCredentialUnlock.Failure.CANCELLED) toast("手机认证失败，未重置密码。");
                     return;
                 }
-                refresh(() -> vault.reset(this, id, session, state));
+                refresh(() -> vault.reset(this, id, session, state, advanced));
             });
         });
     }

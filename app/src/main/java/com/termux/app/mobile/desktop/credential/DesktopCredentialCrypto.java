@@ -17,12 +17,10 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.Key;
 import java.security.KeyStore;
-import java.security.UnrecoverableKeyException;
 import java.util.Arrays;
 
-import javax.crypto.BadPaddingException;
+import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
-import javax.crypto.IllegalBlockSizeException;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
@@ -45,6 +43,21 @@ final class DesktopCredentialCrypto implements CredentialCipher {
     static final class SharedKeyException extends RecoveryRequiredException {}
     static final class DamagedRecordException extends RecoveryRequiredException {}
     static final class InsecureDeviceException extends GeneralSecurityException {}
+    static class UnavailableException extends GeneralSecurityException {}
+    static final class AliasNotFoundException extends UnavailableException {}
+
+    // Provider exceptions can wrap an outage, even as UnrecoverableKeyException.
+    // Only a positively identified invalidation authorizes destructive recovery.
+    private static GeneralSecurityException classify(Exception failure) {
+        if (failure instanceof RecoveryRequiredException || failure instanceof UnavailableException ||
+            failure instanceof InsecureDeviceException ||
+            failure instanceof UserNotAuthenticatedException) return (GeneralSecurityException) failure;
+        Throwable cause = failure;
+        for (int depth = 0; cause != null && depth < 16; depth++, cause = cause.getCause()) {
+            if (cause instanceof KeyPermanentlyInvalidatedException) return new SharedKeyException();
+        }
+        return new UnavailableException();
+    }
 
     interface Keys {
         default void reset(String alias) throws GeneralSecurityException {
@@ -53,6 +66,11 @@ final class DesktopCredentialCrypto implements CredentialCipher {
         SecretKey get(KeyGenParameterSpec spec, boolean create) throws GeneralSecurityException;
     }
 
+    interface DecryptFinal {
+        byte[] finish(Cipher cipher, byte[] input, int offset, int length) throws GeneralSecurityException;
+    }
+
+    private final DecryptFinal decryptFinal;
     private final KeyguardManager keyguard;
     private final Keys keys;
 
@@ -61,6 +79,11 @@ final class DesktopCredentialCrypto implements CredentialCipher {
     }
 
     DesktopCredentialCrypto(Context context, Keys keys) {
+        this(context, keys, Cipher::doFinal);
+    }
+
+    DesktopCredentialCrypto(Context context, Keys keys, DecryptFinal decryptFinal) {
+        this.decryptFinal = decryptFinal;
         keyguard = context.getApplicationContext().getSystemService(KeyguardManager.class);
         this.keys = keys;
     }
@@ -95,8 +118,8 @@ final class DesktopCredentialCrypto implements CredentialCipher {
                 throw new GeneralSecurityException();
             }
             return VERSION + Base64.encodeToString(frame, Base64.NO_WRAP);
-        } catch (KeyPermanentlyInvalidatedException | UnrecoverableKeyException invalid) {
-            throw new SharedKeyException();
+        } catch (GeneralSecurityException | RuntimeException failure) {
+            throw classify(failure);
         } finally {
             Arrays.fill(plain, (byte) 0);
             if (iv != null) Arrays.fill(iv, (byte) 0);
@@ -114,7 +137,11 @@ final class DesktopCredentialCrypto implements CredentialCipher {
         char[] chars = null;
         try {
             String payload = ciphertext.substring(VERSION.length());
-            frame = Base64.decode(payload, Base64.NO_WRAP);
+            try {
+                frame = Base64.decode(payload, Base64.NO_WRAP);
+            } catch (IllegalArgumentException malformed) {
+                throw new DamagedRecordException();
+            }
             // Android's decoder silently skips non-alphabet bytes.
             if (frame.length <= IV_BYTES + TAG_BYTES || frame.length > MAX_FRAME ||
                 !payload.equals(Base64.encodeToString(frame, Base64.NO_WRAP))) {
@@ -123,17 +150,17 @@ final class DesktopCredentialCrypto implements CredentialCipher {
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             cipher.init(Cipher.DECRYPT_MODE, key(scope, false), new GCMParameterSpec(128, frame, 0, IV_BYTES));
             bind(cipher, scope);
-            plain = cipher.doFinal(frame, IV_BYTES, frame.length - IV_BYTES);
+            plain = decryptFinal.finish(cipher, frame, IV_BYTES, frame.length - IV_BYTES);
             chars = new char[plain.length];
             CharBuffer decoded = CharBuffer.wrap(chars);
             if (!StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(plain), decoded, true).isUnderflow()) {
                 throw new DamagedRecordException();
             }
             return Arrays.copyOf(chars, decoded.position());
-        } catch (IllegalArgumentException | BadPaddingException | IllegalBlockSizeException invalid) {
+        } catch (AEADBadTagException invalid) {
             throw new DamagedRecordException();
-        } catch (KeyPermanentlyInvalidatedException | UnrecoverableKeyException invalid) {
-            throw new SharedKeyException();
+        } catch (GeneralSecurityException | RuntimeException failure) {
+            throw classify(failure);
         } finally {
             if (frame != null) Arrays.fill(frame, (byte) 0);
             if (plain != null) Arrays.fill(plain, (byte) 0);
@@ -171,7 +198,7 @@ final class DesktopCredentialCrypto implements CredentialCipher {
             }
         }
         SecretKey key = keys.get(spec.build(), create);
-        if (key == null) throw new GeneralSecurityException();
+        if (key == null) throw new AliasNotFoundException();
         return key;
     }
 
@@ -192,6 +219,12 @@ final class DesktopCredentialCrypto implements CredentialCipher {
                 String alias = spec.getKeystoreAlias();
                 try {
                     Key key = readKey(alias);
+                    if (key == null) {
+                        KeyStore.Entry entry = readEntry(alias);
+                        if (entry instanceof KeyStore.SecretKeyEntry) {
+                            key = ((KeyStore.SecretKeyEntry) entry).getSecretKey();
+                        } else if (entry != null) throw new SharedKeyException();
+                    }
                     if (key != null) {
                         if (!(key instanceof SecretKey) || !KeyProperties.KEY_ALGORITHM_AES.equals(key.getAlgorithm())) {
                             throw new SharedKeyException();
@@ -199,20 +232,15 @@ final class DesktopCredentialCrypto implements CredentialCipher {
                         reserve(alias, true);
                         return (SecretKey) key;
                     }
-                    // A valid reservation plus a completed second lookup confirms
-                    // a missing or conflicting alias. Absence alone is ambiguous.
-                    KeyStore.Entry conflict = readEntry(alias);
+                    // Both lookups may hide the same outage. A reservation forbids
+                    // regeneration but cannot prove permanent loss of the key.
                     File marker = reservation(alias);
-                    if (marker.isFile() && marker.length() == 0) throw new SharedKeyException();
-                    if (conflict != null || !create) throw new GeneralSecurityException();
+                    if (marker.exists() && (!marker.isFile() || marker.length() != 0)) throw new UnavailableException();
+                    if (!create || marker.exists()) throw new AliasNotFoundException();
                     reserve(alias, false);
                     return generate(spec);
-                } catch (UserNotAuthenticatedException | SharedKeyException known) {
-                    throw known;
-                } catch (KeyPermanentlyInvalidatedException | UnrecoverableKeyException invalid) {
-                    throw new SharedKeyException();
-                } catch (IOException | GeneralSecurityException | RuntimeException unavailable) {
-                    throw new GeneralSecurityException();
+                } catch (IOException | GeneralSecurityException | RuntimeException failure) {
+                    throw classify(failure);
                 }
             }
         }

@@ -352,6 +352,51 @@ public class MobileRelayActivityTest {
         Assert.assertTrue(org.robolectric.shadows.ShadowToast.getTextOfLatestToast().contains("重新输入"));
     }
 
+    @Test public void secondSaveAfterFailedSlotRemovalStillNeedsAuthentication() {
+        retryInterruptedEdit(true);
+    }
+
+    @Test public void secondSaveAfterFailedAliasDeletionStillNeedsAuthentication() {
+        retryInterruptedEdit(false);
+    }
+
+    private void retryInterruptedEdit(boolean slotFailure) {
+        MobileRelayActivity activity = home();
+        CredentialFixture fixture = new CredentialFixture(activity);
+        fixture.installEditGate(activity);
+        fixture.seed(webScope);
+        fixture.seed(macScope);
+        fixture.failEditorResetOnce(activity,slotFailure);
+        activity.getSharedPreferences("desktop_credentials",0).edit().putString("key.WEBRTC","BROKEN").commit();
+        AlertDialog editor = submitEditor(activity,"Office","new","user");
+        acceptWarning();
+        Object first = fixture.confirmation;
+        fixture.confirm();
+        CredentialFixture.awaitVault();
+        Assert.assertTrue(editor.isShowing());
+        Assert.assertEquals(machine,new ConnectionShortcutRepository(activity).selected());
+        Assert.assertEquals(DesktopCredentialStatus.RECOVERY_REQUIRED,fixture.vault.status(webScope));
+        editor.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+        Assert.assertTrue(editor.isShowing());
+        Assert.assertTrue(ShadowAlertDialog.getLatestAlertDialog().isShowing());
+        acceptWarning();
+        Assert.assertNotSame(first,fixture.confirmation);
+        Object second = fixture.confirmation;
+        fixture.cancel();
+        CredentialFixture.awaitVault();
+        Assert.assertEquals(machine,new ConnectionShortcutRepository(activity).selected());
+        Assert.assertEquals(DesktopCredentialStatus.VALID,fixture.vault.status(macScope));
+        editor.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+        acceptWarning();
+        Assert.assertNotSame(second,fixture.confirmation);
+        fixture.confirm();
+        CredentialFixture.awaitVault();
+        Assert.assertFalse(editor.isShowing());
+        Assert.assertEquals("new",new ConnectionShortcutRepository(activity).selected().getHost());
+        Assert.assertEquals(DesktopCredentialStatus.MISSING,fixture.vault.status(webScope));
+        Assert.assertEquals(DesktopCredentialStatus.MISSING,fixture.vault.status(macScope));
+    }
+
     @Test public void sharedResetFailureDuringEditorKeepsMachineAndHealthyCredential() {
         MobileRelayActivity activity = home();
         CredentialFixture fixture = new CredentialFixture(activity);

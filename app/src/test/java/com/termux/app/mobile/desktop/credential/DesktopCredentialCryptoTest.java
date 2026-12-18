@@ -155,7 +155,7 @@ public class DesktopCredentialCryptoTest {
         assertEquals(DesktopCredentialStatus.VALID, repository.status(MAC));
     }
 
-    @Test public void lookupErrorsAndConflictingEntriesNeverAuthorizeGeneration() {
+    @Test public void lookupErrorsAndEntryFallbackNeverAuthorizeGeneration() throws Exception {
         Store store = new Store();
         crypto = new DesktopCredentialCrypto(context, store);
         store.lookupFailure = new KeyPermanentlyInvalidatedException();
@@ -167,7 +167,7 @@ public class DesktopCredentialCryptoTest {
         assertUnavailable();
         store.metadataFailure = null;
         store.conflict = new KeyStore.SecretKeyEntry(key);
-        assertUnavailable();
+        assertNotNull(crypto.encrypt(MAC,new char[]{'x'}));
         assertEquals(0, store.generations.get());
     }
 
@@ -194,8 +194,8 @@ public class DesktopCredentialCryptoTest {
         // Even a fresh crypto instance must reject a provider silently reporting an empty store.
         Store restarted = new Store();
         crypto = new DesktopCredentialCrypto(context, restarted);
-        assertSaveNeedsRecovery();
-        assertRecovery(MAC, envelope);
+        assertUnavailable();
+        assertUnavailableRead(envelope);
         assertEquals(0, restarted.generations.get());
         assertNotNull(crypto.encrypt(WEB, new char[] {'a'}));
         assertEquals(1, restarted.generations.get());
@@ -208,7 +208,7 @@ public class DesktopCredentialCryptoTest {
         crypto = new DesktopCredentialCrypto(context, store);
         assertArrayEquals(new char[] {'p'}, crypto.decrypt(MAC, envelope));
         store.stored = null;
-        assertSaveNeedsRecovery();
+        assertUnavailable();
         assertEquals(0, store.generations.get());
     }
 
@@ -231,7 +231,7 @@ public class DesktopCredentialCryptoTest {
         assertEquals(1, store.generations.get());
         Store restarted = new Store();
         crypto = new DesktopCredentialCrypto(context, restarted);
-        assertSaveNeedsRecovery();
+        assertUnavailable();
         assertEquals(0, restarted.generations.get());
     }
 

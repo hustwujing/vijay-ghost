@@ -12,6 +12,7 @@ import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -29,6 +30,7 @@ public final class DesktopCredentialRepository {
     /** Shared by every adapter to this process's credential preferences. */
     static final class TransactionGuard {
         private Map<String, String> pendingRestore;
+        private final Map<DesktopCredentialType, Outage> outages = new EnumMap<>(DesktopCredentialType.class);
         private final Set<DesktopCredentialType> resetting = EnumSet.noneOf(DesktopCredentialType.class);
         private final long[] generations = new long[DesktopCredentialType.values().length];
     }
@@ -60,20 +62,24 @@ public final class DesktopCredentialRepository {
     }
 
     enum Recovery { NONE, RECORD, SHARED_KEY }
+    private enum Outage { TRANSIENT, ALIAS_NOT_FOUND }
 
     static final class Diagnosis {
         final DesktopCredentialScope scope;
         final DesktopCredentialStatus status;
         final Recovery recovery;
-        final boolean resuming;
+        final boolean resuming, unavailable, advancedReset;
         private final Snapshot expected;
 
-        private Diagnosis(DesktopCredentialScope scope, Snapshot expected, Recovery recovery, boolean resuming) {
+        private Diagnosis(DesktopCredentialScope scope, Snapshot expected, Recovery recovery,
+                          boolean resuming, Outage outage) {
             this.scope = scope;
             this.expected = expected;
             this.status = expected.status;
             this.recovery = recovery;
             this.resuming = resuming;
+            this.unavailable = outage != null;
+            this.advancedReset = outage == Outage.ALIAS_NOT_FOUND;
         }
     }
 
@@ -86,7 +92,8 @@ public final class DesktopCredentialRepository {
             if (state == null) throw new IllegalStateException("Storage unavailable");
             Recovery reason = state.status != RECOVERY_REQUIRED ? Recovery.NONE :
                 blocked(scope.type()) ? Recovery.SHARED_KEY : Recovery.RECORD;
-            return new Diagnosis(scope, state, reason, resetting(scope.type()));
+            return new Diagnosis(scope, state, reason, resetting(scope.type()),
+                reason == Recovery.NONE ? guard.outages.get(scope.type()) : null);
         }
     }
 
@@ -113,6 +120,10 @@ public final class DesktopCredentialRepository {
             if (recoveryRequired() || blocked(scope.type()) || !matches(scope, expected)) return;
             if (failure instanceof DesktopCredentialCrypto.SharedKeyException) {
                 commit(Collections.singletonMap(shared(scope.type()), "BROKEN"));
+            } else if (failure instanceof DesktopCredentialCrypto.UnavailableException) {
+                // Retry hint only. Never persist or use it to change credential eligibility.
+                guard.outages.put(scope.type(), failure instanceof DesktopCredentialCrypto.AliasNotFoundException
+                    ? Outage.ALIAS_NOT_FOUND : Outage.TRANSIENT);
             } else if (failure instanceof DesktopCredentialCrypto.DamagedRecordException) {
                 commit(Collections.singletonMap(damaged(scope.storageKey()), scope.id()));
             }
@@ -122,17 +133,27 @@ public final class DesktopCredentialRepository {
     // A reset is authorized for one diagnosis. An interrupted shared reset can only
     // resume after a fresh warning and device challenge, never on a normal read/write.
     boolean reset(Activity owner, String id, DesktopCredentialUnlock.Session token, Diagnosis diagnosis) {
+        return reset(owner, id, token, diagnosis, false);
+    }
+
+    boolean reset(Activity owner, String id, DesktopCredentialUnlock.Session token, Diagnosis diagnosis,
+                  boolean advanced) {
         synchronized (guard) {
             DesktopCredentialScope scope = diagnosis.scope;
             DesktopCredentialType type = scope.type();
-            if (token == null || diagnosis.recovery == Recovery.NONE || recoveryRequired() ||
-                !matches(scope, diagnosis.expected) || diagnose(scope).recovery != diagnosis.recovery ||
-                !token.consumeForReset(owner, id)) return false;
+            if (token == null || recoveryRequired() || !matches(scope, diagnosis.expected)) return false;
+            Diagnosis current = diagnose(scope);
+            if (advanced) {
+                // Never infer permanent loss from the number of failed lookups.
+                if (!diagnosis.advancedReset || !current.advancedReset) return false;
+            } else if (diagnosis.recovery == Recovery.NONE || current.recovery != diagnosis.recovery) return false;
+            if (!token.consumeForReset(owner, id)) return false;
             if (diagnosis.recovery == Recovery.RECORD) return clear(scope.storageKey());
 
             // Never compensate destructive writes. Failed commits may already be
             // visible in memory. Keep this type blocked until the final durable removal.
             String key = shared(type);
+            guard.outages.remove(type);
             guard.resetting.add(type);
             guard.generations[type.ordinal()]++;
             try {
@@ -223,7 +244,10 @@ public final class DesktopCredentialRepository {
             throw failure;
         }
         try {
-            if (!current(scope, snapshot)) return null;
+            synchronized (guard) {
+                if (!current(scope, snapshot)) return null;
+                guard.outages.remove(scope.type());
+            }
             DesktopCredentialLease result = lease;
             lease = null;
             return result;
@@ -259,6 +283,7 @@ public final class DesktopCredentialRepository {
                 Arrays.fill(copy, '\0');
             }
             if (ciphertext == null || ciphertext.isEmpty()) return false;
+            guard.outages.remove(scope.type());
             return write(scope, VALID, ciphertext);
         }
     }
@@ -327,6 +352,12 @@ public final class DesktopCredentialRepository {
             for (DesktopCredentialType type : DesktopCredentialType.values()) {
                 if (!both && type == WEBRTC) continue;
                 DesktopCredentialScope scope = DesktopCredentialScope.from(old, type, MacAuth.ARD);
+                // Slot removal happens before alias deletion. A failed or interrupted
+                // reset must still be authorized again even when the slot vanished.
+                if (resetting(type)) {
+                    protectedSlots.add(diagnose(scope));
+                    continue;
+                }
                 String slot = visible(scope.storageKey());
                 if (slot == null) continue;
                 if (type == MAC_LOGIN) {

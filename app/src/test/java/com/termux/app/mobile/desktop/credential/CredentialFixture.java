@@ -50,6 +50,39 @@ public final class CredentialFixture {
         assertEquals(DesktopCredentialStatus.MISSING,vault.status(scope));
     }
 
+    public void failEditorResetOnce(Activity activity, boolean slotFailure) {
+        android.content.SharedPreferences prefs = activity.getSharedPreferences("desktop_credentials",0);
+        DesktopCredentialRepository.Persistence store = new DesktopCredentialRepository.Persistence() {
+            boolean fail = slotFailure;
+            @Override public String get(String name) { return prefs.getString(name,null); }
+            @Override public java.util.Set<String> keys() { return prefs.getAll().keySet(); }
+            @Override public boolean commit(java.util.Map<String,String> changes) {
+                android.content.SharedPreferences.Editor editor = prefs.edit();
+                changes.forEach(editor::putString);
+                assertTrue(editor.commit());
+                if (fail && changes.keySet().stream().anyMatch(key -> key.startsWith("slot.WEBRTC."))) {
+                    fail = false;
+                    return false;
+                }
+                return true;
+            }
+        };
+        DesktopCredentialCrypto.Keys provider = new DesktopCredentialCrypto.Keys() {
+            boolean fail = !slotFailure;
+            @Override public javax.crypto.SecretKey get(android.security.keystore.KeyGenParameterSpec spec,
+                    boolean create) { throw new AssertionError(); }
+            @Override public void reset(String alias) throws java.security.GeneralSecurityException {
+                assertEquals("vghost_desktop_webrtc_v1",alias);
+                if (fail) {
+                    fail = false;
+                    throw new java.security.GeneralSecurityException();
+                }
+            }
+        };
+        ReflectionHelpers.setField(activity,"desktopVault",new DesktopCredentialRepository(store,
+            new DesktopCredentialCrypto(activity,provider)));
+    }
+
     public void damage(Activity activity, DesktopCredentialScope scope) {
         assertTrue(activity.getSharedPreferences("desktop_credentials",0).edit()
             .putString(scope.storageKey(),scope.id()+":broken").commit());

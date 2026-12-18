@@ -24,14 +24,14 @@ public final class DesktopCredentialEdit {
     private List<Diagnosis> resets;
     private int completed;
 
-    public DesktopCredentialEdit(Activity owner, DesktopCredentialUnlock gate,
+    public DesktopCredentialEdit(Activity owner, DesktopCredentialUnlock gate, DesktopCredentialRepository vault,
                                  ConnectionShortcutRepository machines, AlertDialog form, Runnable saved) {
         this.owner = owner;
         this.gate = gate;
         this.machines = machines;
         this.form = form;
         this.saved = saved;
-        vault = new DesktopCredentialRepository(owner);
+        this.vault = vault;
     }
 
     public void save(ConnectionShortcut old, ConnectionShortcut updated) {

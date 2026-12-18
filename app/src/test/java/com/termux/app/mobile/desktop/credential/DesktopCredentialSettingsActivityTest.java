@@ -151,11 +151,71 @@ public class DesktopCredentialSettingsActivityTest {
         assertNotNull(view("update_MAC_LOGIN"));
     }
 
+    @Test public void retryableFailureKeepsSavedStateAndProvidesNormalRetry() throws Exception {
+        fixture.seed(web);
+        DesktopCredentialRepository retry = new DesktopCredentialRepository(context,new DesktopCredentialCrypto(
+            context,(spec,create)->{ throw new java.security.UnrecoverableKeyException(); }));
+        assertFalse(retry.saveVerified(web,new char[]{'x'}));
+        open();
+        String row = content(view("WEBRTC"));
+        assertTrue(row.contains("已保存") && row.contains("暂不可用"));
+        assertNull(view("reset_WEBRTC"));
+        assertNull(view("advanced_WEBRTC"));
+        view("retry_WEBRTC").performClick();
+        Intent next = shadowOf(activity).getNextStartedActivity();
+        assertFalse(next.getBooleanExtra("updateCredential",false));
+        assertEquals(DesktopActivity.class.getName(),next.getComponent().getClassName());
+        assertEquals(VALID,vault.status(web));
+        fixture.seed(web);
+    }
+
+    @Test public void ambiguousAliasStaysRetryableUntilSeparateManualResetIsConfirmed() throws Exception {
+        fixture.seed(web);
+        fixture.seed(mac);
+        DesktopCredentialScope other = new DesktopCredentialScope("orphan","host","user",WEBRTC);
+        fixture.seed(other);
+        DesktopCredentialRepository retry = new DesktopCredentialRepository(context,new DesktopCredentialCrypto(
+            context,new DesktopCredentialCrypto.Keys() {
+                @Override public javax.crypto.SecretKey get(android.security.keystore.KeyGenParameterSpec spec,
+                        boolean create) { return null; }
+                @Override public void reset(String alias) { assertEquals("vghost_desktop_webrtc_v1",alias); }
+            }));
+        for (int attempt = 0; attempt < 5; attempt++) {
+            assertFalse(retry.saveVerified(web,new char[]{'x'}));
+            assertEquals(VALID,retry.status(web));
+            assertEquals(DesktopCredentialRepository.Recovery.NONE,retry.diagnose(web).recovery);
+        }
+        open();
+        ReflectionHelpers.setField(activity,"vault",retry);
+        ReflectionHelpers.setField(activity,"gate",new DesktopCredentialUnlock((host,signal,done)->auth=done));
+        assertNotNull(view("retry_WEBRTC"));
+        assertNull(view("reset_WEBRTC"));
+        assertNotNull(view("advanced_WEBRTC"));
+        view("advanced_WEBRTC").performClick();
+        String warning = content(ShadowAlertDialog.getLatestAlertDialog().getWindow().getDecorView());
+        assertTrue(warning.contains("所有机器") && warning.contains("暂时") && warning.contains("无法撤销"));
+        choose(AlertDialog.BUTTON_NEGATIVE);
+        assertNull(auth);
+        view("advanced_WEBRTC").performClick();
+        choose(AlertDialog.BUTTON_POSITIVE);
+        auth.finish(DesktopCredentialUnlock.Failure.CANCELLED);
+        CredentialFixture.awaitVault();
+        assertEquals(VALID,vault.status(web));
+        assertEquals(VALID,vault.status(other));
+        view("advanced_WEBRTC").performClick();
+        choose(AlertDialog.BUTTON_POSITIVE);
+        auth.finish(null);
+        CredentialFixture.awaitVault();
+        assertEquals(MISSING,vault.status(web));
+        assertEquals(MISSING,vault.status(other));
+        assertEquals(VALID,vault.status(mac));
+    }
+
     @Test public void sharedResetWarningNamesAllMachinesAndCancelKeepsRecords() throws Exception {
         fixture.seed(web);
         fixture.seed(mac);
         DesktopCredentialRepository failed = new DesktopCredentialRepository(context, new DesktopCredentialCrypto(
-            context, (spec,create) -> { throw new java.security.UnrecoverableKeyException(); }));
+            context, (spec,create) -> { throw new android.security.keystore.KeyPermanentlyInvalidatedException(); }));
         assertFalse(failed.saveVerified(web,new char[]{'x'}));
         open();
         view("reset_WEBRTC").performClick();

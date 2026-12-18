@@ -19,6 +19,7 @@ import androidx.appcompat.app.AppCompatActivity;
 
 import com.termux.R;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialEdit;
+import com.termux.app.mobile.desktop.credential.DesktopCredentialRepository;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialUnlock;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialSettingsActivity;
 import com.termux.app.TermuxActivity;
@@ -64,6 +65,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
 
     private OnboardingStateRepository stateRepository;
     private ConnectionShortcutRepository shortcutRepository;
+    private DesktopCredentialRepository desktopVault;
     private final DesktopCredentialUnlock editGate = new DesktopCredentialUnlock();
     private TextView statusView;
     private LinearLayout machineList;
@@ -131,6 +133,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
         homeTotpCard=getWindow().getDecorView().findViewWithTag("home_totp_card");
         stateRepository = new OnboardingStateRepository(this);
         shortcutRepository = new ConnectionShortcutRepository(this);
+        desktopVault = new DesktopCredentialRepository(this);
         credentialStore = new AndroidKeystoreRelayCredentialStore(this);
         if (fresh && !CONNECTING.get()) new DeviceSshKeyManager(this).clearStagedPrivateKey();
         statusView = findViewById(R.id.mobile_relay_status);
@@ -377,7 +380,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
                         ConnectionShortcut.Type.BASTION : ConnectionShortcut.Type.SSH;
                     ConnectionShortcut shortcut = new ConnectionShortcut(id, name.getText().toString(),
                         shortcutType, host.getText().toString(), user.getText().toString());
-                    new DesktopCredentialEdit(this, editGate, shortcutRepository, dialog, this::renderShortcuts)
+                    new DesktopCredentialEdit(this, editGate, desktopVault, shortcutRepository, dialog, this::renderShortcuts)
                         .save(existing, shortcut);
                 } catch (IllegalArgumentException invalid) {
                     host.setError("请检查名称、地址和登录账号");

@@ -55,7 +55,7 @@ public class DesktopCredentialRecoveryTest {
     }
 
     private void loseKey() {
-        provider.keys.remove(alias);
+        provider.problem = "invalidated";
         assertFalse(save(web));
         assertEquals(DesktopCredentialRepository.Recovery.SHARED_KEY,vault.diagnose(web).recovery);
     }
@@ -116,6 +116,67 @@ public class DesktopCredentialRecoveryTest {
         assertEquals(DesktopCredentialRepository.Recovery.NONE,vault.diagnose(other).recovery);
         assertEquals(2, provider.generations);
         assertTrue(store.values.containsKey(other.storageKey()));
+    }
+
+    @Test public void nullPrimaryLookupReusesSecretEntryWithoutRegenerating() throws Exception {
+        String original = vault.readCiphertext(web);
+        provider.problem = "entry";
+        try (DesktopCredentialLease lease = vault.open(owner,id,web,null,vault.snapshot(web))) {
+            assertNotNull(lease);
+        }
+        retryAfterRestart(original);
+    }
+
+    @Test public void reservedButBothLookupsNullCanRecoverAfterRestart() throws Exception {
+        transientFailure("both-null");
+    }
+
+    @Test public void finalBlockOutageDoesNotDamageStoredCiphertext() throws Exception {
+        vault = new DesktopCredentialRepository(store,new DesktopCredentialCrypto(owner,provider,
+            (cipher,input,offset,length)->{throw new javax.crypto.IllegalBlockSizeException();}));
+        transientFailure(null);
+    }
+
+    @Test public void wrappedProviderFailureCanRecoverAfterRestart() throws Exception {
+        transientFailure("wrapped");
+    }
+
+    private void transientFailure(String problem) throws Exception {
+        String original = vault.readCiphertext(web);
+        provider.problem = problem;
+        GeneralSecurityException failure = assertThrows(GeneralSecurityException.class,
+            () -> vault.open(owner,id,web,null,vault.snapshot(web)));
+        assertFalse(failure instanceof DesktopCredentialCrypto.RecoveryRequiredException);
+        retryAfterRestart(original);
+    }
+
+    private void retryAfterRestart(String original) throws Exception {
+        assertEquals(VALID,vault.status(web));
+        assertEquals(VALID,vault.status(other));
+        assertFalse(store.disk.containsKey("key.WEBRTC"));
+        restart();
+        assertEquals(VALID,vault.status(web));
+        assertEquals(original,vault.readCiphertext(web));
+        try (DesktopCredentialLease lease = vault.open(owner,id,web,null,vault.snapshot(web))) {
+            assertNotNull(lease);
+        }
+        assertEquals(2,provider.generations);
+        assertEquals(0,provider.deletes);
+    }
+
+    @Test public void incompleteResetBlocksFinalCommitEvenWithoutSlot() {
+        loseKey();
+        provider.failAlias = true;
+        assertFalse(reset());
+        assertFalse(store.values.containsKey(web.storageKey()));
+        com.termux.app.mobile.shortcut.ConnectionShortcut machine =
+            new com.termux.app.mobile.shortcut.ConnectionShortcut("a","Mac","host","a");
+        com.termux.app.mobile.shortcut.ConnectionShortcutRepository shortcuts =
+            new com.termux.app.mobile.shortcut.ConnectionShortcutRepository(owner);
+        shortcuts.save(machine);
+        assertThrows(IllegalStateException.class,()->vault.commitEdit(shortcuts,machine,
+            new com.termux.app.mobile.shortcut.ConnectionShortcut("a","Mac","new","a")));
+        assertEquals(machine,shortcuts.selected());
     }
 
     @Test public void transientFailuresNeverRequireDestructiveRecoveryAndReuseOriginalKey() throws Exception {
@@ -282,16 +343,29 @@ public class DesktopCredentialRecoveryTest {
         boolean failAlias, expired;
         Provider() { super(DesktopCredentialRecoveryTest.this.owner); }
         String problem;
+        boolean useEntry;
         @Override Key readKey(String name) throws GeneralSecurityException, java.io.IOException {
             String failure = problem;
             problem = null;
+            if ("wrapped".equals(failure) || "invalidated".equals(failure)) {
+                java.security.UnrecoverableKeyException error = new java.security.UnrecoverableKeyException();
+                error.initCause("wrapped".equals(failure) ? new java.security.ProviderException()
+                    : new android.security.keystore.KeyPermanentlyInvalidatedException());
+                throw error;
+            }
+            if ("entry".equals(failure)) { useEntry = true; return null; }
+            if ("both-null".equals(failure)) return null;
             if ("provider".equals(failure)) throw new java.security.ProviderException();
             if ("io".equals(failure)) throw new java.io.IOException();
             if ("keystore".equals(failure)) throw new java.security.KeyStoreException();
             if (expired) throw new android.security.keystore.UserNotAuthenticatedException();
             return keys.get(name);
         }
-        @Override KeyStore.Entry readEntry(String name) { return null; }
+        @Override KeyStore.Entry readEntry(String name) {
+            if (!useEntry) return null;
+            useEntry = false;
+            return new KeyStore.SecretKeyEntry(keys.get(name));
+        }
         @Override void deleteAlias(String name) throws GeneralSecurityException {
             deletes++;
             if (failAlias) throw new GeneralSecurityException();
