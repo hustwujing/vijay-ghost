@@ -10,7 +10,6 @@
 import argparse
 import contextlib
 import ctypes
-import asyncio
 import json
 import os
 import re
@@ -38,6 +37,85 @@ if PROBING:
     PROBE_DEADLINE = time.monotonic() + 5
     if not select.select([sys.stdin], [], [], 5)[0] or os.read(sys.stdin.fileno(), 1):
         raise SystemExit(2)
+
+PROBE_FRAMES = {b"VG-PROBE 1 " + state + b"\n" for state in
+                b"READY LOCKED LOGIN_WINDOW CLIENT_UNAVAILABLE RUNTIME_UNAVAILABLE PERMISSION_UNAVAILABLE".split()}
+CLIENT_UNAVAILABLE = b"VG-PROBE 1 CLIENT_UNAVAILABLE\n"
+
+
+def peer_uid(peer):
+    # Python's macOS socket API does not expose getpeereid directly.
+    uid, gid = ctypes.c_uint(), ctypes.c_uint()
+    if ctypes.CDLL(None).getpeereid(peer.fileno(), ctypes.byref(uid), ctypes.byref(gid)) != 0:
+        raise OSError("Unverified probe peer")
+    return uid.value
+
+
+def probe(control, app, opener="/usr/bin/open", timeout=5):
+    """Launch Services routes to the running app or a read-only cold delegate."""
+    deadline = time.monotonic() + timeout
+
+    def remaining():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError
+        return left
+
+    if not app.is_dir():
+        return CLIENT_UNAVAILABLE, 0
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory, socket.socket(socket.AF_UNIX) as server:
+            path = str(Path(directory) / "probe.sock")
+            server.bind(path)
+            os.chmod(path, 0o600)
+            server.listen(1)
+            marker = Path(directory) / ("probe-control.vgsession" if control else "probe-view.vgsession")
+            marker.touch(mode=0o600, exist_ok=False)
+            process = subprocess.run([opener, "-g", "-a", app, marker, "--args", "--desktop-probe", marker],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     timeout=remaining())
+            if process.returncode:
+                return CLIENT_UNAVAILABLE, 0
+            server.settimeout(remaining())
+            with server.accept()[0] as peer:
+                if peer_uid(peer) != os.getuid():
+                    return CLIENT_UNAVAILABLE, 0
+                peer.shutdown(socket.SHUT_WR)
+                frame = bytearray()
+                while len(frame) <= 128:
+                    peer.settimeout(remaining())
+                    chunk = peer.recv(129 - len(frame))
+                    if not chunk:
+                        break
+                    frame.extend(chunk)
+                if bytes(frame) in PROBE_FRAMES:
+                    return bytes(frame), 0
+                # EX_DATAERR lets Android require an update without forwarding unknown app text.
+                return CLIENT_UNAVAILABLE, 65
+    except (OSError, subprocess.TimeoutExpired):
+        return CLIENT_UNAVAILABLE, 0
+
+
+def probe_cli(deadline):
+    try:
+        console = os.stat("/dev/console").st_uid
+    except OSError:
+        console = None
+    if console is not None and console != os.getuid():
+        frame, status = b"VG-PROBE 1 LOGIN_WINDOW\n", 0
+    else:
+        app = Path.home() / "Applications/Vijay Ghost Desktop.app"
+        frame, status = probe("--control" in sys.argv, app, timeout=deadline - time.monotonic())
+    sys.stdout.buffer.write(frame)
+    raise SystemExit(status)
+
+
+# The installed launcher verifies the complete frozen worker digest.
+# Avoid loading codecs during the supervisor's bounded probe window.
+if PROBING and getattr(sys, "frozen", False):
+    probe_cli(PROBE_DEADLINE)
+
+import asyncio
 
 try:
     import av
@@ -370,10 +448,14 @@ async def main(args):
             tasks.extend([asyncio.create_task(signal(pc, stream)), asyncio.create_task(stop.wait())])
             await wait_for_end(tasks)
             return
-        page = (ROOT.parent / "app/src/main/assets/desktop/index.html").read_text().replace("__CONFIG__", json.dumps(cfg))
+        frozen = getattr(sys, "frozen", False)
+        html = ROOT / "index.html" if frozen else ROOT.parent / "app/src/main/assets/desktop/index.html"
+        page = html.read_text().replace("__CONFIG__", json.dumps(cfg))
         script = (ROOT / "phone.py").read_text()
         cmd = ([sys.executable, "-u", "-c", script, "--local"] if args.local else
                [*args.ssh, "python3 -u -c " + shlex.quote(script)])
+        if args.local and frozen:
+            cmd = [sys.executable, "--local-page"]
         phone = await asyncio.create_subprocess_exec(*cmd, stdin=PIPE, stdout=PIPE)
         children.append(phone)
         phone.stdin.write((json.dumps(page) + "\n").encode())
@@ -401,79 +483,11 @@ async def main(args):
         await asyncio.gather(*(child.communicate() for child in children))
 
 
-PROBE_FRAMES = {b"VG-PROBE 1 " + state + b"\n" for state in
-                b"READY LOCKED LOGIN_WINDOW CLIENT_UNAVAILABLE RUNTIME_UNAVAILABLE PERMISSION_UNAVAILABLE".split()}
-CLIENT_UNAVAILABLE = b"VG-PROBE 1 CLIENT_UNAVAILABLE\n"
-
-
-def peer_uid(peer):
-    # Python's macOS socket API does not expose getpeereid directly.
-    uid, gid = ctypes.c_uint(), ctypes.c_uint()
-    if ctypes.CDLL(None).getpeereid(peer.fileno(), ctypes.byref(uid), ctypes.byref(gid)) != 0:
-        raise OSError("Unverified probe peer")
-    return uid.value
-
-
-def probe(control, app, opener="/usr/bin/open", timeout=5):
-    """Launch Services routes to the running app or a read-only cold delegate."""
-    deadline = time.monotonic() + timeout
-
-    def remaining():
-        left = deadline - time.monotonic()
-        if left <= 0:
-            raise TimeoutError
-        return left
-
-    if not app.is_dir():
-        return CLIENT_UNAVAILABLE, 0
-    try:
-        with tempfile.TemporaryDirectory(dir="/tmp") as directory, socket.socket(socket.AF_UNIX) as server:
-            path = str(Path(directory) / "probe.sock")
-            server.bind(path)
-            os.chmod(path, 0o600)
-            server.listen(1)
-            marker = Path(directory) / ("probe-control.vgsession" if control else "probe-view.vgsession")
-            marker.touch(mode=0o600, exist_ok=False)
-            process = subprocess.run([opener, "-g", "-a", app, marker, "--args", "--desktop-probe", marker],
-                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                     timeout=remaining())
-            if process.returncode:
-                return CLIENT_UNAVAILABLE, 0
-            server.settimeout(remaining())
-            with server.accept()[0] as peer:
-                if peer_uid(peer) != os.getuid():
-                    return CLIENT_UNAVAILABLE, 0
-                peer.shutdown(socket.SHUT_WR)
-                frame = bytearray()
-                while len(frame) <= 128:
-                    peer.settimeout(remaining())
-                    chunk = peer.recv(129 - len(frame))
-                    if not chunk:
-                        break
-                    frame.extend(chunk)
-                if bytes(frame) in PROBE_FRAMES:
-                    return bytes(frame), 0
-                # EX_DATAERR lets Android require an update without forwarding unknown app text.
-                return CLIENT_UNAVAILABLE, 65
-    except (OSError, subprocess.TimeoutExpired):
-        return CLIENT_UNAVAILABLE, 0
-
-
-def probe_cli(deadline):
-    try:
-        console = os.stat("/dev/console").st_uid
-    except OSError:
-        console = None
-    if console is not None and console != os.getuid():
-        frame, status = b"VG-PROBE 1 LOGIN_WINDOW\n", 0
-    else:
-        app = Path.home() / "Applications/Vijay Ghost Desktop.app"
-        frame, status = probe("--control" in sys.argv, app, timeout=deadline - time.monotonic())
-    sys.stdout.buffer.write(frame)
-    raise SystemExit(status)
-
-
 def cli():
+    if getattr(sys, "frozen", False) and sys.argv[1:] == ["--local-page"]:
+        sys.argv[1] = "--local"
+        import phone
+        return
     if PROBING:
         probe_cli(PROBE_DEADLINE)
     parser = argparse.ArgumentParser()

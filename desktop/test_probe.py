@@ -91,7 +91,7 @@ exit "${STATUS:-0}"
 """)
         uv.chmod(0o700)
         env["PATH"] = str(root) + os.pathsep + env["PATH"]
-        subprocess.run(["bash", str(Path(share.__file__).with_name("install-launcher.sh"))], env=env, check=True)
+        subprocess.run(["bash", str(Path(share.__file__).with_name("install-launcher.sh")), "--source"], env=env, check=True)
         installed = root / ".local/bin/vijay-desktop"
         for value in ["a" * 32, "b" * 33, "1" * 32 + ";secret"]:
             subprocess.run([installed, "--password-view"], env=dict(env, VG_SESSION_ID=value), check=True)

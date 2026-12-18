@@ -1,11 +1,15 @@
 """Local integration smoke test. No recording, phone or input permissions."""
+import os
 import subprocess
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
+worker = ([os.environ["VG_TEST_WORKER"]] if "VG_TEST_WORKER" in os.environ else
+          ["uv", "run", "--python", "3.12", "share.py"])
+
 with sync_playwright() as pw:
     browser = pw.chromium.launch(channel="chrome")
-    proc = subprocess.Popen(["uv", "run", "--python", "3.12", "share.py", "--demo", "--local"],
+    proc = subprocess.Popen(worker + ["--demo", "--local"],
                             cwd=Path(__file__).parent, stdout=subprocess.PIPE, text=True)
     try:
         url = proc.stdout.readline().strip().split()[-1]
@@ -32,7 +36,7 @@ import json
 with sync_playwright() as pw:
     browser = pw.chromium.launch(channel="chrome")
     root = Path(__file__).resolve().parent
-    proc = subprocess.Popen(["uv","run","--python","3.12","share.py","--stdio","--demo"],
+    proc = subprocess.Popen(worker + ["--stdio","--demo"],
                             cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
         offer = proc.stdout.readline()

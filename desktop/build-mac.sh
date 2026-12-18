@@ -21,6 +21,7 @@ app="$stage/Vijay Ghost Desktop.app"
 trap 'rm -rf "$stage"' EXIT
 flavor=VG_STANDARD
 if [[ "${VG_LOCAL_DEVELOPMENT:-0}" == 1 ]]; then flavor=VG_LOCAL_DEVELOPMENT; fi
+bash runtime/stage.sh "$app/Contents/Resources/runtime" "$identity"
 for arch in arm64 x86_64; do
     swiftc -D "$flavor" -target "$arch-apple-macos13.0" -parse-as-library -O Screen.swift Sessions.swift Permissions.swift DesktopReadiness.swift PermissionGuide.swift RemoteSetupWindow.swift ConnectionPassword.swift TrustedPhone.swift DesktopStatusProtocol.swift DesktopEnvironment.swift DesktopProbe.swift DesktopPowerLease.swift DesktopLogEvent.swift DesktopLogStore.swift DesktopSessionLog.swift DesktopLogExporter.swift DesktopDiagnosticsMenu.swift Menu.swift -framework IOKit -o ".build/VijayGhost-$arch"
 done
