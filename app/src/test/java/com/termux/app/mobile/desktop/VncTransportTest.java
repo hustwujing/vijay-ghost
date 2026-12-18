@@ -754,11 +754,16 @@ public class VncTransportTest {
         packet("input", 1, 4,1,0,0,0,0,0,97);
         transport.writeNext(out);
         transport.setInputEnabled(false);
-        List<Boolean> fit = new java.util.ArrayList<>();
+        String snapshot = "[\"free\",3000000,400000,500000,350000,420000,\"direct\",17]";
+        assertNull(DesktopViewport.parse(snapshot.replace("350000", "1000001")));
+        assertNull(DesktopViewport.parse(snapshot.replace("direct", "other")));
+        assertNull(DesktopViewport.parse(snapshot.replace("17]", "31]")));
+        assertNull(DesktopViewport.parse(snapshot + ";alert(1)"));
+        List<DesktopViewport> fit = new java.util.ArrayList<>();
         transport.clearForHandoff(fit::add);
-        send("cleared:1:fit");
+        send("cleared:1:" + snapshot);
         packet("release", 2, 4,0,0,0,0,0,0,97);
-        send("cleared:2:original");
+        send("cleared:2:" + snapshot);
         java.util.Queue<?> frames = ReflectionHelpers.getField(transport, "outgoing");
         assertEquals(2, frames.size());
         transport.writeNext(out);
@@ -766,7 +771,8 @@ public class VncTransportTest {
         assertTrue(fit.isEmpty());
         transport.writeNext(out);
         shadowOf(android.os.Looper.getMainLooper()).idle();
-        assertEquals(java.util.Collections.singletonList(false), fit);
+        assertEquals(1, fit.size());
+        assertEquals(snapshot, fit.get(0).json());
         assertEquals(16, out.size());
     }
 }

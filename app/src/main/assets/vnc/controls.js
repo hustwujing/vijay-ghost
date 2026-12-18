@@ -112,9 +112,10 @@ window.installDesktopControls=function({root,size,render,enabled,control,send,on
     }
     if(state==='zoom'){
       const anchorX=(last.x-left)/(w*scale),anchorY=(last.y-top)/(h*scale);
-      zoom=clamp(scale/ minimum*p.d/Math.max(last.d,1),1,Math.max(8,2/minimum));
+      zoom=clamp(scale/ minimum*p.d/Math.max(last.d,1),1,Math.min(64,Math.max(8,2/minimum)));
       cx=anchorX+(W/2-p.x)/(w*minimum*zoom);
       cy=anchorY+(H/2-p.y)/(h*minimum*zoom);
+      onReset?.();
       geometry=zoom===1?'fit':'free';
       layout();
       changed();
@@ -172,7 +173,7 @@ window.installDesktopControls=function({root,size,render,enabled,control,send,on
     if(e.touches.length>fingers.size){reset();return}
     if(e.type==='touchstart'){
       if(fingers.size>2||state==='drag'){reset();return}
-      if(!state||fingers.size===1||state==='tap'||state==='move'||state==='outside'||e.changedTouches.length===2)begin();
+      if(!state||fingers.size===1||state==='tap'||state==='move'||state==='pan'||state==='outside'||e.changedTouches.length===2)begin();
     }else if(state&&state!=='ignore'&&state!=='outside')motion();
   }
   for(const type of ['touchstart','touchmove','touchend','touchcancel'])
@@ -184,6 +185,23 @@ window.installDesktopControls=function({root,size,render,enabled,control,send,on
   new ResizeObserver(()=>{reset();layout()}).observe(root);
   layout();
   return window.desktopControls={
+    snapshot(){
+      return [geometry,...[zoom,cx,cy,x,y].map(v=>Math.round(v*1e6)),mode,Math.round(sensitivity*10)];
+    },
+    restore(value){
+      if(!Array.isArray(value)||value.length!==8)return false;
+      const [view,z,u,v,a,b,input,speed]=value;
+      if(!['fit','original','free'].includes(view)||!['trackpad','direct','pan'].includes(input)||
+         ![z,u,v,a,b,speed].every(Number.isInteger)||z<1e6||z>64e6||(view!=='free'&&z!==1e6)||
+         [u,v,a,b].some(n=>n<0||n>1e6)||speed<5||speed>30)return false;
+      reset();
+      geometry=view;zoom=z/1e6;cx=u/1e6;cy=v/1e6;x=a/1e6;y=b/1e6;
+      mode=input;sensitivity=speed/10;
+      cursor.hidden=!control;
+      layout();changed();
+      return true;
+    },
+    get pointer(){return {x,y}},
     reset,layout,get active(){return !!fingers.size},get mode(){return mode},
     get geometry(){return geometry},get sensitivity(){return sensitivity},
     setMode(value){
@@ -295,6 +313,11 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     const update=()=>label.lastChild.textContent=(speed/10).toFixed(1)+'×';
     range.oninput=()=>{speed=Number(range.value);controls.setSensitivity(speed/10);update()};
     range.onchange=save;update();
+    window.addEventListener('desktopchange',()=>{
+      direct=Number(controls.mode==='direct');
+      speed=Math.round(controls.sensitivity*10);
+      range.value=speed;update();
+    });
   }
   menu.append(get('fit'));
   if(label)menu.append(label);

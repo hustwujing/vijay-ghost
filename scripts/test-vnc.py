@@ -190,6 +190,16 @@ def wheel_gesture(page, mode):
     page.evaluate("""() => {
         rx.length=0;
         const target=rfb._canvas;
+        desktopControls.setMode('pan');
+        function gesture(type,...points){
+            const changedTouches=points.map(([identifier,clientX])=>new Touch({target,identifier,clientX,clientY:350}));
+            target.dispatchEvent(new TouchEvent(type,{changedTouches,bubbles:true,cancelable:true}));
+        }
+        gesture('touchstart',[1,90]);gesture('touchmove',[1,110]);gesture('touchstart',[2,210]);
+        gesture('touchmove',[1,60],[2,260]);gesture('touchend',[1,60],[2,260]);
+        if(desktopControls.geometry!=='free')throw Error('pan to pinch');
+        desktopControls.setMode('trackpad');
+        rfb._mousePos={x:0,y:0};
         function pair(type,y){
             const changedTouches=[1,2].map(identifier=>new Touch({
                 target,identifier,clientX:identifier*100,clientY:y
@@ -204,6 +214,9 @@ def wheel_gesture(page, mode):
     masks=page.evaluate("""rx.filter(v=>v.startsWith('input:')||v.startsWith('release:'))
         .map(v=>atob(v.split(':')[2]).charCodeAt(1))""")
     assert masks==([8,0] if mode=='control' else []),masks
+    if mode=='control':
+        assert page.evaluate("atob(rx.find(v=>v.startsWith('input:')).split(':')[2]).charCodeAt(3)") == 48
+    page.evaluate("desktopControls.setGeometry('fit')")
 
 
 def cancel_pending_gestures(page):
@@ -429,7 +442,7 @@ def connected(browser,mode,apple=False):
         wait(page, "rx.some(x=>x.startsWith('input:1:') && atob(x.split(':')[2]).charCodeAt(1)===1)")
         send(page,'pause-input:2')
         send(page,'clear-input:2')
-        wait(page,"rx.includes('cleared:2:fit')")
+        wait(page,"rx.includes('cleared:2:'+JSON.stringify(desktopControls.snapshot()))")
         wait(page, "rx.filter(x=>x.startsWith('release:2:')).length===2")
         releases=[base64.b64decode(v.split(':')[2]) for v in page.evaluate('rx') if v.startswith('release:2:')]
         assert sorted((frame[0],frame[1]) for frame in releases)==[(4,0),(5,0)]

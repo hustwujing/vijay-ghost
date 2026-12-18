@@ -73,13 +73,16 @@ public class RemoteDesktopActivityTest {
         DesktopCredentialLease lease;
         DesktopCredentialController.Failure problem;
         boolean acknowledgeFreeze = true;
-        Consumer<Boolean> cleared, resumed;
-        @Override public void clearForHandoff(Consumer<Boolean> callback) {
+        static final DesktopViewport VIEW = DesktopViewport.parse(
+            "[\"original\",1000000,500000,500000,500000,500000,\"pan\",10]");
+        Consumer<DesktopViewport> cleared;
+        Consumer<Boolean> resumed;
+        @Override public void clearForHandoff(Consumer<DesktopViewport> callback) {
             assertFalse(enabled);
             cleared = callback;
         }
-        @Override public void resumeForHandoff(boolean fit, Consumer<Boolean> callback) {
-            assertFalse(fit);
+        @Override public void resumeForHandoff(DesktopViewport fit, Consumer<Boolean> callback) {
+            assertSame(VIEW, fit);
             assertFalse(enabled);
             resumed = callback;
         }
@@ -945,7 +948,7 @@ public class RemoteDesktopActivityTest {
             next.live();
             assertFalse(old.enabled);
             assertNull(next.resumed);
-            old.cleared.accept(false);
+            old.cleared.accept(Fake.VIEW);
             assertFalse(next.enabled);
             assertEquals(0, old.closes);
             next.resumed.accept(true);
@@ -967,7 +970,7 @@ public class RemoteDesktopActivityTest {
             assertEquals(0, next.closes);
             next.live();
             shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.MILLISECONDS);
-            old.cleared.accept(false);
+            old.cleared.accept(Fake.VIEW);
             assertTrue(old.enabled);
             assertEquals(0, old.closes);
             assertEquals(1, next.closes);
@@ -981,7 +984,7 @@ public class RemoteDesktopActivityTest {
             try (ActivityController<RemoteDesktopActivity> owner = build(RemoteDesktopActivity.intent(context,"office",true))) {
                 Fake next = prepareUpgrade(owner), old = sessions.get(0);
                 next.live();
-                old.cleared.accept(false);
+                old.cleared.accept(Fake.VIEW);
                 if (pause) owner.pause().resume();
                 else next.emit(Event.FAILED);
                 next.resumed.accept(true);
@@ -999,7 +1002,7 @@ public class RemoteDesktopActivityTest {
             try (ActivityController<RemoteDesktopActivity> owner = build(RemoteDesktopActivity.intent(context,"office",true))) {
                 Fake next = prepareUpgrade(owner), old = sessions.get(0);
                 next.live();
-                old.cleared.accept(false);
+                old.cleared.accept(Fake.VIEW);
                 if (finish) owner.get().finish();
                 else {
                     ConnectionShortcut target = new ConnectionShortcut("office","Office","host","user");

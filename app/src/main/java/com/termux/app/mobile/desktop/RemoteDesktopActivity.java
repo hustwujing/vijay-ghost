@@ -536,11 +536,11 @@ public final class RemoteDesktopActivity extends Activity {
             paused = true;
             current.inputEnabled = false;
             transport.setInputEnabled(false);
-            transport.clearForHandoff(fit -> {
+            transport.clearForHandoff(viewport -> {
                 if (!valid()) return;
-                if (fit == null) { abort(); return; }
+                if (viewport == null) { abort(); return; }
                 if (!handoff.cleared(token)) return;
-                candidate.resumeForHandoff(fit, ready -> {
+                candidate.resumeForHandoff(viewport, ready -> {
                     if (!valid()) return;
                     if (!ready) { abort(); return; }
                     if (handoff.resumeAcknowledged(token)) commit();

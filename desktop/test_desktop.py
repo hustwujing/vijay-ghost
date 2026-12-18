@@ -183,6 +183,13 @@ with sync_playwright() as pw:
             touch('start',a);desktopInput('pause-input');desktopInput('resume-input');touch('end',a)""")
         page.wait_for_timeout(550)
         assert page.evaluate("desktopControls.geometry==='free' && messages.length===0")
+        page.evaluate("desktopInput('pause-input')")
+        snapshot=['free',3000000,400000,500000,350000,420000,'direct',17]
+        assert not page.evaluate("desktopInput('resume-input',['fit'])")
+        assert page.evaluate("s=>desktopInput('resume-input',s)",snapshot)
+        assert page.evaluate("desktopControls.snapshot()")==snapshot
+        assert page.evaluate("document.querySelector('input[type=range]').value")=='17'
+        assert page.evaluate("messages.length===0")
         print("Relative pointer, double tap, right click, scroll, drag cancellation, zoom and pause passed")
         page.locator("#launcher").click()
         page.locator("#details").click()

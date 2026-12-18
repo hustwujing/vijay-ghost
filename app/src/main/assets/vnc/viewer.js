@@ -324,7 +324,7 @@ window.addEventListener('message',async event=>{
           wantsInput=false;
           rfb.pauseInput();
           if(action[1]==='clear-input')
-            port.postMessage('cleared:'+epoch+':'+(desktopControls.geometry==='fit'?'fit':'original'));
+            port.postMessage('cleared:'+epoch+':'+JSON.stringify(desktopControls.snapshot()));
         }
         return;
       }
@@ -446,14 +446,14 @@ window.addEventListener('message',async event=>{
         clearTimeout(rfb._mouseMoveTimer);
         rfb._mouseMoveTimer=null;
         const scale=rfb._display.scale;
-        if(kind!=='scroll')rfb._mousePos={
-          x:Math.min(rfb._fbWidth-1,x*rfb._fbWidth)*scale,
-          y:Math.min(rfb._fbHeight-1,y*rfb._fbHeight)*scale
+        const cursor=kind==='scroll'?controls.pointer:{x,y};
+        rfb._mousePos={
+          x:Math.min(rfb._fbWidth-1,cursor.x*rfb._fbWidth)*scale,
+          y:Math.min(rfb._fbHeight-1,cursor.y*rfb._fbHeight)*scale
         };
         const button=mask=>rfb._sendMouse(rfb._mousePos.x,rfb._mousePos.y,mask);
         const press=mask=>{button(mask);button(0)};
         if(kind==='scroll'){
-          if(!Number.isFinite(rfb._mousePos.x))rfb._mousePos={x:rfb._fbWidth*scale/2,y:rfb._fbHeight*scale/2};
           // One VNC wheel notch per 40 signed pixels. Keep sub-notch
           // motion across events and bound bursts from a stalled renderer.
           for(const [axis,delta,positive,negative] of [['x',x,32,64],['y',y,8,16]]){

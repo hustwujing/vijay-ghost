@@ -64,10 +64,11 @@ function desktopInput(command,geometry){
   if(command==='freeze-frame')return freezeFrame();
   if(command==='resume-input'){
     if(ended || iceFailed)return false;
-    if(typeof geometry==='boolean'){
+    if(geometry!==undefined){
       if(!reported || video.readyState<2 || (config.control && channel?.readyState!=='open'))return false;
       $('#fit').hidden=false;
-      setFit(geometry);
+      if(typeof geometry==='boolean')setFit(geometry);
+      else if(!desktopControls.restore(geometry))return false;
     }
     paused=false;
     return true;
