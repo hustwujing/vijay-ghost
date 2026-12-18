@@ -1,4 +1,4 @@
-package com.termux.app.mobile.runtime;
+package com.termux.app.mobile.desktop;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -35,10 +35,6 @@ final class DesktopCredentialPrompt implements DesktopCredentialController.Promp
     private EditText input, account;
     private TextWatcher accountWatcher;
     private String username;
-
-    DesktopCredentialPrompt(Activity owner, ConnectionShortcut machine, boolean control, MacAuth auth) {
-        this(owner, machine, control, auth, false);
-    }
 
     DesktopCredentialPrompt(Activity owner, ConnectionShortcut machine, boolean control, MacAuth auth,
                             boolean switched) {

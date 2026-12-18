@@ -11,8 +11,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.TextView;
 
-import com.termux.app.mobile.runtime.DesktopActivity;
-import com.termux.app.mobile.runtime.VncActivity;
+import com.termux.app.mobile.desktop.RemoteDesktopActivity;
 import com.termux.app.mobile.shortcut.ConnectionShortcut;
 import com.termux.app.mobile.shortcut.ConnectionShortcutRepository;
 
@@ -88,7 +87,8 @@ public class DesktopCredentialSettingsActivityTest {
             || all.contains(vault.readCiphertext(vnc)) || all.contains(web.id()) || all.contains(vnc.id()));
         view("update_MAC_LOGIN").performClick();
         Intent next = shadowOf(activity).getNextStartedActivity();
-        assertEquals(VncActivity.class.getName(), next.getComponent().getClassName());
+        assertEquals("VNC", next.getStringExtra("transport"));
+        assertEquals(RemoteDesktopActivity.class.getName(), next.getComponent().getClassName());
         assertEquals("mac", next.getStringExtra("shortcut"));
         assertTrue(next.getBooleanExtra("updateCredential", false));
         assertEquals("VNC", next.getStringExtra("credentialAuth"));
@@ -106,7 +106,8 @@ public class DesktopCredentialSettingsActivityTest {
         assertTrue(view("update_WEBRTC").isEnabled());
         view("update_WEBRTC").performClick();
         Intent next = shadowOf(activity).getNextStartedActivity();
-        assertEquals(DesktopActivity.class.getName(), next.getComponent().getClassName());
+        assertEquals("WEBRTC", next.getStringExtra("transport"));
+        assertEquals(RemoteDesktopActivity.class.getName(), next.getComponent().getClassName());
         assertTrue(next.getBooleanExtra("updateCredential",false));
         assertEquals(MISSING,vault.status(web));
     }
@@ -164,7 +165,8 @@ public class DesktopCredentialSettingsActivityTest {
         view("retry_WEBRTC").performClick();
         Intent next = shadowOf(activity).getNextStartedActivity();
         assertFalse(next.getBooleanExtra("updateCredential",false));
-        assertEquals(DesktopActivity.class.getName(),next.getComponent().getClassName());
+        assertEquals("WEBRTC", next.getStringExtra("transport"));
+        assertEquals(RemoteDesktopActivity.class.getName(),next.getComponent().getClassName());
         assertEquals(VALID,vault.status(web));
         fixture.seed(web);
     }

@@ -104,6 +104,10 @@ public final class CredentialFixture {
         confirmation.finish(DesktopCredentialUnlock.Failure.CANCELLED);
     }
 
+    public void resetPhoneKey() {
+        assertTrue(vault.resetDeviceKey(() -> {}));
+    }
+
     public void confirm() {
         assertNotNull(confirmation);
         confirmation.finish(null);

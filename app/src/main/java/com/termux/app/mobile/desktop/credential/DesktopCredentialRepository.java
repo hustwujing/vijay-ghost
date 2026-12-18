@@ -37,6 +37,7 @@ public final class DesktopCredentialRepository {
         private final Map<DesktopCredentialType, Outage> outages = new EnumMap<>(DesktopCredentialType.class);
         private final Set<DesktopCredentialType> resetting = EnumSet.noneOf(DesktopCredentialType.class);
         private final Map<String, Long> slotGenerations = new ConcurrentHashMap<>();
+        private final Map<String, Long> revisions = new ConcurrentHashMap<>();
         private final AtomicLongArray generations = new AtomicLongArray(DesktopCredentialType.values().length);
     }
 
@@ -124,6 +125,7 @@ public final class DesktopCredentialRepository {
         synchronized (guard) {
             if (recoveryRequired() || blocked(scope.type()) || !matches(scope, expected)) return;
             if (failure instanceof DesktopCredentialCrypto.SharedKeyException) {
+                guard.generations.incrementAndGet(scope.type().ordinal());
                 commit(Collections.singletonMap(shared(scope.type()), "BROKEN"));
             } else if (failure instanceof DesktopCredentialCrypto.UnavailableException) {
                 // Retry hint only. Never persist or use it to change credential eligibility.
@@ -153,7 +155,10 @@ public final class DesktopCredentialRepository {
                 if (!diagnosis.advancedReset || !current.advancedReset) return false;
             } else if (diagnosis.recovery == Recovery.NONE || current.recovery != diagnosis.recovery) return false;
             if (!token.consumeForReset(owner, id)) return false;
-            if (diagnosis.recovery == Recovery.RECORD) return clear(scope.storageKey());
+            if (diagnosis.recovery == Recovery.RECORD) {
+                invalidate(scope.generationKey());
+                return clear(scope.storageKey());
+            }
 
             // Never compensate destructive writes. Failed commits may already be
             // visible in memory. Keep this type blocked until the final durable removal.
@@ -197,17 +202,29 @@ public final class DesktopCredentialRepository {
         }
     }
 
+    // Capture on the caller thread, before even an empty slot can sit in the worker queue.
+    // Reads here and at the SSH boundary must never wait on a Keystore or disk operation.
+    BooleanSupplier attempt(DesktopCredentialScope scope) {
+        int type = scope.type().ordinal();
+        String key = scope.generationKey();
+        long reset = guard.generations.get(type);
+        long identity = guard.slotGenerations.getOrDefault(key, 0L);
+        return () -> reset == guard.generations.get(type) &&
+            identity == guard.slotGenerations.getOrDefault(key, 0L);
+    }
+
     // Compare the entire slot on completion. A different auth scheme shares the same
     // storage key, and a late protocol result must not replace or stale another attempt.
     static final class Snapshot {
         final DesktopCredentialStatus status;
-        private final long generation, slotGeneration;
+        private final BooleanSupplier attempt;
+        private final long revision;
         private final String value;
         private final String ciphertext;
 
-        Snapshot(String value, Record record, long generation, long slotGeneration) {
-            this.slotGeneration = slotGeneration;
-            this.generation = generation;
+        Snapshot(String value, Record record, BooleanSupplier attempt, long revision) {
+            this.attempt = attempt;
+            this.revision = revision;
             this.value = value;
             status = record == null ? MISSING : record.status;
             ciphertext = record == null ? null : record.ciphertext;
@@ -218,15 +235,15 @@ public final class DesktopCredentialRepository {
         synchronized (guard) {
             if (recoveryRequired()) return null;
             String value = persistence.get(scope.storageKey());
-            return new Snapshot(value, read(scope), guard.generations.get(scope.type().ordinal()),
-                guard.slotGenerations.getOrDefault(scope.generationKey(), 0L));
+            return new Snapshot(value, read(scope), attempt(scope),
+                guard.revisions.getOrDefault(scope.storageKey(), 0L));
         }
     }
 
     // UI delivery must be able to observe revocation without waiting for vault I/O.
     boolean currentGeneration(DesktopCredentialScope scope, Snapshot snapshot) {
-        return snapshot.generation == guard.generations.get(scope.type().ordinal()) &&
-            snapshot.slotGeneration == guard.slotGenerations.getOrDefault(scope.generationKey(), 0L);
+        return snapshot.attempt.getAsBoolean() &&
+            snapshot.revision == guard.revisions.getOrDefault(scope.storageKey(), 0L);
     }
 
     private boolean matches(DesktopCredentialScope scope, Snapshot snapshot) {
@@ -316,6 +333,10 @@ public final class DesktopCredentialRepository {
 
     /** A device identity reset must never leave credentials eligible for automatic reuse. */
     public void resetDeviceKeyAsync(Runnable reset, Consumer<Boolean> done) {
+        // Revoke already issued attempts even if another vault operation blocks the worker.
+        for (DesktopCredentialType type : DesktopCredentialType.values()) {
+            guard.generations.incrementAndGet(type.ordinal());
+        }
         DesktopCredentialController.IO.execute(() -> done.accept(resetDeviceKey(reset)));
     }
 
@@ -515,6 +536,15 @@ public final class DesktopCredentialRepository {
         if (!recover()) return false;
         Map<String, String> previous = new HashMap<>();
         for (String key : changes.keySet()) previous.put(key, persistence.get(key));
+        // A queued retry may legitimately see the previous result before taking its
+        // snapshot. Only already captured snapshots depend on the record revision.
+        for (String key : changes.keySet()) {
+            if (key.startsWith("slot.")) guard.revisions.merge(key, 1L, Long::sum);
+            if (key.startsWith("damaged.slot.")) {
+                String slot = key.substring("damaged.".length());
+                if (!changes.containsKey(slot)) guard.revisions.merge(slot, 1L, Long::sum);
+            }
+        }
         if (tryCommit(changes)) return true;
         // SharedPreferences publishes changes to memory before reporting disk failure.
         // Keep the old snapshot visible even if compensation fails before changing memory.

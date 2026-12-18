@@ -36,7 +36,7 @@ function clearCredentials(){
   }
   rfb._rfbCredentials={};
 }
-let echo='', composing=false;
+let echo='', composing=false, paused=false;
 function resetEcho(mask=true){
   echo='';
   composing=false;
@@ -197,6 +197,26 @@ window.addEventListener('message',async event=>{
       if(data==='copied'){$('copy').textContent='已复制';return}
       if(ended)return;
       if(data==='dispose'){stop('CLOSED');return}
+      if(data==='pause-input'||data==='clear-input'){
+        paused=true;
+        if(!rfb.viewOnly){
+          rfb._keyboard.ungrab();
+          if(rfb._mouseButtonMask){
+            const {x=0,y=0}=rfb._mousePos;
+            rfb._handleMouseButton(x,y,0);
+          }
+          rfb._viewportDragging=false;
+          rfb.viewOnly=true;
+        }
+        $('input').blur();
+        resetEcho();
+        return;
+      }
+      if(data==='resume-input'){
+        paused=false;
+        rfb.viewOnly=readOnly;
+        return;
+      }
       if(data.startsWith('credential:')){
         const header='credential:'+scheme+':';
         attempt=data.slice(header.length,header.length+32);
@@ -243,7 +263,7 @@ window.addEventListener('message',async event=>{
     const input=$('input');
     // Retain only the current typing segment. Send edits once, after IME commit.
     const commit=()=>{
-      if(!live || ended || readOnly || composing)return;
+      if(!live || ended || readOnly || paused || composing)return;
       const before=Array.from(echo), after=Array.from(input.value);
       let prefix=0;
       while(prefix<before.length && before[prefix]===after[prefix])prefix++;
@@ -260,7 +280,7 @@ window.addEventListener('message',async event=>{
       if(input.value!==echo)input.value=echo;
     };
     const special=key=>{
-      if(!live || ended || readOnly || composing)return;
+      if(!live || ended || readOnly || paused || composing)return;
       if(key===0xff08){
         echo=Array.from(echo).slice(0,-1).join('');
         input.value=echo;

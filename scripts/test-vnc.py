@@ -187,6 +187,8 @@ def assert_result(page, expected):
 
 def connected(browser,mode,apple=False):
     page=viewer(browser,mode)
+    send(page,'pause-input')
+    wait(page,"rfb.viewOnly")
     if apple: apple_challenge(page)
     else: challenge(page)
     send(page,bytes(2))
@@ -199,6 +201,8 @@ def connected(browser,mode,apple=False):
     page.evaluate("rx.length=0")
     for i in range(0,len(FRAME),5000): send(page,FRAME[i:i+5000])
     wait(page,"rx.includes('live')")
+    send(page,'resume-input')
+    wait(page,"rfb.viewOnly" if mode=="view" else "!rfb.viewOnly")
     page.locator('#tools').wait_for(state="visible")
     assert page.locator('canvas').first.evaluate("e=>Array.from(e.getContext('2d').getImageData(10,10,1,1).data)")[:3]==[180,80,20]
     page.evaluate("rx.length=0")
@@ -229,6 +233,18 @@ def connected(browser,mode,apple=False):
         down=[int.from_bytes(s[4:8],'big') for s in packets if s[:2]==bytes([4,1])]
         assert down==[97,98,99,0xff08,0xff08,0x1004e2d,0xff0d],down
         field.fill('xyz')
+        send(page,'pause-input')
+        send(page,'clear-input')
+        wait(page,"rfb.viewOnly && !document.getElementById('input').value")
+        page.evaluate("rx.length=0")
+        page.locator('button[data-key="0xff0d"]').click()
+        page.mouse.click(195,394)
+        assert not page.evaluate("rx.some(x=>x.startsWith('b:') && [4,5].includes(atob(x.slice(2)).charCodeAt(0)))")
+        send(page,'resume-input')
+        wait(page,'!rfb.viewOnly')
+        page.mouse.click(195,394)
+        page.locator('button[data-key="0xff0d"]').click()
+        wait(page,"rx.some(x=>x.startsWith('b:') && atob(x.slice(2)).charCodeAt(0)==4)")
         page.locator('#keyboard').click()
         assert field.input_value()==''
     else:

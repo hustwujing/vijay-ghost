@@ -1,4 +1,4 @@
-package com.termux.app.mobile.runtime;
+package com.termux.app.mobile.desktop;
 
 import org.junit.Test;
 import org.junit.After;
@@ -37,17 +37,17 @@ import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=28,application=android.app.Application.class)
-public class VncActivityTest {
+public class VncTransportTest {
     @Test public void onlyApkAssetsAreServed() {
-        assertEquals("vnc/index.html",VncActivity.assetPath("https://vnc.invalid/"));
-        assertEquals("vnc/novnc/core/rfb.js",VncActivity.assetPath("https://vnc.invalid/novnc/core/rfb.js"));
+        assertEquals("vnc/index.html",VncTransport.assetPath("https://vnc.invalid/"));
+        assertEquals("vnc/novnc/core/rfb.js",VncTransport.assetPath("https://vnc.invalid/novnc/core/rfb.js"));
         for(String url:new String[]{"https://vnc.invalid.evil/a.js","https://vnc.invalid/../bad.js",
             "https://vnc.invalid/%2e%2e/a.js","file:///a.js","https://vnc.invalid/foo.json","https://example.org/"})
-            assertNull(VncActivity.assetPath(url));
+            assertNull(VncTransport.assetPath(url));
     }
 
     @Test public void tunnelIsBoundToTargetLoopbackWithoutServerExecution() {
-        ProcessBuilder builder=VncActivity.command(new File("/tmp/machine.conf"));
+        ProcessBuilder builder=VncTransport.command(new File("/tmp/machine.conf"));
         List<String> args=builder.command();
         assertEquals("127.0.0.1:5900",args.get(args.indexOf("-W")+1));
         assertEquals("target",args.get(args.size()-1));
@@ -57,11 +57,11 @@ public class VncActivityTest {
     }
 
     @Test public void diagnosticsDistinguishSshAndScreenSharing() {
-        assertEquals("POLICY",VncActivity.classify("open failed: administratively prohibited"));
-        assertEquals("SERVICE",VncActivity.classify("connect failed: Connection refused"));
-        assertEquals("KEY",VncActivity.classify("Permission denied (publickey)"));
-        assertEquals("HOST",VncActivity.classify("Host key verification failed."));
-        assertNull(VncActivity.classify("unrecognized diagnostic"));
+        assertEquals(DesktopSshDiagnostic.POLICY,DesktopSshDiagnostic.classify("open failed: administratively prohibited"));
+        assertEquals(DesktopSshDiagnostic.SERVICE,DesktopSshDiagnostic.classify("connect failed: Connection refused"));
+        assertEquals(DesktopSshDiagnostic.KEY,DesktopSshDiagnostic.classify("Permission denied (publickey)"));
+        assertEquals(DesktopSshDiagnostic.HOST,DesktopSshDiagnostic.classify("Host key verification failed."));
+        assertNull(DesktopSshDiagnostic.classify("unrecognized diagnostic"));
     }
 
     private static final ConnectionShortcut MACHINE = new ConnectionShortcut("office","Office","host","tester");
@@ -70,21 +70,27 @@ public class VncActivityTest {
     private static final DesktopCredentialScope VNC = DesktopCredentialScope.from(
         MACHINE, DesktopCredentialType.MAC_LOGIN, DesktopCredentialScope.MacAuth.VNC);
 
-    private ActivityController<VncActivity> owner;
+    private ActivityController<RemoteDesktopActivity> owner;
+    private VncTransport transport;
+    private Object session;
+    private android.webkit.WebMessagePort.WebMessageCallback callback;
     private CredentialFixture fixture;
     private RoboWebMessagePort[] ports;
 
     private void open() {
         Context context = RuntimeEnvironment.getApplication();
         new ConnectionShortcutRepository(context).save(MACHINE);
-        owner = Robolectric.buildActivity(VncActivity.class,
-            new Intent(context,VncActivity.class).putExtra("shortcut",MACHINE.getId())).setup();
-        VncActivity activity = owner.get();
-        fixture = new CredentialFixture(activity);
-        ReflectionHelpers.setField(activity, "credentials", fixture.controller);
+        owner = Robolectric.buildActivity(RemoteDesktopActivity.class,
+            new Intent(context,RemoteDesktopActivity.class).putExtra("transport","VNC").putExtra("shortcut",MACHINE.getId())).setup();
+        session = ReflectionHelpers.getField(owner.get(), "current");
+        transport = ReflectionHelpers.getField(owner.get(), "transport");
+        VncTransport activity = transport;
+        fixture = new CredentialFixture(owner.get());
+        ReflectionHelpers.setField(session, "credentials", fixture.controller);
         WebView view = ReflectionHelpers.getField(activity, "viewer");
-        view.getWebViewClient().onPageFinished(view, VncActivity.ORIGIN);
+        view.getWebViewClient().onPageFinished(view, VncTransport.ORIGIN);
         ports = shadowOf(view).getCreatedPorts().get(0);
+        callback = ports[0].getWebMessageCallback();
         ReflectionHelpers.setField(activity, "started", true);
     }
 
@@ -93,7 +99,7 @@ public class VncActivityTest {
     }
 
     private void send(String message) {
-        ports[0].getWebMessageCallback().onMessage(ports[0], new WebMessage(message));
+        callback.onMessage(ports[0], new WebMessage(message));
     }
 
     private String attempt() {
@@ -110,7 +116,7 @@ public class VncActivityTest {
 
     private void flushResponse() {
         response();
-        try { owner.get().writeNext(new ByteArrayOutputStream()); }
+        try { transport.writeNext(new ByteArrayOutputStream()); }
         catch (Exception unexpected) { throw new AssertionError(unexpected); }
         shadowOf(android.os.Looper.getMainLooper()).idle();
         assertTrue(ports[1].getReceivedMessages().contains("auth-sent:" + attempt()));
@@ -221,9 +227,9 @@ public class VncActivityTest {
         send("credential-request:VNC");
         fixture.confirm();
         flushResponse();
-        java.util.concurrent.Semaphore window = ReflectionHelpers.getField(owner.get(), "window");
+        java.util.concurrent.Semaphore window = ReflectionHelpers.getField(transport, "window");
         window.acquireUninterruptibly();
-        ReflectionHelpers.callInstanceMethod(owner.get(), "error",
+        ReflectionHelpers.callInstanceMethod(transport, "error",
             ReflectionHelpers.ClassParameter.from(String.class, "CLOSED"));
         shadowOf(android.os.Looper.getMainLooper()).idle();
         assertEquals(VALID, fixture.vault.status(VNC));
@@ -231,7 +237,7 @@ public class VncActivityTest {
         send("credential-rejected:" + attempt());
         send("ack");
         assertEquals(NEEDS_UPDATE, fixture.vault.status(VNC));
-        assertTrue((boolean)ReflectionHelpers.getField(owner.get(), "closed"));
+        assertTrue((boolean)ReflectionHelpers.getField(transport, "closed"));
     }
 
     @Test public void disconnectDoesNotStaleAnIndependentPassword() {
@@ -311,7 +317,7 @@ public class VncActivityTest {
         enterManual();
         fixture.confirm();
         flushResponse();
-        DesktopCredentialLease lease = ReflectionHelpers.getField(owner.get(), "password");
+        DesktopCredentialLease lease = ReflectionHelpers.getField(transport, "password");
         char[] owned = ReflectionHelpers.getField(lease, "password");
         owner.pause();
         assertTrue(java.util.Arrays.equals(owned, new char[owned.length]));
@@ -341,7 +347,7 @@ public class VncActivityTest {
             open();
             send("credential-request:ARD");
             View form = prompt();
-            DesktopCredentialPrompt prompt = ReflectionHelpers.getField(owner.get(), "prompt");
+            DesktopCredentialPrompt prompt = ReflectionHelpers.getField(session, "prompt");
             EditText password = form.findViewWithTag("desktop_password");
             password.append("sample");
             android.text.Editable previous = password.getText();
@@ -397,7 +403,7 @@ public class VncActivityTest {
         assertTrue(context.getSharedPreferences("desktop_credentials", Context.MODE_PRIVATE).getAll().isEmpty());
         assertFalse(org.robolectric.shadows.ShadowLog.getLogs().stream()
             .anyMatch(log -> log.msg != null && log.msg.contains(marker)));
-        WebView view = ReflectionHelpers.getField(owner.get(), "viewer");
+        WebView view = ReflectionHelpers.getField(transport, "viewer");
         assertFalse(view.getSettings().getDomStorageEnabled());
         assertFalse(view.isSaveEnabled());
         assertFalse(view.getUrl().contains(marker));
@@ -463,7 +469,7 @@ public class VncActivityTest {
                     response();
                     ProofOutput out = new ProofOutput(flush);
                     out.fail = failure;
-                    VncActivity activity = owner.get();
+                    VncTransport activity = transport;
                     FutureTask<Boolean> task = new FutureTask<>(() -> {
                         try { activity.writeNext(out); return true; }
                         catch (IOException failed) { return false; }
@@ -493,7 +499,7 @@ public class VncActivityTest {
     @Test public void delayedChunkReadBeforeFlushKeepsItsOriginalGeneration() throws Exception {
         for (DesktopCredentialScope target : new DesktopCredentialScope[]{ARD,VNC}) {
             begin(target);
-            VncActivity activity = owner.get();
+            VncTransport activity = transport;
             CountDownLatch queued = new CountDownLatch(1), resume = new CountDownLatch(1);
             ReflectionHelpers.setField(activity,"window",new java.util.concurrent.Semaphore(8) {
                 @Override public void acquire() throws InterruptedException {
@@ -520,5 +526,98 @@ public class VncActivityTest {
             owner.close();
             owner = null;
         }
+    }
+
+    @Test public void editOrResetAfterPageDeliveryPreventsQueueAndWrite() throws Exception {
+        for (DesktopCredentialScope target : new DesktopCredentialScope[]{ARD, VNC}) {
+            for (boolean reset : new boolean[]{false, true}) {
+                for (boolean queued : new boolean[]{false, true}) {
+                    begin(target);
+                    VncTransport activity = transport;
+                    DesktopCredentialLease lease = ReflectionHelpers.getField(activity, "password");
+                    java.util.Queue<?> queue = ReflectionHelpers.getField(activity, "outgoing");
+                    if (queued) response();
+                    if (reset) fixture.resetPhoneKey();
+                    else assertTrue(fixture.vault.onShortcutChanged(MACHINE,
+                        new ConnectionShortcut("office","Office","new","tester")));
+                    if (queued) {
+                        byte[] owned = ReflectionHelpers.getField(queue.element(), "bytes");
+                        ByteArrayOutputStream out = new ByteArrayOutputStream();
+                        activity.writeNext(out);
+                        assertEquals(0, out.size());
+                        assertArrayEquals(new byte[owned.length], owned);
+                    } else response();
+                    assertTrue(queue.isEmpty());
+                    assertThrows(IllegalStateException.class, lease::copy);
+                    shadowOf(android.os.Looper.getMainLooper()).idle();
+                    assertFalse(ports[1].getReceivedMessages().contains("auth-sent:" + attempt()));
+                    owner.close();
+                    owner = null;
+                    fixture.vault.delete(target);
+                }
+            }
+        }
+    }
+
+    @Test public void phoneResetDuringFlushCannotAcknowledgeVncProof() throws Exception {
+        begin(ARD);
+        response();
+        transport.writeNext(new ByteArrayOutputStream() {
+            @Override public void flush() { fixture.resetPhoneKey(); }
+        });
+        shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertFalse(ports[1].getReceivedMessages().contains("auth-sent:" + attempt()));
+        send("credential-accepted:" + attempt());
+        assertEquals(NEEDS_UPDATE, fixture.vault.status(ARD));
+    }
+
+    @Test public void editDuringVncWriteStopsBeforeFlushAndWipesBuffer() throws Exception {
+        begin(ARD);
+        response();
+        java.util.Queue<?> frames = ReflectionHelpers.getField(transport, "outgoing");
+        byte[] bytes = ReflectionHelpers.getField(frames.element(), "bytes");
+        transport.writeNext(new ByteArrayOutputStream() {
+            @Override public void write(byte[] bytes) {
+                assertTrue(fixture.vault.onShortcutChanged(MACHINE,
+                    new ConnectionShortcut("office","Office","host","other")));
+            }
+            @Override public void flush() { fail("revoked response flushed"); }
+        });
+        assertArrayEquals(new byte[bytes.length], bytes);
+        shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertFalse(ports[1].getReceivedMessages().contains("auth-sent:" + attempt()));
+    }
+
+    @Test public void unrelatedAccountChangeDoesNotInterruptIndependentVnc() {
+        begin(VNC);
+        assertTrue(fixture.vault.onShortcutChanged(MACHINE,
+            new ConnectionShortcut("office","Office","host","other")));
+        flushResponse();
+        send("credential-accepted:" + attempt());
+        send("live");
+        owner.pause().resume();
+        List<String> messages = ports[1].getReceivedMessages();
+        assertEquals(List.of("pause-input", "clear-input", "resume-input"),
+            messages.subList(messages.size() - 3, messages.size()));
+        assertEquals(VALID, fixture.vault.status(VNC));
+    }
+
+    @Test public void errorPageRetryRetiresThePortAndKeepsTheSameActivity() {
+        open();
+        send("stop");
+        send("retry");
+        assertTrue(ports[0].isClosed());
+        assertNotSame(transport, ReflectionHelpers.getField(owner.get(), "transport"));
+        send("exit");
+        assertFalse(owner.get().isFinishing());
+        assertNull(shadowOf(owner.get()).getNextStartedActivity());
+    }
+
+    @Test public void untaggedDataCannotBypassRevocationDuringAuthentication() {
+        begin(ARD);
+        fixture.resetPhoneKey();
+        send("b:AQIDBA==");
+        java.util.Queue<?> frames = ReflectionHelpers.getField(transport, "outgoing");
+        assertTrue(frames.isEmpty());
     }
 }

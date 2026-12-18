@@ -1,9 +1,8 @@
-package com.termux.app.mobile.runtime;
+package com.termux.app.mobile.desktop;
 
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
-import android.content.Intent;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -12,10 +11,13 @@ import android.view.Gravity;
 import android.view.View;
 import android.webkit.WebView;
 import android.widget.*;
+
 import com.termux.app.mobile.runtime.DesktopStatusProtocol.Failure;
 import com.termux.app.mobile.runtime.DesktopStatusProtocol.Stage;
+
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 /** Only confirmed milestones become green. Never include SSH output or SDP in a report. */
 final class DesktopProgress extends ScrollView {
@@ -31,31 +33,12 @@ final class DesktopProgress extends ScrollView {
         Step(String label, String hint) {this.label=label; this.hint=hint;}
     }
 
-    private enum Recovery {
+    enum Recovery {
         RETRY("重新连接"), PASSWORD("重新输入连接密码"), VIEW_ONLY("改为仅查看"),
         VNC_LOGIN("使用 VNC 登录 Mac"), COMPATIBLE("改用兼容连接");
 
         final String label;
         Recovery(String label) { this.label=label; }
-
-        void perform(Activity activity) {
-            switch (this) {
-                case VNC_LOGIN:
-                case COMPATIBLE:
-                    Intent target = new Intent(activity, VncActivity.class)
-                        .putExtra("shortcut", activity.getIntent().getStringExtra("shortcut"))
-                        .putExtra("control", activity.getIntent().getBooleanExtra("control", false));
-                    activity.startActivity(target);
-                    activity.finish();
-                    break;
-                case VIEW_ONLY:
-                    activity.getIntent().putExtra("control", false);
-                    activity.recreate();
-                    break;
-                default:
-                    activity.recreate();
-            }
-        }
     }
     private static final int GREEN=0xff62deb1, BLUE=0xff86c1ff, DIM=0xff92a5bd, WHITE=0xffeff5ff, RED=0xffff9e87;
     private final long started=SystemClock.elapsedRealtime();
@@ -65,8 +48,11 @@ final class DesktopProgress extends ScrollView {
     private String report;
     Step current=Step.SSH;
 
-    DesktopProgress(Activity host, boolean control) {
+    private final Consumer<Recovery> recover;
+
+    DesktopProgress(Activity host, boolean control, Consumer<Recovery> recover) {
         super(host);
+        this.recover = recover;
         Arrays.fill(times, -1);
         setBackgroundColor(0xff0b1018);
         setFillViewport(true);
@@ -283,7 +269,7 @@ final class DesktopProgress extends ScrollView {
             cm.setPrimaryClip(ClipData.newPlainText("远程桌面诊断",report));
             ((Button)v).setText("已复制");
         });
-        if (recovery != null) button(recovery.label, true, v -> recovery.perform(activity));
+        if (recovery != null) button(recovery.label, true, v -> recover.accept(recovery));
         setVisibility(View.VISIBLE);
         bringToFront();
     }

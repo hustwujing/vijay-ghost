@@ -328,8 +328,8 @@ public final class MobileRelayActivity extends AppCompatActivity {
     }
 
     private void openDesktop(ConnectionShortcut shortcut, boolean control, boolean vnc) {
-        Intent intent = new Intent(this, vnc ? com.termux.app.mobile.runtime.VncActivity.class
-            : com.termux.app.mobile.runtime.DesktopActivity.class);
+        Intent intent = new Intent(this, com.termux.app.mobile.desktop.RemoteDesktopActivity.class);
+        intent.putExtra("transport", vnc ? "VNC" : "WEBRTC");
         intent.putExtra("shortcut", shortcut.getId());
         intent.putExtra("control", control);
         startActivity(intent);

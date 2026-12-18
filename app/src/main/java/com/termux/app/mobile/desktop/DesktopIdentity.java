@@ -1,4 +1,4 @@
-package com.termux.app.mobile.runtime;
+package com.termux.app.mobile.desktop;
 
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
@@ -16,8 +16,9 @@ import javax.crypto.spec.SecretKeySpec;
 /** Device consent and knowledge of the connection password are checked independently. */
 final class DesktopIdentity {
     static final class Proof {
-        final String code, response;
-        Proof(String code,String response) {this.code=code; this.response=response;}
+        final String code;
+        final byte[] response;
+        Proof(String code,byte[] response) {this.code=code; this.response=response;}
     }
 
     static Proof sign(String target,String challenge,boolean control,char[] password) throws Exception {
@@ -46,8 +47,19 @@ final class DesktopIdentity {
         signer.initSign((PrivateKey)store.getKey(alias,null));
         signer.update(message);
         byte[] proof=passwordProof(password,salt,message);
-        return new Proof(code,publicKey+" "+Base64.encodeToString(signer.sign(),Base64.NO_WRAP)
-            +" "+Base64.encodeToString(proof,Base64.NO_WRAP));
+        byte[] encoded = null;
+        try {
+            byte[] prefix = (publicKey + " " + Base64.encodeToString(signer.sign(), Base64.NO_WRAP) + " ")
+                .getBytes(StandardCharsets.US_ASCII);
+            encoded = Base64.encode(proof, Base64.NO_WRAP);
+            byte[] response = Arrays.copyOf(prefix, prefix.length + encoded.length + 1);
+            System.arraycopy(encoded, 0, response, prefix.length, encoded.length);
+            response[response.length - 1] = '\n';
+            return new Proof(code, response);
+        } finally {
+            Arrays.fill(proof, (byte) 0);
+            if (encoded != null) Arrays.fill(encoded, (byte) 0);
+        }
     }
 
     static byte[] passwordProof(char[] password,byte[] salt,byte[] message) throws Exception {

@@ -14,8 +14,7 @@ import com.termux.R;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialRepository.Diagnosis;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialRepository.Recovery;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialScope.MacAuth;
-import com.termux.app.mobile.runtime.DesktopActivity;
-import com.termux.app.mobile.runtime.VncActivity;
+import com.termux.app.mobile.desktop.RemoteDesktopActivity;
 import com.termux.app.mobile.shortcut.ConnectionShortcut;
 import com.termux.app.mobile.shortcut.ConnectionShortcutRepository;
 
@@ -138,7 +137,7 @@ public final class DesktopCredentialSettingsActivity extends Activity {
             Button retry = button(this, "重试连接", true);
             retry.setTag("retry_" + type);
             retry.setOnClickListener(v -> {
-                if (!busy) startActivity(new Intent(this, mac ? VncActivity.class : DesktopActivity.class)
+                if (!busy) startActivity(new Intent(this, RemoteDesktopActivity.class).putExtra("transport", mac ? "VNC" : "WEBRTC")
                     .putExtra("shortcut", machine.getId()).putExtra("control", false));
             });
             row.addView(retry);
@@ -152,7 +151,7 @@ public final class DesktopCredentialSettingsActivity extends Activity {
             if (busy || !action.isEnabled()) return;
             if (reset) confirmReset(state, label, false);
             else {
-                Intent intent = new Intent(this, mac ? VncActivity.class : DesktopActivity.class)
+                Intent intent = new Intent(this, RemoteDesktopActivity.class).putExtra("transport", mac ? "VNC" : "WEBRTC")
                     .putExtra("shortcut", machine.getId()).putExtra("control", false)
                     .putExtra("updateCredential", true);
                 if (mac && !missing) intent.putExtra("credentialAuth", auth.name());

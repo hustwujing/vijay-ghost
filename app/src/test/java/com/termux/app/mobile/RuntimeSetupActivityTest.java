@@ -53,7 +53,8 @@ public class RuntimeSetupActivityTest {
         panel.findViewWithTag("desktop_view").performClick();
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         android.content.Intent request=Shadows.shadowOf(lifecycle.get()).getNextStartedActivity();
-        Assert.assertEquals(com.termux.app.mobile.runtime.VncActivity.class.getName(), request.getComponent().getClassName());
+        Assert.assertEquals("VNC", request.getStringExtra("transport"));
+        Assert.assertEquals(com.termux.app.mobile.desktop.RemoteDesktopActivity.class.getName(), request.getComponent().getClassName());
         Assert.assertEquals("mac",request.getStringExtra("shortcut"));
         Assert.assertFalse(request.getBooleanExtra("control",true));
         root.findViewWithTag("desktop_mac").performClick();
@@ -61,7 +62,8 @@ public class RuntimeSetupActivityTest {
         panel.findViewWithTag("method_webrtc").performClick();
         panel.findViewWithTag("desktop_control").performClick();
         request=Shadows.shadowOf(lifecycle.get()).getNextStartedActivity();
-        Assert.assertEquals(com.termux.app.mobile.runtime.DesktopActivity.class.getName(), request.getComponent().getClassName());
+        Assert.assertEquals("WEBRTC", request.getStringExtra("transport"));
+        Assert.assertEquals(com.termux.app.mobile.desktop.RemoteDesktopActivity.class.getName(), request.getComponent().getClassName());
         Assert.assertTrue(request.getBooleanExtra("control",false));
     }
 

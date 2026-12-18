@@ -1,6 +1,7 @@
 package com.termux.app.mobile.desktop.credential;
 
 import android.app.Activity;
+import com.termux.app.mobile.shortcut.ConnectionShortcut;
 import android.app.KeyguardManager;
 import android.security.keystore.UserNotAuthenticatedException;
 
@@ -414,5 +415,101 @@ public class DesktopCredentialControllerTest {
         request(WEB);
         assertNotNull(entry);
         assertTrue(update);
+    }
+
+    private final ConnectionShortcut machine = new ConnectionShortcut("home", "Home", "host", "user");
+    private final ConnectionShortcut edited = new ConnectionShortcut("home", "Home", "new", "user");
+
+    @Test public void queuedFirstSaveCannotCrossMachineChangeOrResetEvenWhenSlotWasEmpty() {
+        for (DesktopCredentialScope scope : new DesktopCredentialScope[]{WEB, ARD, VNC}) {
+            for (String operation : new String[]{"edit", "delete", "reset"}) {
+                java.util.Queue<Runnable> work = new java.util.ArrayDeque<>();
+                controller = new DesktopCredentialController(owner, vault, new DesktopCredentialUnlock(),
+                    work::add, failure -> fail("write"));
+                problem = null;
+                controller.request(scope, SESSION, (status, submit) -> prompts++, (value, save, failure) -> {
+                    assertNull(value);
+                    problem = failure;
+                });
+                DesktopCredentialRepository other = new DesktopCredentialRepository(store, cipher);
+                if (operation.equals("edit")) {
+                    assertTrue(other.onShortcutChanged(machine, edited));
+                    assertTrue(other.onShortcutChanged(edited, machine));
+                } else if (operation.equals("delete")) assertTrue(other.onShortcutDeleted(machine));
+                else assertTrue(other.resetDeviceKey(() -> {}));
+                work.remove().run();
+                assertEquals(0, prompts);
+                assertEquals(Failure.CANCELLED, problem);
+                assertEquals(MISSING, vault.status(scope));
+            }
+        }
+    }
+
+    @Test public void unrelatedMachineAndUsernameChangesLeaveIndependentAttemptsUsable() {
+        DesktopCredentialRepository other = new DesktopCredentialRepository(store, cipher);
+        for (DesktopCredentialScope scope : new DesktopCredentialScope[]{WEB, VNC}) {
+            request(scope);
+            char[] typed = {'x'};
+            entry.submit(typed, false);
+            assertTrue(other.onShortcutDeleted(new ConnectionShortcut("else", "Else", "host", "user")));
+            assertTrue(other.onShortcutChanged(machine, new ConnectionShortcut("home", "Home", "host", "other")));
+            char[] copy = lease.copy();
+            assertArrayEquals(new char[]{'x'}, copy);
+            Arrays.fill(copy, '\0');
+            controller.close();
+            assertWiped(typed);
+        }
+    }
+
+    @Test public void deliveredSavedAndManualLeasesRevokeAcrossRepositoryInstances() {
+        DesktopCredentialRepository other = new DesktopCredentialRepository(store, cipher);
+        for (DesktopCredentialScope scope : new DesktopCredentialScope[]{WEB, ARD, VNC}) {
+            for (boolean saved : new boolean[]{false, true}) {
+                for (boolean edit : new boolean[]{false, true}) {
+                    if (saved) seed(scope);
+                    request(scope);
+                    char[] typed = {'x'};
+                    if (!saved) entry.submit(typed, false);
+                    if (unlock != null) unlock.finish(null);
+                    assertNotNull(lease);
+                    if (edit) assertTrue(other.onShortcutChanged(machine, edited));
+                    else assertTrue(other.resetDeviceKey(() -> {}));
+                    assertThrows(IllegalStateException.class, lease::copy);
+                    assertWiped(saved ? cipher.decrypted : typed);
+                    controller.close();
+                    assertTrue(other.delete(scope));
+                }
+            }
+        }
+    }
+
+    @Test public void changedSlotWhileWaitingForUiCancelsDecryptedDelivery() throws Exception {
+        Thread worker = new Thread(queueWebDecryption());
+        worker.start();
+        worker.join(5000);
+        seed(WEB);
+        shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertNull(lease);
+        assertWiped(cipher.decrypted);
+        assertEquals(Failure.CANCELLED, problem);
+    }
+
+    @Test public void confirmedPhoneKeyResetRevokesImmediatelyEvenWithBlockedWorker() throws Exception {
+        seed(WEB);
+        request(WEB);
+        java.util.concurrent.CountDownLatch blocked = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        DesktopCredentialController.IO.execute(() -> {
+            try { blocked.await(5, java.util.concurrent.TimeUnit.SECONDS); }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+        });
+        try {
+            new DesktopCredentialRepository(store, cipher).resetDeviceKeyAsync(() -> {}, ok -> done.countDown());
+            assertThrows(IllegalStateException.class, lease::copy);
+            assertWiped(cipher.decrypted);
+        } finally { blocked.countDown(); }
+        assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS));
+        assertEquals(NEEDS_UPDATE, vault.status(WEB));
+        controller.close();
     }
 }

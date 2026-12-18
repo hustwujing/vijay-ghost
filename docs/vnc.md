@@ -2,7 +2,7 @@
 
 ## 数据路径
 
-`VncActivity` 仅接收已保存的普通 SSH 机器 ID。配置文件与终端共用，连接强制校验主机密钥，禁止交互式 SSH 密码登录。目标固定为 Mac 回环地址的 5900 端口。SSH 命令只申请标准输入输出转发，不执行远端桌面脚本，也不在手机上启动 TCP 或 HTTP 监听。
+`RemoteDesktopActivity` 仅接受已保存的普通 SSH 机器 ID，并在兼容连接时使用 `VncTransport`。配置文件与终端共用，连接强制校验主机密钥，禁止交互式 SSH 密码登录。目标固定为 Mac 回环地址的 5900 端口。SSH 命令只申请标准输入输出转发，不执行远端桌面脚本，也不在手机上启动 TCP 或 HTTP 监听。
 
 查看器由 APK 通过虚拟 HTTPS 来源 `https://vnc.invalid/` 加载，拒绝其他页面和外部资源。Android WebMessagePort 传递二进制流的 Base64 编码，最多同时等待 8 个 32 KiB 数据块。SSH 标准错误单独处理，只映射到固定错误码。WebView 禁用文件访问、保存表单及自动填充，页面不写入浏览器存储。
 
@@ -23,7 +23,7 @@
 ## 测试
 
 ```sh
-./gradlew :app:testDebugUnitTest --tests '*VncActivityTest' --tests '*RuntimeSetupActivityTest'
+./gradlew :app:testDebugUnitTest --tests '*VncTransportTest' --tests '*RemoteDesktopActivityTest' --tests '*RuntimeSetupActivityTest'
 python3 scripts/test-vnc.py
 uv run --python 3.12 scripts/test-vnc-transport.py
 ```

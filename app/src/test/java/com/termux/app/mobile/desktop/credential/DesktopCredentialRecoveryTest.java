@@ -400,4 +400,17 @@ public class DesktopCredentialRecoveryTest {
             return true;
         }
     }
+
+    @Test public void singleRecordResetRevokesRequestBeforeItTakesTheWorkerSnapshot() {
+        store.values.put(web.storageKey(),web.id() + ":broken");
+        java.util.Queue<Runnable> work = new java.util.ArrayDeque<>();
+        DesktopCredentialController controller = new DesktopCredentialController(owner, vault, new DesktopCredentialUnlock(),
+            work::add, failure -> fail("unexpected write"));
+        java.util.List<DesktopCredentialController.Failure> results = new java.util.ArrayList<>();
+        controller.request(web, id, (status, entry) -> fail("reset preceded snapshot"),
+            (lease, save, failure) -> results.add(failure));
+        assertTrue(reset());
+        work.remove().run();
+        assertEquals(java.util.List.of(DesktopCredentialController.Failure.CANCELLED), results);
+    }
 }

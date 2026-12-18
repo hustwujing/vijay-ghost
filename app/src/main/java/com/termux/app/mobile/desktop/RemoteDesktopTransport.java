@@ -1,0 +1,32 @@
+package com.termux.app.mobile.desktop;
+
+import android.view.View;
+
+import com.termux.app.mobile.desktop.credential.DesktopCredentialController;
+import com.termux.app.mobile.desktop.credential.DesktopCredentialLease;
+import com.termux.app.mobile.desktop.credential.DesktopCredentialScope.MacAuth;
+import com.termux.app.mobile.runtime.DesktopStatusProtocol.Failure;
+
+/** One UI-thread transport generation. No protocol strings or remote messages cross this boundary. */
+interface RemoteDesktopTransport extends AutoCloseable {
+    enum Event { CONNECTING, AUTH_REQUIRED, AUTHENTICATED, DESKTOP_READY, FIRST_FRAME, LIVE, FAILED, CLOSED }
+
+    interface CredentialReady {
+        void ready(DesktopCredentialLease lease, String username, DesktopCredentialController.Failure failure);
+    }
+
+    interface Listener {
+        void onEvent(long generation, Event event, Failure failure);
+        void requestCredential(long generation, String attempt, MacAuth auth, CredentialReady callback);
+        boolean credentialResult(long generation, DesktopCredentialLease lease, boolean accepted);
+    }
+
+    View view();
+    void start(Listener listener);
+    void setInputEnabled(boolean enabled);
+    void clearInputState();
+    @Override void close();
+
+    /** The VNC error page can still offer diagnostics after all session resources are closed. */
+    default void detach() {}
+}

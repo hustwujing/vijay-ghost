@@ -18,10 +18,21 @@ public final class DesktopCredentialLease implements AutoCloseable {
         this.valid = Objects.requireNonNull(valid);
     }
 
+    synchronized void restrict(BooleanSupplier current) {
+        if (password == null) return;
+        BooleanSupplier original = valid;
+        valid = () -> original.getAsBoolean() && current.getAsBoolean();
+    }
+
+    /** Check again immediately before sending any response derived from a previous copy. */
+    public synchronized boolean isCurrent() {
+        if (password != null && !valid.getAsBoolean()) close();
+        return password != null;
+    }
+
     /** The caller owns this copy and must zero it in a finally block. */
     public synchronized char[] copy() {
-        if (password != null && !valid.getAsBoolean()) close();
-        if (password == null) throw new IllegalStateException("Closed credential lease");
+        if (!isCurrent()) throw new IllegalStateException("Closed credential lease");
         return password.clone();
     }
 

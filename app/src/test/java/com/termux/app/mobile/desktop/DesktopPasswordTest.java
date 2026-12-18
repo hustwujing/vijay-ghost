@@ -1,4 +1,4 @@
-package com.termux.app.mobile.runtime;
+package com.termux.app.mobile.desktop;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;

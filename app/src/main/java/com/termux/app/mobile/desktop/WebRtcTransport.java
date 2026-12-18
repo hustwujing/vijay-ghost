@@ -1,74 +1,77 @@
-package com.termux.app.mobile.runtime;
+package com.termux.app.mobile.desktop;
 
 import android.app.Activity;
-import android.os.Bundle;
-import android.widget.Toast;
-import com.termux.app.mobile.desktop.credential.DesktopCredentialController;
-import com.termux.app.mobile.desktop.credential.DesktopCredentialLease;
-import com.termux.app.mobile.desktop.credential.DesktopCredentialScope;
-import com.termux.app.mobile.desktop.credential.DesktopCredentialType;
-import com.termux.app.mobile.sshkey.DeviceSshKeyManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Base64;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowManager;
 import android.webkit.*;
 import android.widget.FrameLayout;
-import com.termux.app.mobile.runtime.DesktopProgress.Step;
-import com.termux.app.mobile.runtime.DesktopStatusProtocol.Event;
-import com.termux.app.mobile.runtime.DesktopStatusProtocol.Failure;
-import com.termux.app.mobile.runtime.DesktopStatusProtocol.Stage;
 
 import com.termux.app.mobile.OnboardingState;
 import com.termux.app.mobile.OnboardingStateRepository;
+import com.termux.app.mobile.desktop.DesktopProgress.Step;
+import com.termux.app.mobile.desktop.credential.DesktopCredentialController;
+import com.termux.app.mobile.desktop.credential.DesktopCredentialLease;
+import com.termux.app.mobile.runtime.DesktopStatusProtocol;
+import com.termux.app.mobile.runtime.DesktopStatusProtocol.Failure;
+import com.termux.app.mobile.runtime.DesktopStatusProtocol.Stage;
+import com.termux.app.mobile.runtime.RelayAuthenticator;
+import com.termux.app.mobile.runtime.RelayConnectionLock;
+import com.termux.app.mobile.runtime.RuntimeProvisioner;
 import com.termux.app.mobile.shortcut.ConnectionShortcut;
-import com.termux.app.mobile.shortcut.ConnectionShortcutRepository;
+import com.termux.app.mobile.sshkey.DeviceSshKeyManager;
 import com.termux.shared.termux.TermuxConstants;
 
 import org.json.JSONObject;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Receives only SDP from an existing SSH session. The viewer always comes from the APK. */
-public final class DesktopActivity extends Activity {
+final class WebRtcTransport implements RemoteDesktopTransport {
     private static final String ORIGIN = "https://desktop.invalid/";
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService signals = Executors.newSingleThreadExecutor();
-    private DesktopCredentialController credentials;
-    private DesktopCredentialPrompt prompt;
-    private DesktopCredentialScope scope;
+    private final Activity host;
+    private final ConnectionShortcut machine;
+    private final boolean control;
+    private final long generation;
+    private Listener listener;
     private volatile DesktopCredentialLease password;
     // One volatile publication after SSH flush. The lease identity is the attempt generation.
     private volatile DesktopCredentialLease submittedProof;
-    private boolean saveRequested;
+    private boolean verified;
     private boolean waitingForChallenge;
     private boolean macAuthenticated;
     private boolean deviceEnrolled;
     private volatile Process ssh;
-    private volatile Diagnostic sshProblem;
+    private volatile DesktopSshDiagnostic sshProblem;
     private volatile boolean closed;
-    private WebView viewer;
-    private DesktopProgress progress;
-    private FrameLayout root;
+    private DesktopWebView viewer;
+    private final DesktopProgress progress;
+    private final FrameLayout root;
     private boolean answered;
-    private final Runnable waitingHint = () -> {
+    private final Runnable waitingHint = this::showWaitingHint;
+
+    private void showWaitingHint() {
         if (!closed && waitingForChallenge)
             progress.hint("Mac 仍在准备验证。请检查 Mac 上是否有钥匙串授权提示，无需再次输入连接密码。");
-    };
+    }
     private final Runnable timeout = () -> fail("TIMEOUT", timeoutAdvice());
 
     private String timeoutAdvice() {
         if (progress.current != Step.AUTH) return "连接超时，请检查 Mac 和网络后重试。";
         if (deviceEnrolled) return "等待 Mac 完成屏幕采集准备超时，请检查 Mac 后重试。";
-        if (macAuthenticated) return "等待 Mac 完成设备授权和屏幕采集准备超时，请检查 Mac 后重试。";
+        if (verified || macAuthenticated) return "等待 Mac 完成设备授权和屏幕采集准备超时，请检查 Mac 后重试。";
         if (waitingForChallenge) return "Mac 未返回验证请求，请检查 Mac 上的钥匙串授权提示后重试。";
         return "等待 Mac 完成验证超时，请重试。";
     }
@@ -90,38 +93,44 @@ public final class DesktopActivity extends Activity {
         }
     }
 
-    @Override protected void onCreate(Bundle state) {
-        super.onCreate(state);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        boolean control = getIntent().getBooleanExtra("control", false);
-        root = new FrameLayout(this);
-        progress = new DesktopProgress(this, control);
-        root.addView(progress);
-        setContentView(root);
-        String id = getIntent().getStringExtra("shortcut");
-        for (ConnectionShortcut machine : new ConnectionShortcutRepository(this).list()) {
-            if (machine.getType() != ConnectionShortcut.Type.SSH || !machine.getId().equals(id)) continue;
-            requestPassword(machine, control);
-            return;
-        }
-        fail("CONFIG","机器配置不可用");
+    WebRtcTransport(Activity host, ConnectionShortcut machine, boolean control, long generation, DesktopProgress progress) {
+        this.host = host;
+        this.machine = machine;
+        this.control = control;
+        this.generation = generation;
+        this.progress = progress;
+        root = new FrameLayout(host);
+    }
+
+    @Override public View view() { return root; }
+
+    private void emit(Event event) {
+        listener.onEvent(generation, event, null);
+    }
+
+    @Override public void start(Listener listener) {
+        if (this.listener != null || closed) return;
+        this.listener = listener;
+        emit(Event.CONNECTING);
+        requestPassword();
     }
 
     private void connect(ConnectionShortcut machine, boolean control) {
         String identity;
-        DeviceSshKeyManager keys = new DeviceSshKeyManager(this);
+        DeviceSshKeyManager keys = new DeviceSshKeyManager(host.getApplicationContext());
         AtomicBoolean staged = new AtomicBoolean();
         try {
             synchronized (RelayConnectionLock.INSTANCE) {
                 if (closed) return;
-                OnboardingState state = new OnboardingStateRepository(this).load();
+                OnboardingState state = new OnboardingStateRepository(host.getApplicationContext()).load();
                 if (!state.isComplete()) throw new IOException();
                 identity = state.getAccount()+"|"+machine.getUser()+"@"+machine.getHost();
-                new RuntimeProvisioner(this).configureConnection(state.getAccount(), machine);
-                if (!new RelayAuthenticator(this).isConnected()) {
+                new RuntimeProvisioner(host.getApplicationContext()).configureConnection(state.getAccount(), machine);
+                if (!new RelayAuthenticator(host.getApplicationContext()).isConnected()) {
                     ui.post(() -> fail("RELAY","手机 Relay 暂未连接，请回到首页检查通道状态。"));
                     return;
                 }
+                if (!valid(password)) return;
                 keys.prepareForConnection();
                 staged.set(true);
             }
@@ -133,6 +142,7 @@ public final class DesktopActivity extends Activity {
                 "-o", "StrictHostKeyChecking=yes", "-o", "ControlMaster=no", "target",
                 "echo VG-SSH && exec ~/.local/bin/vijay-desktop --" + "password-" + (control ? "control" : "view"));
             builder.environment().putAll(RuntimeProvisioner.termuxCommandEnvironment());
+            if (!valid(password)) return;
             Process child = builder.start();
             ssh = child;
             if (closed) { child.destroy(); return; }
@@ -147,38 +157,18 @@ public final class DesktopActivity extends Activity {
         }
         ui.post(() -> {
             if (viewer != null) fail("ENDED", "Mac 已结束共享，请在手机上重新连接。");
-            else if (sshProblem == Diagnostic.HOST) fail(Failure.HOST_KEY_REJECTED);
-            else if (sshProblem == Diagnostic.KEY) fail("KEY", "Mac 尚未接受此手机的登录密钥。请在终端登录一次并完成公钥授权。");
+            else if (sshProblem == DesktopSshDiagnostic.HOST) fail(Failure.HOST_KEY_REJECTED);
+            else if (sshProblem == DesktopSshDiagnostic.KEY) fail("KEY", "Mac 尚未接受此手机的登录密钥。请在终端登录一次并完成公钥授权。");
             else if (progress.current == Step.SSH) fail(Failure.SSH_UNAVAILABLE);
             else fail("SESSION", waitingForChallenge ? "Mac 未完成验证准备，请检查钥匙串授权后再试。"
                 : "共享会话意外结束，请检查 Mac 后重试。");
         });
     }
 
-    enum Diagnostic { HOST, KEY }
-
-    static Diagnostic diagnostic(String line) {
-        if (line.contains("Host key verification failed") ||
-                line.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")) return Diagnostic.HOST;
-        if (line.contains("Permission denied (")) return Diagnostic.KEY;
-        return null;
-    }
-
     private void drainDiagnostics(InputStream input) {
-        try (InputStream err = input) {
-            // Bound arbitrary stderr lines and never post raw diagnostics to the UI.
-            byte[] chunk = new byte[4096];
-            StringBuilder line = new StringBuilder();
-            for (int n; (n = err.read(chunk)) >= 0;) {
-                for (int i = 0; i < n; i++) {
-                    if (chunk[i] == '\n') {
-                        if (sshProblem == null) sshProblem = diagnostic(line.toString());
-                        line.setLength(0);
-                    } else if (line.length() < 4096) line.append((char)chunk[i]);
-                }
-            }
-            if (sshProblem == null) sshProblem = diagnostic(line.toString());
-        } catch (IOException ignored) { }
+        DesktopSshDiagnostic.drain(input, code -> {
+            if (code == DesktopSshDiagnostic.HOST || code == DesktopSshDiagnostic.KEY) sshProblem = code;
+        });
     }
 
     boolean readServer(Process child, String identity, boolean control, Runnable connected) throws Exception {
@@ -211,71 +201,75 @@ public final class DesktopActivity extends Activity {
     boolean handleMacLine(Signal signal, boolean control) throws Exception {
         String line = signal.line;
         DesktopCredentialLease submitted = signal.submitted;
-        Event event = DesktopStatusProtocol.parse(line);
+        DesktopStatusProtocol.Event event = DesktopStatusProtocol.parse(line);
         switch (event.kind) {
             case STAGE:
-                runOnUiThread(() -> {
+                host.runOnUiThread(() -> {
                     if (event.stage == Stage.AUTHENTICATED && !proofResult(submitted, true)) return;
                     showMacStage(event.stage);
                 });
                 return false;
             case FAILURE:
-                runOnUiThread(() -> {
+                host.runOnUiThread(() -> {
                     if (event.failure == Failure.PASSWORD_REJECTED && !proofResult(submitted, false)) return;
                     fail(event.failure);
                 });
                 return true;
             case UNSUPPORTED:
-                runOnUiThread(() -> {
+                host.runOnUiThread(() -> {
                     if (closed) return;
-                    closeSession();
-                    progress.unsupported(this);
+                    progress.unsupported(host);
+                    emit(Event.FAILED);
                 });
                 return true;
             case OFFER:
-                // VG1 is the retained offer format for the compatibility release.
                 if (submitted == null) {
-                    runOnUiThread(() -> fail("VERSION", "Mac 端需要更新，请安装支持连接密码的版本。"));
+                    host.runOnUiThread(() -> fail("VERSION", "Mac 端需要更新，请安装支持连接密码的版本。"));
                     return true;
                 }
                 String page = buildPage(event.offer, control);
-                runOnUiThread(() -> {
+                host.runOnUiThread(() -> {
                     if (closed || viewer != null) return;
-                    // A legacy offer does not authorize saving. Release any outstanding value.
-                    if (password != null) {
-                        credentials.close();
-                        password = null;
+                    if (!macAuthenticated || submitted != submittedProof) {
+                        progress.unsupported(host);
+                        emit(Event.FAILED);
+                        return;
                     }
+                    emit(Event.DESKTOP_READY);
                     advance(Step.MEDIA);
                     showViewer(page);
                 });
                 return false;
             default:
                 if ("VG-SSH".equals(line)) {
-                    runOnUiThread(() -> advance(Step.AUTH));
+                    host.runOnUiThread(() -> advance(Step.AUTH));
                     return false;
                 }
-                return handleLegacyMacLine(line, submitted != null);
+                return handleHandshakeLine(line, submitted != null);
         }
     }
 
     private boolean proofResult(DesktopCredentialLease submitted, boolean accepted) {
         if (closed) return false;
-        if (password == null) return true;
-        if (submitted == null) {
+        if (submitted == null || password == null) {
             fail("PROTOCOL", "Mac 在密码证明发送完成前返回了验证结果，请重新连接。");
             return false;
         }
         if (submitted != password || submitted != submittedProof) return false;
-        if (accepted) credentials.authenticationSucceeded(scope, submitted, saveRequested);
-        else credentials.authenticationRejected(scope, submitted);
+        if (!listener.credentialResult(generation, submitted, accepted)) {
+            fail("CANCELLED", "密码记录已变化，请重新连接。");
+            return false;
+        }
         password = null;
         return true;
     }
 
     private void showMacStage(Stage stage) {
         if (closed) return;
-        if (stage == Stage.AUTHENTICATED) macAuthenticated = true;
+        if (stage == Stage.AUTHENTICATED) {
+            macAuthenticated = true;
+            emit(Event.AUTHENTICATED);
+        }
         if (stage == Stage.DEVICE_ENROLLED) deviceEnrolled = true;
         Step previous = progress.current;
         progress.showStage(stage);
@@ -286,25 +280,25 @@ public final class DesktopActivity extends Activity {
         }
     }
 
-    private boolean handleLegacyMacLine(String line, boolean proofSent) {
-        // Preserve pre-status records for one release. Legacy errors have their own diagnostic codes.
+    private boolean handleHandshakeLine(String line, boolean proofSent) {
+        // The Mac and its SSH bridge also emit these handshake markers and fixed error codes.
         if ("VG-WAIT".equals(line)) {
-            runOnUiThread(() -> {
+            host.runOnUiThread(() -> {
                 if (closed || progress.current.ordinal() > Step.AUTH.ordinal() || proofSent || waitingForChallenge) return;
                 waitingForChallenge=true;
                 advance(Step.AUTH);
                 ui.postDelayed(waitingHint,4000);
             });
         } else if ("VG-VERIFIED".equals(line)) {
-            runOnUiThread(() -> {
+            host.runOnUiThread(() -> {
                 if (closed || !proofSent || progress.current != Step.AUTH) return;
-                macAuthenticated = true;
+                verified = true;
                 advance(Step.AUTH);
                 progress.hint("密码正确 · 配对码 " + pairingCode + "\n如 Mac 弹出授权框，请核对配对码。无需授权时会自动继续。");
             });
         } else if (line.startsWith("ERROR ")) {
             String error = line.substring(6).trim();
-            runOnUiThread(() -> macError(error));
+            host.runOnUiThread(() -> macError(error));
             return true;
         }
         return false;
@@ -312,46 +306,54 @@ public final class DesktopActivity extends Activity {
 
     private String pairingCode;
 
-    private void requestPassword(ConnectionShortcut machine, boolean control) {
+    private void requestPassword() {
         progress.setVisibility(View.INVISIBLE);
-        scope = DesktopCredentialScope.from(machine, DesktopCredentialType.WEBRTC, null);
-        credentials = new DesktopCredentialController(this,
-            problem -> Toast.makeText(this, problem.message, Toast.LENGTH_LONG).show());
-        prompt = new DesktopCredentialPrompt(this, machine, control, null);
-        credentials.request(scope, java.util.UUID.randomUUID().toString().replace("-", ""),
-            getIntent().getBooleanExtra("updateCredential", false), prompt,
-            (lease, save, failure) -> {
-                if (failure == DesktopCredentialController.Failure.CANCELLED) { finish(); return; }
-                if (failure != null) { fail(failure.name(), failure.message); return; }
-                password = lease;
-                saveRequested = save;
-                progress.setVisibility(View.VISIBLE);
-                advance(Step.SSH);
-                new Thread(() -> connect(machine, control), "desktop-session").start();
-            });
+        emit(Event.AUTH_REQUIRED);
+        String id = java.util.UUID.randomUUID().toString().replace("-", "");
+        listener.requestCredential(generation, id, null, (lease, username, failure) -> {
+            if (closed) {
+                if (lease != null) lease.close();
+                return;
+            }
+            if (failure == DesktopCredentialController.Failure.CANCELLED) { emit(Event.CLOSED); return; }
+            if (failure != null) { fail(failure.name(), failure.message); return; }
+            password = lease;
+            progress.setVisibility(View.VISIBLE);
+            advance(Step.SSH);
+            new Thread(() -> connect(machine, control), "desktop-session").start();
+        });
+    }
+
+    private boolean valid(DesktopCredentialLease lease) {
+        if (closed || lease != password) return false;
+        if (lease != null && lease.isCurrent()) return true;
+        ui.post(() -> fail("CANCELLED", "密码记录已变化，请重新连接。"));
+        return false;
     }
 
     private void verifyPassword(String identity, String challenge, boolean control) {
-        if(closed)return;
-        waitingForChallenge=false;
+        if (closed) return;
+        waitingForChallenge = false;
         ui.removeCallbacks(waitingHint);
         DesktopCredentialLease lease = password;
-        if(lease==null){fail("AUTH","请重新连接并输入桌面连接密码。");return;}
+        if (!valid(lease)) return;
         advance(Step.AUTH);
-        signals.execute(()->{
+        signals.execute(() -> {
             char[] copy = null;
             try {
                 copy = lease.copy();
-                DesktopIdentity.Proof proof=DesktopIdentity.sign(identity,challenge,control,copy);
-                ui.post(()->{
+                DesktopIdentity.Proof proof = DesktopIdentity.sign(identity, challenge, control, copy);
+                ui.post(() -> {
                     if (closed || lease != password) return;
-                    pairingCode=proof.code;
+                    pairingCode = proof.code;
                     progress.hint("正在等待 Mac 返回密码验证结果…");
-                    writeSignal(proof.response);
                 });
-            } catch(Exception invalid){
-                ui.post(()->fail("SIGN","本机无法生成验证信息，请检查系统密钥库。"));
-            } finally { if (copy != null) java.util.Arrays.fill(copy,'\0'); }
+                writeSignal(proof.response, lease);
+            } catch (Exception invalid) {
+                ui.post(() -> fail("SIGN", "本机无法生成验证信息，请检查系统密钥库。"));
+            } finally {
+                if (copy != null) Arrays.fill(copy, '\0');
+            }
         });
     }
 
@@ -428,7 +430,7 @@ public final class DesktopActivity extends Activity {
         JSONObject config = new JSONObject().put("embedded", true).put("control",control)
             .put("offer", new JSONObject().put("type","offer").put("sdp", offer.getString("sdp")));
         String payload = Base64.encodeToString(config.toString().getBytes(StandardCharsets.UTF_8),Base64.NO_WRAP);
-        try (InputStream in = getAssets().open("desktop/index.html")) {
+        try (InputStream in = host.getAssets().open("desktop/index.html")) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buffer = new byte[4096];
             for (int n; (n = in.read(buffer)) != -1;) out.write(buffer,0,n);
@@ -439,12 +441,8 @@ public final class DesktopActivity extends Activity {
 
     private void showViewer(String page) {
         if (closed) return;
-        viewer = new WebView(this);
-        WebSettings settings = viewer.getSettings();
-        settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
-        settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setJavaScriptEnabled(true);
+        viewer = new DesktopWebView(host);
+        viewer.getSettings().setMediaPlaybackRequiresUserGesture(false);
         viewer.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return true;
@@ -480,88 +478,110 @@ public final class DesktopActivity extends Activity {
             if ("connected".equals(type) && answered) { advance(Step.FRAME); return true; }
             if ("playing".equals(type) && answered) {
                 advance(Step.FRAME);
-                advance(Step.LIVE);
+                if (progress.current != Step.LIVE) {
+                    advance(Step.LIVE);
+                    emit(Event.FIRST_FRAME);
+                    emit(Event.LIVE);
+                }
                 return true;
             }
             if ("stop".equals(type)) {
                 if (data.optBoolean("failed"))
                     ui.post(() -> fail("MEDIA", "WebRTC 会话未能继续，请在手机上重新连接。"));
-                else ui.post(this::finish);
+                else ui.post(() -> { if (!closed) emit(Event.CLOSED); });
                 return true;
             }
             if (answered || !"answer".equals(type)) return false;
             String answer = new JSONObject().put("type","answer").put("sdp",data.getString("sdp")).toString();
             answered = true;
-            writeSignal(answer);
+            writeSignal((answer + "\n").getBytes(StandardCharsets.UTF_8), null);
             return true;
         } catch (Exception invalid) { return false; }
     }
 
-    private void writeSignal(String line) {
-        boolean mediaAnswer = answered;
-        Process connection = ssh;
-        DesktopCredentialLease proof = mediaAnswer ? null : password;
-        signals.execute(() -> {
-            if (closed || connection != ssh || (!mediaAnswer && proof != password)) return;
-            try {
-                OutputStream out = connection.getOutputStream();
-                out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
-                out.flush();
-                if (!mediaAnswer) {
-                    if (!closed && connection == ssh && proof == password) submittedProof = proof;
-                } else ui.post(() -> {
-                    if (!closed && progress.current == Step.MEDIA) scheduleTimeout();
-                });
-            } catch (IOException error) { ui.post(() -> fail("WRITE","连接信息未能发送到 Mac，请重试。")); }
-        });
+    /** A null proof identifies an SDP answer. Take ownership even if enqueue races shutdown. */
+    void writeSignal(byte[] bytes, DesktopCredentialLease proof) {
+        if (closed || (proof != null && !valid(proof))) {
+            Arrays.fill(bytes, (byte) 0);
+            return;
+        }
+        PendingSignal signal = new PendingSignal(bytes, proof, ssh);
+        try { signals.execute(signal); }
+        catch (RejectedExecutionException cancelled) { signal.wipe(); }
     }
 
-    private void fail(String code,String message) {
+    private final class PendingSignal implements Runnable {
+        private final byte[] bytes;
+        private final DesktopCredentialLease proof;
+        private final Process connection;
+
+        PendingSignal(byte[] bytes, DesktopCredentialLease proof, Process connection) {
+            this.bytes = bytes;
+            this.proof = proof;
+            this.connection = connection;
+        }
+
+        void wipe() { Arrays.fill(bytes, (byte) 0); }
+
+        private boolean current() {
+            return !closed && connection != null && connection == ssh && (proof == null || valid(proof));
+        }
+
+        @Override public void run() {
+            try {
+                if (!current()) return;
+                OutputStream out = connection.getOutputStream();
+                if (!current()) return;
+                out.write(bytes);
+                if (!current()) return;
+                out.flush();
+                if (!current()) return;
+                if (proof != null) submittedProof = proof;
+                else ui.post(() -> {
+                    if (!closed && progress.current == Step.MEDIA) scheduleTimeout();
+                });
+            } catch (IOException error) {
+                ui.post(() -> fail("WRITE","连接信息未能发送到 Mac，请重试。"));
+            } finally { wipe(); }
+        }
+    }
+
+    private void fail(String code, String message) {
         if (closed) return;
-        closeSession();
-        progress.failure(this,code,message);
+        progress.failure(host, code, message);
+        emit(Event.FAILED);
     }
 
     private void fail(Failure failure) {
-        if (closed) return;
-        closeSession();
-        progress.failure(this, failure);
+        if (!closed) listener.onEvent(generation, Event.FAILED, failure);
     }
 
-    private void closeSession() {
+    @Override public void setInputEnabled(boolean enabled) {
+        if (viewer == null || closed) return;
+        viewer.acceptInput(enabled);
+        viewer.evaluateJavascript(enabled ? "desktopInput('resume-input')" : "desktopInput('pause-input')", null);
+    }
+
+    @Override public void clearInputState() {
+        if (viewer != null && !closed) viewer.evaluateJavascript("desktopInput('clear-input')", null);
+    }
+
+    @Override public void close() {
+        if (closed) return;
         closed = true;
         submittedProof = null;
-        if (prompt != null) prompt.close();
-        if (credentials != null) credentials.close();
         password = null;
-        ui.removeCallbacks(waitingHint);
-        ui.removeCallbacks(timeout);
-        signals.shutdownNow();
+        ui.removeCallbacksAndMessages(null);
+        for (Runnable task : signals.shutdownNow()) {
+            if (task instanceof PendingSignal) ((PendingSignal) task).wipe();
+        }
         if (ssh != null) ssh.destroy();
         if (viewer != null) {
             if (viewer.getParent() instanceof ViewGroup)
                 ((ViewGroup)viewer.getParent()).removeView(viewer);
             viewer.stopLoading();
             viewer.destroy();
+            viewer = null;
         }
-    }
-
-    @Override protected void onPause() {
-        // A legacy offer can start media without the typed authentication status.
-        if (!closed && viewer == null && (!macAuthenticated || password != null)) {
-            progress.setVisibility(View.VISIBLE);
-            fail("CANCELLED", "已取消密码验证，请重新连接。");
-        }
-        super.onPause();
-    }
-
-    @Override public void finish() {
-        if (!closed) closeSession();
-        super.finish();
-    }
-
-    @Override protected void onDestroy() {
-        if (!closed) closeSession();
-        super.onDestroy();
     }
 }

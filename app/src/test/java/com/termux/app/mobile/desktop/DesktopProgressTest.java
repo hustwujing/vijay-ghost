@@ -1,5 +1,6 @@
-package com.termux.app.mobile.runtime;
+package com.termux.app.mobile.desktop;
 
+import com.termux.app.mobile.runtime.DesktopStatusProtocol;
 import android.app.Activity;
 import android.view.ViewGroup;
 import android.widget.TextView;
@@ -20,7 +21,7 @@ import static org.junit.Assert.assertTrue;
 public class DesktopProgressTest {
     @Test public void connectionAlwaysShowsSixRowsInOrder() {
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            DesktopProgress progress = new DesktopProgress(controller.get(), false);
+            DesktopProgress progress = new DesktopProgress(controller.get(), false, action -> {});
             assertEquals(List.of("连接 Mac", "验证密码与设备", "唤醒桌面", "启动屏幕采集", "建立媒体网络", "接收第一帧"),
                 rowLabels(progress));
         }
@@ -28,7 +29,7 @@ public class DesktopProgressTest {
 
     @Test public void missingAccessibilityOffersViewOnlyAndNamesTheRequiredPermission() {
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            DesktopProgress progress = new DesktopProgress(controller.get(), true);
+            DesktopProgress progress = new DesktopProgress(controller.get(), true, action -> {});
             progress.failure(controller.get(), DesktopStatusProtocol.Failure.ACCESSIBILITY_PERMISSION_REVOKED);
             ViewGroup column = (ViewGroup) progress.getChildAt(0);
             TextView detail = (TextView) column.getChildAt(3);
@@ -40,7 +41,7 @@ public class DesktopProgressTest {
 
     @Test public void criticalPowerDuringSharingExplainsLowBatteryAndOverheating() {
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            DesktopProgress progress = new DesktopProgress(controller.get(), false);
+            DesktopProgress progress = new DesktopProgress(controller.get(), false, action -> {});
             progress.advance(DesktopProgress.Step.LIVE);
             progress.failure(controller.get(), DesktopStatusProtocol.Failure.BATTERY_CRITICAL);
             ViewGroup column = (ViewGroup) progress.getChildAt(0);
@@ -53,7 +54,7 @@ public class DesktopProgressTest {
 
     @Test public void firstFrameCompletesTheLastRow() {
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
-            DesktopProgress progress = new DesktopProgress(controller.get(), false);
+            DesktopProgress progress = new DesktopProgress(controller.get(), false, action -> {});
             progress.showStage(DesktopStatusProtocol.Stage.MEDIA_CONNECTING);
             progress.advance(DesktopProgress.Step.FRAME);
             ViewGroup column = (ViewGroup) progress.getChildAt(0);

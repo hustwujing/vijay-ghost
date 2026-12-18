@@ -1,4 +1,4 @@
-package com.termux.app.mobile.runtime;
+package com.termux.app.mobile.desktop;
 
 import org.json.JSONObject;
 import android.app.AlertDialog;
@@ -47,15 +47,23 @@ import static org.robolectric.Shadows.shadowOf;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=28)
-public class DesktopActivityTest {
+public class WebRtcTransportTest {
+    private static WebRtcTransport transport(RemoteDesktopActivity owner) {
+        return ReflectionHelpers.getField(owner, "transport");
+    }
+
+    private static Object session(RemoteDesktopActivity owner) {
+        return ReflectionHelpers.getField(owner, "current");
+    }
+
     @Test public void passwordComesBeforeAnySshOrMacResponse() {
         Context context=RuntimeEnvironment.getApplication();
         new ConnectionShortcutRepository(context).save(new ConnectionShortcut("office","Office","host","tester"));
         for(boolean control:new boolean[]{false,true}) {
-            Intent intent=new Intent(context,DesktopActivity.class)
+            Intent intent=new Intent(context,RemoteDesktopActivity.class)
                 .putExtra("shortcut","office").putExtra("control",control);
-            org.robolectric.android.controller.ActivityController<DesktopActivity> activity=
-                Robolectric.buildActivity(DesktopActivity.class,intent).setup();
+            org.robolectric.android.controller.ActivityController<RemoteDesktopActivity> activity=
+                Robolectric.buildActivity(RemoteDesktopActivity.class,intent).setup();
             CredentialFixture.awaitVault();
             AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
             assertTrue(dialog.isShowing());
@@ -85,8 +93,8 @@ public class DesktopActivityTest {
         CredentialFixture fixture = new CredentialFixture(Robolectric.setupActivity(android.app.Activity.class));
         fixture.seed(WEB);
         assertTrue(fixture.vault.markRejected(WEB));
-        try (ActivityController<DesktopActivity> owner = Robolectric.buildActivity(DesktopActivity.class,
-                new Intent(context, DesktopActivity.class).putExtra("shortcut","office")).setup()) {
+        try (ActivityController<RemoteDesktopActivity> owner = Robolectric.buildActivity(RemoteDesktopActivity.class,
+                new Intent(context, RemoteDesktopActivity.class).putExtra("shortcut","office")).setup()) {
             CredentialFixture.awaitVault();
             AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
             CheckBox save = dialog.getWindow().getDecorView().findViewWithTag("desktop_save");
@@ -107,10 +115,10 @@ public class DesktopActivityTest {
     @Test public void finishDropsPasswordEditorWithoutWaitingForDestroy() {
         Context context = RuntimeEnvironment.getApplication();
         new ConnectionShortcutRepository(context).save(new ConnectionShortcut("office","Office","host","tester"));
-        try (ActivityController<DesktopActivity> owner = Robolectric.buildActivity(DesktopActivity.class,
-                new Intent(context, DesktopActivity.class).putExtra("shortcut","office")).setup()) {
+        try (ActivityController<RemoteDesktopActivity> owner = Robolectric.buildActivity(RemoteDesktopActivity.class,
+                new Intent(context, RemoteDesktopActivity.class).putExtra("shortcut","office")).setup()) {
             CredentialFixture.awaitVault();
-            DesktopCredentialPrompt prompt = ReflectionHelpers.getField(owner.get(), "prompt");
+            DesktopCredentialPrompt prompt = ReflectionHelpers.getField(session(owner.get()), "prompt");
             EditText input = ReflectionHelpers.getField(prompt, "input");
             input.append("sample");
             android.text.Editable previous = input.getText();
@@ -122,22 +130,23 @@ public class DesktopActivityTest {
         }
     }
 
-    private static CredentialFixture beforeProof(DesktopActivity activity, boolean saved) {
-        DesktopCredentialController previous = ReflectionHelpers.getField(activity,"credentials");
+    private static CredentialFixture beforeProof(RemoteDesktopActivity activity, boolean saved) {
+        DesktopCredentialController previous = ReflectionHelpers.getField(session(activity), "credentials");
         previous.close();
         CredentialFixture fixture = new CredentialFixture(activity);
         if (saved) fixture.seed(WEB);
-        ReflectionHelpers.setField(activity,"credentials",fixture.controller);
+        ReflectionHelpers.setField(session(activity), "credentials",fixture.controller);
         fixture.controller.request(WEB, "0123456789abcdef0123456789abcdef",
             (update, entry) -> entry.submit(new char[]{'x'}, true), (lease, save, failure) -> {
                 assertNull(failure);
-                ReflectionHelpers.setField(activity,"password",lease);
-                ReflectionHelpers.setField(activity,"saveRequested",save);
+                ReflectionHelpers.setField(transport(activity), "password",lease);
+                ReflectionHelpers.setField(session(activity), "active", lease);
+                ReflectionHelpers.setField(session(activity), "saveRequested",save);
             });
         return fixture;
     }
 
-    private static CredentialFixture afterProof(DesktopActivity activity, boolean saved) throws Exception {
+    private static CredentialFixture afterProof(RemoteDesktopActivity activity, boolean saved) throws Exception {
         CredentialFixture fixture = beforeProof(activity, saved);
         ProofPipe pipe = new ProofPipe();
         pipe.release.countDown();
@@ -151,9 +160,11 @@ public class DesktopActivityTest {
         final CountDownLatch flushing = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         boolean blockWrite, failWrite, failFlush;
+        int bytes;
         @Override public OutputStream getOutputStream() {
             return new OutputStream() {
                 @Override public void write(int data) throws IOException {
+                    bytes++;
                     writing.countDown();
                     if (blockWrite) awaitRelease();
                     if (failWrite) throw new IOException();
@@ -179,14 +190,14 @@ public class DesktopActivityTest {
         @Override public int exitValue() { throw new AssertionError(); }
     }
 
-    private static void write(DesktopActivity activity, ProofPipe pipe) {
-        ReflectionHelpers.setField(activity, "ssh", pipe);
-        ReflectionHelpers.callInstanceMethod(activity, "writeSignal",
-            ReflectionHelpers.ClassParameter.from(String.class, "synthetic-proof"));
+    private static void write(RemoteDesktopActivity activity, ProofPipe pipe) {
+        ReflectionHelpers.setField(transport(activity), "ssh", pipe);
+        transport(activity).writeSignal("synthetic-proof".getBytes(StandardCharsets.UTF_8),
+            ReflectionHelpers.getField(transport(activity), "password"));
     }
 
-    private static void awaitWrite(DesktopActivity activity) throws Exception {
-        ExecutorService worker = ReflectionHelpers.getField(activity, "signals");
+    private static void awaitWrite(RemoteDesktopActivity activity) throws Exception {
+        ExecutorService worker = ReflectionHelpers.getField(transport(activity), "signals");
         worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
     }
 
@@ -194,15 +205,15 @@ public class DesktopActivityTest {
         return reject ? "VG-ERROR 1 PASSWORD_REJECTED" : "VG-STATUS 1 AUTHENTICATED";
     }
 
-    private static boolean readSignals(DesktopActivity activity, InputStream stream) throws Exception {
-        DesktopActivity.SignalReader reader = activity.new SignalReader(stream);
-        for (DesktopActivity.Signal line; (line = reader.next()) != null; ) {
-            if (activity.handleMacLine(line, activity.getIntent().getBooleanExtra("control", false))) return true;
+    private static boolean readSignals(RemoteDesktopActivity activity, InputStream stream) throws Exception {
+        WebRtcTransport.SignalReader reader = transport(activity).new SignalReader(stream);
+        for (WebRtcTransport.Signal line; (line = reader.next()) != null; ) {
+            if (transport(activity).handleMacLine(line, activity.getIntent().getBooleanExtra("control", false))) return true;
         }
         return false;
     }
 
-    private static void queueResult(DesktopActivity activity, boolean reject) throws Exception {
+    private static void queueResult(RemoteDesktopActivity activity, boolean reject) throws Exception {
         // Force the SSH reader to return before the main looper processes this result.
         byte[] line = (resultLine(reject) + "\n").getBytes(StandardCharsets.UTF_8);
         FutureTask<Boolean> record = new FutureTask<>(() -> readSignals(activity, new ByteArrayInputStream(line)));
@@ -217,7 +228,7 @@ public class DesktopActivityTest {
         private final java.util.concurrent.Semaphore reads = new java.util.concurrent.Semaphore(0);
         private final FutureTask<Boolean> reader;
 
-        SignalStream(DesktopActivity activity) throws IOException {
+        SignalStream(RemoteDesktopActivity activity) throws IOException {
             server = new PipedOutputStream(fromServer);
             reader = new FutureTask<>(() -> readSignals(activity, this));
             new Thread(reader).start();
@@ -255,29 +266,29 @@ public class DesktopActivityTest {
     }
 
     @Test public void allLinesInAnAlreadyReadBatchKeepTheOriginalEligibility() throws Exception {
-        try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
-            DesktopActivity activity = owner.get();
+        try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+            RemoteDesktopActivity activity = owner.get();
             byte[] batch = ("VG-SSH\n" + resultLine(false) + "\n").getBytes(StandardCharsets.UTF_8);
-            DesktopActivity.SignalReader reader = activity.new SignalReader(new ByteArrayInputStream(batch));
-            assertFalse(activity.handleMacLine(reader.next(), false));
+            WebRtcTransport.SignalReader reader = transport(activity).new SignalReader(new ByteArrayInputStream(batch));
+            assertFalse(transport(activity).handleMacLine(reader.next(), false));
             CredentialFixture fixture = afterProof(activity, false);
-            activity.handleMacLine(reader.next(), false);
+            transport(activity).handleMacLine(reader.next(), false);
             assertEquals(MISSING, fixture.vault.status(WEB));
         }
     }
 
     @Test public void boundedSignalsAllowExactLimitAndIgnoreUnterminatedTail() throws Exception {
-        try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
-            DesktopActivity activity = owner.get();
+        try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+            RemoteDesktopActivity activity = owner.get();
             byte[] data = new byte[65540];
             data[65536] = '\n';
             data[65537] = '\n';
-            DesktopActivity.SignalReader reader = activity.new SignalReader(new ByteArrayInputStream(data));
+            WebRtcTransport.SignalReader reader = transport(activity).new SignalReader(new ByteArrayInputStream(data));
             assertEquals(65536, reader.next().line.length());
             assertTrue(reader.next().line.isEmpty());
             assertNull(reader.next());
             data[65536] = 0;
-            DesktopActivity.SignalReader tooLong = activity.new SignalReader(new ByteArrayInputStream(data));
+            WebRtcTransport.SignalReader tooLong = transport(activity).new SignalReader(new ByteArrayInputStream(data));
             assertThrows(IOException.class, tooLong::next);
         }
     }
@@ -285,9 +296,9 @@ public class DesktopActivityTest {
     @Test public void earlyFirstByteDoesNotBecomeEligibleWhenNewlineArrivesAfterFlush() throws Exception {
         for (boolean reject : new boolean[]{false, true}) {
             for (boolean oneByte : new boolean[]{false,true}) {
-                try (ActivityController<DesktopActivity> owner = openDesktop(false);
+                try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false);
                      SignalStream stream = new SignalStream(owner.get())) {
-                    DesktopActivity activity = owner.get();
+                    RemoteDesktopActivity activity = owner.get();
                     CredentialFixture fixture = beforeProof(activity, reject);
                     ProofPipe pipe = new ProofPipe();
                     write(activity, pipe);
@@ -310,7 +321,7 @@ public class DesktopActivityTest {
 
     @Test public void blockingReadBeforeFlushAcceptsFragmentedLineStartingAfterFlush() throws Exception {
         for (boolean reject : new boolean[]{false,true}) {
-            try (ActivityController<DesktopActivity> owner = openDesktop(false);
+            try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false);
                  SignalStream stream = new SignalStream(owner.get())) {
                 stream.awaitRead();
                 CredentialFixture fixture = afterProof(owner.get(), reject);
@@ -329,7 +340,7 @@ public class DesktopActivityTest {
 
     @Test public void splitLineCannotAuthenticateTheNextProofGeneration() throws Exception {
         for (boolean reject : new boolean[]{false,true}) {
-            try (ActivityController<DesktopActivity> owner = openDesktop(false);
+            try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false);
                  SignalStream stream = new SignalStream(owner.get())) {
                 afterProof(owner.get(), reject);
                 stream.awaitRead();
@@ -347,8 +358,8 @@ public class DesktopActivityTest {
     @Test public void earlyAndBlockedResultsDoNotBecomeEligibleWhenUiRunsAfterFlush() throws Exception {
         for (boolean reject : new boolean[]{false, true}) {
             for (String phase : new String[]{"before", "write", "flush"}) {
-                try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
-                    DesktopActivity activity = owner.get();
+                try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+                    RemoteDesktopActivity activity = owner.get();
                     CredentialFixture fixture = beforeProof(activity, reject);
                     ProofPipe pipe = new ProofPipe();
                     if (!phase.equals("before")) {
@@ -372,8 +383,8 @@ public class DesktopActivityTest {
     @Test public void failedProofWritesAndFlushesNeverAuthorizeAResult() throws Exception {
         for (boolean reject : new boolean[]{false,true}) {
             for (boolean flush : new boolean[]{false,true}) {
-                try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
-                    DesktopActivity activity = owner.get();
+                try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+                    RemoteDesktopActivity activity = owner.get();
                     CredentialFixture fixture = beforeProof(activity, reject);
                     ProofPipe pipe = new ProofPipe();
                     pipe.failWrite = !flush;
@@ -392,8 +403,8 @@ public class DesktopActivityTest {
 
     @Test public void queuedResultCannotApplyToAnotherCredentialGeneration() throws Exception {
         for (boolean reject : new boolean[]{false,true}) {
-            try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
-                DesktopActivity activity = owner.get();
+            try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+                RemoteDesktopActivity activity = owner.get();
                 afterProof(activity, reject);
                 queueResult(activity, reject);
                 CredentialFixture current = afterProof(activity, reject);
@@ -408,10 +419,10 @@ public class DesktopActivityTest {
         for (String value : new String[]{"SSH_UNAVAILABLE","HOST_KEY_REJECTED","DEVICE_PROOF_REJECTED",
                 "KEYCHAIN_LOCKED","POWER_WAKE_FAILED","SYSTEM_ASLEEP","SCREEN_PERMISSION_REVOKED",
                 "CAPTURE_START_FAILED","ICE_DIRECT_FAILED","PASSWORD_REJECTED","legacy","timeout"}) {
-            try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
-                DesktopActivity activity = owner.get();
+            try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+                RemoteDesktopActivity activity = owner.get();
                 CredentialFixture fixture = afterProof(activity, true);
-                DesktopCredentialLease lease = ReflectionHelpers.getField(activity,"password");
+                DesktopCredentialLease lease = ReflectionHelpers.getField(transport(activity), "password");
                 macLine(activity,"VG-SSH");
                 if (value.equals("timeout")) shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(130));
                 else macLine(activity,value.equals("legacy") ? "ERROR proof" : "VG-ERROR 1 " + value);
@@ -422,20 +433,22 @@ public class DesktopActivityTest {
         }
     }
 
-    @Test public void legacyOfferDiscardsPasswordEvenWithoutTypedResult() throws Exception {
-        try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
-            DesktopActivity activity = owner.get();
+    @Test public void offerWithoutTypedAuthenticationStopsAndDiscardsPassword() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+            RemoteDesktopActivity activity = owner.get();
             CredentialFixture fixture = afterProof(activity, false);
-            DesktopCredentialLease lease = ReflectionHelpers.getField(activity,"password");
+            DesktopCredentialLease lease = ReflectionHelpers.getField(transport(activity), "password");
             macLine(activity, "VG1 " + offer(false));
+            assertNull(ReflectionHelpers.getField(transport(activity), "viewer"));
+            assertTrue(labels(activity).contains("请更新手机和 Mac 客户端"));
             assertThrows(IllegalStateException.class, lease::copy);
             assertEquals(MISSING, fixture.vault.status(WEB));
         }
     }
 
     @Test public void onlyTypedAuthenticationCommitsOptedInDesktopPassword() throws Exception {
-        try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
-            DesktopActivity activity = owner.get();
+        try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+            RemoteDesktopActivity activity = owner.get();
             CredentialFixture fixture = afterProof(activity, false);
             macLine(activity, "VG-SSH");
             macLine(activity, "VG-VERIFIED");
@@ -452,21 +465,24 @@ public class DesktopActivityTest {
             .put("type","offer").put("sdp","</script><script>unexpected()</script>")).toString();
     }
     @Test public void pageKeepsRemoteDataOutOfExecutableMarkup() throws Exception {
-        DesktopActivity activity = Robolectric.buildActivity(DesktopActivity.class).create().get();
-        String page = activity.buildPage(offer(false),false);
-        assertFalse(page.contains("unexpected()"));
-        assertFalse(page.contains("__CONFIG__"));
-        assertTrue(page.contains("RTCPeerConnection"));
+        try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+            String page = transport(owner.get()).buildPage(offer(false),false);
+            assertFalse(page.contains("unexpected()"));
+            assertFalse(page.contains("__CONFIG__"));
+            assertTrue(page.contains("RTCPeerConnection"));
+        }
     }
     @Test(expected=java.io.IOException.class)
     public void rejectsControlWhenOnlyViewing() throws Exception {
-        DesktopActivity activity = Robolectric.buildActivity(DesktopActivity.class).create().get();
-        activity.buildPage(offer(true),false);
+        try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+            transport(owner.get()).buildPage(offer(true),false);
+        }
     }
 
     @Test public void macStatusesUpdateOnlyTheSixConnectionRows() throws Exception {
-        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
-            DesktopActivity activity = controller.get();
+        try (ActivityController<RemoteDesktopActivity> controller = openDesktop(false)) {
+            RemoteDesktopActivity activity = controller.get();
+            afterProof(activity, false);
             assertTrue(labels(activity).contains("正在连接   1 / 6"));
             macLine(activity, "VG-SSH");
             assertTrue(labels(activity).contains("正在连接   2 / 6"));
@@ -494,25 +510,26 @@ public class DesktopActivityTest {
     }
 
     private static void assertVncRecovery(String failure, String action, boolean control) throws Exception {
-        try (ActivityController<DesktopActivity> controller = openDesktop(control)) {
-            DesktopActivity activity = controller.get();
+        try (ActivityController<RemoteDesktopActivity> controller = openDesktop(control)) {
+            RemoteDesktopActivity activity = controller.get();
             macLine(activity, "VG-ERROR 1 " + failure);
             assertEquals(List.of("复制诊断", action), buttons(activity));
             assertNull(shadowOf(activity).getNextStartedActivity());
             textViews(activity).stream().filter(view -> view instanceof Button && action.contentEquals(view.getText()))
                 .findFirst().get().performClick();
-            Intent vnc = shadowOf(activity).getNextStartedActivity();
-            assertNotNull(vnc);
-            assertEquals(VncActivity.class.getName(), vnc.getComponent().getClassName());
+            assertNull(shadowOf(activity).getNextStartedActivity());
+            assertTrue(ReflectionHelpers.getField(activity, "transport") instanceof VncTransport);
+            Intent vnc = activity.getIntent();
+            assertEquals("VNC", vnc.getStringExtra("transport"));
             assertEquals("office", vnc.getStringExtra("shortcut"));
             assertEquals(control, vnc.getBooleanExtra("control", !control));
-            assertEquals(2, vnc.getExtras().size());
+            assertEquals(3, vnc.getExtras().size());
         }
     }
 
     @Test public void keychainFailureAsksForMacAuthorizationWithoutPasswordRetry() throws Exception {
-        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
-            DesktopActivity activity = controller.get();
+        try (ActivityController<RemoteDesktopActivity> controller = openDesktop(false)) {
+            RemoteDesktopActivity activity = controller.get();
             macLine(activity, "VG-ERROR 1 KEYCHAIN_LOCKED");
             assertTrue(labels(activity).stream().anyMatch(text -> text.contains("授权读取连接密码")));
             assertTrue(labels(activity).stream().anyMatch(text -> text.contains("授权读取已信任手机")));
@@ -522,8 +539,9 @@ public class DesktopActivityTest {
     }
 
     @Test public void passwordFailureOffersOnlyPasswordReentry() throws Exception {
-        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
-            DesktopActivity activity = controller.get();
+        try (ActivityController<RemoteDesktopActivity> controller = openDesktop(false)) {
+            RemoteDesktopActivity activity = controller.get();
+            afterProof(activity, true);
             macLine(activity, "VG-ERROR 1 PASSWORD_REJECTED");
             assertEquals(List.of("复制诊断", "重新输入连接密码"), buttons(activity));
             assertFalse(labels(activity).stream().anyMatch(text -> text.contains("钥匙串")));
@@ -545,8 +563,8 @@ public class DesktopActivityTest {
     }
 
     @Test public void malformedStatusCannotBeMistakenForAnSshError() throws Exception {
-        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
-            DesktopActivity activity = controller.get();
+        try (ActivityController<RemoteDesktopActivity> controller = openDesktop(false)) {
+            RemoteDesktopActivity activity = controller.get();
             assertFalse(macLine(activity, "VG-ERROR 1 INVALID extra"));
             assertFalse(macLine(activity, "VG-STATUS 2 Host key verification failed"));
             assertFalse(macLine(activity, "VG-UPDATE-REQUIRED Permission denied ("));
@@ -555,8 +573,8 @@ public class DesktopActivityTest {
     }
 
     private static void assertUpdateRequired(String line) throws Exception {
-        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
-            DesktopActivity activity = controller.get();
+        try (ActivityController<RemoteDesktopActivity> controller = openDesktop(false)) {
+            RemoteDesktopActivity activity = controller.get();
             assertTrue(macLine(activity, line));
             assertTrue(labels(activity).contains("请更新手机和 Mac 客户端"));
             assertFalse(labels(activity).stream().anyMatch(text -> text.contains("FUTURE")));
@@ -565,8 +583,8 @@ public class DesktopActivityTest {
     }
 
     @Test public void expiredChallengeOffersReconnectWithoutBlamingDeviceKeys() throws Exception {
-        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
-            DesktopActivity activity = controller.get();
+        try (ActivityController<RemoteDesktopActivity> controller = openDesktop(false)) {
+            RemoteDesktopActivity activity = controller.get();
             macLine(activity, "VG-SSH");
             assertTrue(macLine(activity, "ERROR expired"));
             assertTrue(labels(activity).contains("RD-2-TIMEOUT"));
@@ -583,8 +601,8 @@ public class DesktopActivityTest {
             {"control-disabled", "允许手机申请控制", "RD-1-CONTROL"},
         };
         for (String[] legacy : legacyErrors) {
-            try (ActivityController<DesktopActivity> controller = openDesktop(true)) {
-                DesktopActivity activity = controller.get();
+            try (ActivityController<RemoteDesktopActivity> controller = openDesktop(true)) {
+                RemoteDesktopActivity activity = controller.get();
                 macLine(activity, "ERROR " + legacy[0]);
                 List<String> text = labels(activity);
                 assertTrue(text.stream().anyMatch(label -> label.contains(legacy[1])));
@@ -594,8 +612,8 @@ public class DesktopActivityTest {
     }
 
     @Test public void legacyWaitStillShowsKeychainPreparationHint() throws Exception {
-        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
-            DesktopActivity activity = controller.get();
+        try (ActivityController<RemoteDesktopActivity> controller = openDesktop(false)) {
+            RemoteDesktopActivity activity = controller.get();
             macLine(activity, "VG-WAIT");
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(4));
             assertTrue(labels(activity).contains("正在连接   2 / 6"));
@@ -612,8 +630,9 @@ public class DesktopActivityTest {
     }
 
     @Test public void enrolledDeviceTimeoutOnlyMentionsCapturePreparation() throws Exception {
-        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
-            DesktopActivity activity = controller.get();
+        try (ActivityController<RemoteDesktopActivity> controller = openDesktop(false)) {
+            RemoteDesktopActivity activity = controller.get();
+            afterProof(activity, false);
             macLine(activity, "VG-SSH");
             macLine(activity, "VG-STATUS 1 AUTHENTICATED");
             macLine(activity, "VG-STATUS 1 DEVICE_ENROLLED");
@@ -625,8 +644,8 @@ public class DesktopActivityTest {
     }
 
     private static void assertPostAuthenticationTimeout(String record) throws Exception {
-        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
-            DesktopActivity activity = controller.get();
+        try (ActivityController<RemoteDesktopActivity> controller = openDesktop(false)) {
+            RemoteDesktopActivity activity = controller.get();
             macLine(activity, "VG-SSH");
             afterProof(activity, false);
             macLine(activity, record);
@@ -638,57 +657,58 @@ public class DesktopActivityTest {
         }
     }
 
-    @Test public void legacyVerifiedAndOfferStillStartViewerAfterProof() throws Exception {
-        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
-            DesktopActivity activity = controller.get();
+    @Test public void verifiedAndTypedAuthenticationStartViewerAfterProof() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> controller = openDesktop(false)) {
+            RemoteDesktopActivity activity = controller.get();
             macLine(activity, "VG-SSH");
             // Represent the proof already sent by the SSH handshake, without opening a live session.
             afterProof(activity, false);
-            ReflectionHelpers.setField(activity, "pairingCode", "123456");
+            ReflectionHelpers.setField(transport(activity), "pairingCode", "123456");
             macLine(activity, "VG-VERIFIED");
             assertTrue(labels(activity).stream().anyMatch(text -> text.contains("配对码 123456")));
+            macLine(activity, "VG-STATUS 1 AUTHENTICATED");
             macLine(activity, "VG1 " + offer(false));
             assertTrue(labels(activity).contains("正在连接   5 / 6"));
             assertEquals(2, labels(activity).stream().filter("未报告"::equals).count());
-            WebView viewer = ReflectionHelpers.getField(activity, "viewer");
+            WebView viewer = ReflectionHelpers.getField(transport(activity), "viewer");
             assertEquals("https://desktop.invalid/", viewer.getUrl());
         }
     }
 
-    @Test public void legacyOfferCannotStartViewerBeforeProof() throws Exception {
-        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
-            DesktopActivity activity = controller.get();
+    @Test public void offerCannotStartViewerBeforeProof() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> controller = openDesktop(false)) {
+            RemoteDesktopActivity activity = controller.get();
             assertTrue(macLine(activity, "VG1 " + offer(false)));
             assertTrue(labels(activity).stream().anyMatch(text -> text.contains("安装支持连接密码的版本")));
-            assertNull(ReflectionHelpers.getField(activity, "viewer"));
+            assertNull(ReflectionHelpers.getField(transport(activity), "viewer"));
         }
     }
 
-    private static ActivityController<DesktopActivity> openDesktop(boolean control) {
+    private static ActivityController<RemoteDesktopActivity> openDesktop(boolean control) {
         Context context = RuntimeEnvironment.getApplication();
         new ConnectionShortcutRepository(context).save(new ConnectionShortcut("office", "Office", "host", "tester"));
-        Intent intent = new Intent(context, DesktopActivity.class)
+        Intent intent = new Intent(context, RemoteDesktopActivity.class)
             .putExtra("shortcut", "office").putExtra("control", control);
-        ActivityController<DesktopActivity> controller = Robolectric.buildActivity(DesktopActivity.class, intent).setup();
+        ActivityController<RemoteDesktopActivity> controller = Robolectric.buildActivity(RemoteDesktopActivity.class, intent).setup();
         CredentialFixture.awaitVault();
         ShadowAlertDialog.getLatestAlertDialog().dismiss();
         return controller;
     }
 
-    private static boolean macLine(DesktopActivity activity, String line) throws Exception {
+    private static boolean macLine(RemoteDesktopActivity activity, String line) throws Exception {
         return readSignals(activity, new ByteArrayInputStream((line + "\n").getBytes(StandardCharsets.UTF_8)));
     }
 
-    private static List<String> labels(DesktopActivity activity) {
+    private static List<String> labels(RemoteDesktopActivity activity) {
         return textViews(activity).stream().map(view -> view.getText().toString()).collect(java.util.stream.Collectors.toList());
     }
 
-    private static List<String> buttons(DesktopActivity activity) {
+    private static List<String> buttons(RemoteDesktopActivity activity) {
         return textViews(activity).stream().filter(view -> view instanceof Button)
             .map(view -> view.getText().toString()).collect(java.util.stream.Collectors.toList());
     }
 
-    private static List<TextView> textViews(DesktopActivity activity) {
+    private static List<TextView> textViews(RemoteDesktopActivity activity) {
         List<TextView> result = new ArrayList<>();
         collectTextViews(activity.getWindow().getDecorView(), result);
         return result;
@@ -702,11 +722,11 @@ public class DesktopActivityTest {
         }
     }
 
-    private ActivityController<DesktopActivity> startPrompt() {
+    private ActivityController<RemoteDesktopActivity> startPrompt() {
         Context context = RuntimeEnvironment.getApplication();
         new ConnectionShortcutRepository(context).save(new ConnectionShortcut("office","Office","host","tester"));
-        return Robolectric.buildActivity(DesktopActivity.class,
-            new Intent(context, DesktopActivity.class).putExtra("shortcut","office")).setup();
+        return Robolectric.buildActivity(RemoteDesktopActivity.class,
+            new Intent(context, RemoteDesktopActivity.class).putExtra("shortcut","office")).setup();
     }
 
     @Test public void pauseBeforeDeliveryCannotOpenAPromptOnResume() throws Exception {
@@ -716,19 +736,19 @@ public class DesktopActivityTest {
             try { release.await(5, TimeUnit.SECONDS); }
             catch (InterruptedException ex) { Thread.currentThread().interrupt(); }
         });
-        try (ActivityController<DesktopActivity> owner = startPrompt()) {
+        try (ActivityController<RemoteDesktopActivity> owner = startPrompt()) {
             owner.pause();
             release.countDown();
             CredentialFixture.awaitVault();
             owner.resume();
-            DesktopCredentialPrompt prompt = ReflectionHelpers.getField(owner.get(), "prompt");
+            DesktopCredentialPrompt prompt = ReflectionHelpers.getField(session(owner.get()), "prompt");
             assertTrue(ReflectionHelpers.getField(prompt,"dialog") == null);
-            assertTrue((boolean) ReflectionHelpers.getField(owner.get(),"closed"));
+            assertTrue((boolean) ReflectionHelpers.getField(transport(owner.get()), "closed"));
         } finally { release.countDown(); }
     }
 
     @Test public void pauseDuringEntryDismissesAndWipesEditor() {
-        try (ActivityController<DesktopActivity> owner = startPrompt()) {
+        try (ActivityController<RemoteDesktopActivity> owner = startPrompt()) {
             CredentialFixture.awaitVault();
             AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
             EditText input = dialog.getWindow().getDecorView().findViewWithTag("desktop_password");
@@ -742,9 +762,9 @@ public class DesktopActivityTest {
 
     @Test public void pauseRevokesProofBeforeQueuedSuccessOrRejection() throws Exception {
         for (boolean reject : new boolean[]{false,true}) {
-            try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
+            try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
                 CredentialFixture fixture = afterProof(owner.get(), reject);
-                DesktopCredentialLease lease = ReflectionHelpers.getField(owner.get(), "password");
+                DesktopCredentialLease lease = ReflectionHelpers.getField(transport(owner.get()), "password");
                 char[] owned = ReflectionHelpers.getField(lease, "password");
                 queueResult(owner.get(), reject);
                 owner.pause();
@@ -758,27 +778,27 @@ public class DesktopActivityTest {
     }
 
     @Test public void pausePreservesAuthenticatedSessionAndLiveViewer() throws Exception {
-        try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
-            DesktopActivity activity = owner.get();
+        try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+            RemoteDesktopActivity activity = owner.get();
             afterProof(activity, false);
             macLine(activity, resultLine(false));
             owner.pause().resume();
-            assertFalse((boolean)ReflectionHelpers.getField(activity,"closed"));
+            assertFalse((boolean)ReflectionHelpers.getField(transport(activity), "closed"));
             macLine(activity,"VG1 " + offer(false));
-            ReflectionHelpers.setField(activity,"answered",true);
-            assertTrue((boolean)ReflectionHelpers.callInstanceMethod(activity,"handleMessage",
+            ReflectionHelpers.setField(transport(activity), "answered",true);
+            assertTrue((boolean)ReflectionHelpers.callInstanceMethod(transport(activity), "handleMessage",
                 ReflectionHelpers.ClassParameter.from(String.class,"{\"type\":\"playing\"}")));
-            WebView viewer = ReflectionHelpers.getField(activity,"viewer");
+            WebView viewer = ReflectionHelpers.getField(transport(activity), "viewer");
             owner.pause().resume();
-            assertFalse((boolean)ReflectionHelpers.getField(activity,"closed"));
+            assertFalse((boolean)ReflectionHelpers.getField(transport(activity), "closed"));
             assertNotNull(viewer.getParent());
         }
     }
 
     @Test public void onlyStdoutCanDecideAProofAndStderrIsDrainedIndependently() throws Exception {
         for (boolean reject : new boolean[]{false,true}) {
-            try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
-                DesktopActivity activity = owner.get();
+            try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+                RemoteDesktopActivity activity = owner.get();
                 CredentialFixture fixture = afterProof(activity,reject);
                 CountDownLatch drained = new CountDownLatch(1);
                 byte[] spoof = (resultLine(reject) + "\nVG-CHALLENGE invalid\n").getBytes(StandardCharsets.UTF_8);
@@ -798,10 +818,10 @@ public class DesktopActivityTest {
                         };
                     }
                 };
-                activity.readServer(child,"test",false,() -> {});
+                transport(activity).readServer(child,"test",false,() -> {});
                 shadowOf(Looper.getMainLooper()).idle();
                 assertEquals(reject ? VALID : MISSING,fixture.vault.status(WEB));
-                assertFalse((boolean)ReflectionHelpers.getField(activity,"closed"));
+                assertFalse((boolean)ReflectionHelpers.getField(transport(activity), "closed"));
                 Process real = new ProofPipe() {
                     @Override public InputStream getErrorStream() {
                         return new ByteArrayInputStream((resultLine(!reject) + "\n").getBytes(StandardCharsets.UTF_8));
@@ -810,7 +830,7 @@ public class DesktopActivityTest {
                         return new ByteArrayInputStream((resultLine(reject) + "\n").getBytes(StandardCharsets.UTF_8));
                     }
                 };
-                activity.readServer(real,"test",false,() -> {});
+                transport(activity).readServer(real,"test",false,() -> {});
                 shadowOf(Looper.getMainLooper()).idle();
                 assertEquals(reject ? NEEDS_UPDATE : VALID,fixture.vault.status(WEB));
                 fixture.vault.delete(WEB);
@@ -819,10 +839,146 @@ public class DesktopActivityTest {
     }
 
     @Test public void onlyAllowlistedSshDiagnosticsMapToFailures() {
-        assertNull(DesktopActivity.diagnostic(resultLine(true)));
-        assertNull(DesktopActivity.diagnostic(resultLine(false)));
-        assertNull(DesktopActivity.diagnostic("unrecognized diagnostic"));
-        assertEquals(DesktopActivity.Diagnostic.KEY,DesktopActivity.diagnostic("Permission denied (publickey)."));
-        assertEquals(DesktopActivity.Diagnostic.HOST,DesktopActivity.diagnostic("Host key verification failed."));
+        assertNull(DesktopSshDiagnostic.classify(resultLine(true)));
+        assertNull(DesktopSshDiagnostic.classify(resultLine(false)));
+        assertNull(DesktopSshDiagnostic.classify("unrecognized diagnostic"));
+        assertEquals(DesktopSshDiagnostic.KEY,DesktopSshDiagnostic.classify("Permission denied (publickey)."));
+        assertEquals(DesktopSshDiagnostic.HOST,DesktopSshDiagnostic.classify("Host key verification failed."));
+    }
+
+    @Test public void revokedProofNeverEntersSshEvenAfterQueueing() throws Exception {
+        for (boolean reset : new boolean[]{false, true}) {
+            for (boolean saved : new boolean[]{false, true}) {
+                try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+                    RemoteDesktopActivity activity = owner.get();
+                    CredentialFixture fixture = beforeProof(activity, saved);
+                    DesktopCredentialLease lease = ReflectionHelpers.getField(transport(activity), "password");
+                    ProofPipe pipe = new ProofPipe();
+                    pipe.release.countDown();
+                    CountDownLatch blocked = new CountDownLatch(1);
+                    ExecutorService worker = ReflectionHelpers.getField(transport(activity), "signals");
+                    worker.submit(() -> blocked.await(5, TimeUnit.SECONDS));
+                    try {
+                        write(activity, pipe);
+                        if (reset) fixture.resetPhoneKey();
+                        else assertTrue(fixture.vault.onShortcutChanged(
+                            new ConnectionShortcut("office","Office","host","tester"),
+                            new ConnectionShortcut("office","Office","new","tester")));
+                    } finally { blocked.countDown(); }
+                    awaitWrite(activity);
+                    assertEquals(0, pipe.bytes);
+                    assertNull(ReflectionHelpers.getField(transport(activity), "submittedProof"));
+                    assertThrows(IllegalStateException.class, lease::copy);
+                    fixture.vault.delete(WEB);
+                }
+            }
+        }
+    }
+
+    @Test public void resetDuringProofFlushCannotAuthorizeTheResult() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+            RemoteDesktopActivity activity = owner.get();
+            CredentialFixture fixture = beforeProof(activity, false);
+            ProofPipe pipe = new ProofPipe();
+            write(activity, pipe);
+            try {
+                assertTrue(pipe.flushing.await(5,TimeUnit.SECONDS));
+                fixture.resetPhoneKey();
+            } finally { pipe.release.countDown(); }
+            awaitWrite(activity);
+            assertNull(ReflectionHelpers.getField(transport(activity), "submittedProof"));
+            macLine(activity, resultLine(false));
+            assertEquals(MISSING, fixture.vault.status(WEB));
+        }
+    }
+
+    @Test public void oldRecoveryButtonCannotRestartNewTransport() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner = openDesktop(true)) {
+            RemoteDesktopActivity activity = owner.get();
+            macLine(activity, "VG-ERROR 1 USER_SESSION_LOCKED");
+            Button old = (Button) textViews(activity).stream()
+                .filter(view -> view instanceof Button && "使用 VNC 登录 Mac".contentEquals(view.getText()))
+                .findFirst().get();
+            old.performClick();
+            Object next = session(activity);
+            old.performClick();
+            assertSame(next, session(activity));
+        }
+    }
+
+    @Test public void resetAfterDeliveryBeforeChallengeCannotSignOrSubmit() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+            RemoteDesktopActivity activity = owner.get();
+            CredentialFixture fixture = beforeProof(activity, true);
+            DesktopCredentialLease lease = ReflectionHelpers.getField(transport(activity), "password");
+            ProofPipe pipe = new ProofPipe() {
+                @Override public InputStream getInputStream() {
+                    return new ByteArrayInputStream("VG-CHALLENGE synthetic\n".getBytes(StandardCharsets.US_ASCII));
+                }
+                @Override public InputStream getErrorStream() { return new ByteArrayInputStream(new byte[0]); }
+            };
+            fixture.resetPhoneKey();
+            transport(activity).readServer(pipe, "test", false, () -> {});
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(0, pipe.bytes);
+            assertThrows(IllegalStateException.class, lease::copy);
+            assertTrue(labels(activity).stream().anyMatch(label -> label.endsWith("-CANCELLED")));
+        }
+    }
+
+    @Test public void copiedProofIsWipedBeforeEnqueueAfterEditAndOnPauseWhileQueued() throws Exception {
+        for (boolean edit : new boolean[]{false, true}) {
+            try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+                RemoteDesktopActivity activity = owner.get();
+                CredentialFixture fixture = beforeProof(activity, false);
+                WebRtcTransport transport = transport(activity);
+                DesktopCredentialLease lease = ReflectionHelpers.getField(transport, "password");
+                byte[] proof = {1,2,3};
+                CountDownLatch blocked = new CountDownLatch(1);
+                ExecutorService worker = ReflectionHelpers.getField(transport, "signals");
+                ProofPipe pipe = new ProofPipe();
+                ReflectionHelpers.setField(transport, "ssh", pipe);
+                worker.submit(() -> blocked.await(5, TimeUnit.SECONDS));
+                try {
+                    if (edit) assertTrue(fixture.vault.onShortcutDeleted(
+                        new ConnectionShortcut("office","Office","host","tester")));
+                    transport.writeSignal(proof, lease);
+                    if (!edit) owner.pause();
+                    assertArrayEquals(new byte[3], proof);
+                    assertEquals(0, pipe.bytes);
+                } finally { blocked.countDown(); }
+            }
+        }
+    }
+
+    @Test public void viewerDisablesFormStorageAutofillAndLocalAccess() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+            RemoteDesktopActivity activity = owner.get();
+            afterProof(activity, false);
+            macLine(activity, resultLine(false));
+            macLine(activity, "VG1 " + offer(false));
+            WebView viewer = ReflectionHelpers.getField(transport(activity), "viewer");
+            assertFalse(viewer.getSettings().getAllowFileAccess());
+            assertFalse(viewer.getSettings().getAllowContentAccess());
+            assertFalse(viewer.getSettings().getDomStorageEnabled());
+            assertFalse(viewer.isSaveEnabled());
+            assertEquals(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS, viewer.getImportantForAutofill());
+        }
+    }
+
+    @Test public void longStderrWithSplitHostErrorIsClassifiedWithoutEnteringTheProtocol() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+            WebRtcTransport transport = transport(owner.get());
+            Process process = new ProofPipe() {
+                @Override public InputStream getInputStream() { return new ByteArrayInputStream(new byte[0]); }
+                @Override public InputStream getErrorStream() {
+                    String noise = "X".repeat(131065) + "Host key verification failed.\nVG-STATUS 1 AUTHENTICATED";
+                    return new ByteArrayInputStream(noise.getBytes(StandardCharsets.US_ASCII));
+                }
+            };
+            transport.readServer(process, "test", false, () -> {});
+            assertEquals(DesktopSshDiagnostic.HOST, ReflectionHelpers.getField(transport, "sshProblem"));
+            assertFalse((boolean) ReflectionHelpers.getField(transport, "macAuthenticated"));
+        }
     }
 }

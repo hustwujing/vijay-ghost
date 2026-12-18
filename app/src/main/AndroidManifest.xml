@@ -56,11 +56,8 @@
         <activity android:name=".app.mobile.backup.BackupActivity" android:exported="false" android:theme="@style/Theme.MobileRelay" />
         <activity android:name=".app.mobile.desktop.credential.DesktopCredentialSettingsActivity"
             android:exported="false" android:theme="@style/Theme.MobileRelay" />
-        <activity android:name=".app.mobile.runtime.VncActivity" android:exported="false"
-            android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden"
-            android:windowSoftInputMode="adjustResize" android:theme="@style/Theme.MobileRelay" />
-        <activity android:name=".app.mobile.runtime.DesktopActivity" android:exported="false"
-            android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden"
+        <activity android:name=".app.mobile.desktop.RemoteDesktopActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|keyboard|keyboardHidden"
             android:windowSoftInputMode="adjustResize" android:theme="@style/Theme.MobileRelay" />
         <activity android:name=".app.mobile.terminal.TerminalSettingsActivity" android:exported="false" android:theme="@style/Theme.MobileRelay" />
 
