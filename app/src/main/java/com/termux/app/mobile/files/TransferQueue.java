@@ -54,7 +54,7 @@ final class TransferQueue {
     }
 
     TransferQueue(Context c, String owner) throws Exception {
-        this(c, owner, loadKey());
+        this(c, owner, loadKey(new File(c.getNoBackupFilesDir(), "transfers")));
     }
 
     TransferQueue(Context c, String owner, SecretKey key) {
@@ -65,10 +65,12 @@ final class TransferQueue {
         dir.mkdirs();
     }
 
-    static SecretKey loadKey() throws Exception {
+    private static synchronized SecretKey loadKey(File dir) throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
-        if (!store.containsAlias(ALIAS)) {
+        SecretKey existing = (SecretKey) store.getKey(ALIAS, null);
+        dir.mkdirs();
+        return resolveKey(dir, existing, () -> {
             KeyGenerator g = KeyGenerator.getInstance("AES", "AndroidKeyStore");
             g.init(
                     new KeyGenParameterSpec.Builder(
@@ -78,7 +80,16 @@ final class TransferQueue {
                             .setEncryptionPaddings("NoPadding")
                             .build());
             return g.generateKey();
-        } else return (SecretKey) store.getKey(ALIAS, null);
+        });
+    }
+
+    static SecretKey resolveKey(File dir, SecretKey existing,
+            java.util.concurrent.Callable<SecretKey> generate) throws Exception {
+        if (existing != null) return existing;
+        // A transient lookup miss must never replace a key protecting existing checkpoints.
+        String[] entries = dir.list();
+        if (entries == null || entries.length != 0) throw new IOException();
+        return generate.call();
     }
 
     static byte[] seal(SecretKey key, String text) throws GeneralSecurityException {
@@ -127,7 +138,7 @@ final class TransferQueue {
 
     boolean partialRecovery;
 
-    private List<Job> records() throws IOException {
+    private List<Job> records(boolean requireComplete) throws IOException {
         List<Job> all = new ArrayList<>();
         File[] files = dir.listFiles();
         if (files == null) throw new IOException();
@@ -142,6 +153,7 @@ final class TransferQueue {
                 SftpClient.leaf(j.value("name"));
                 all.add(j);
             } catch (Exception unreadable) {
+                if (requireComplete) throw new IOException(unreadable);
                 partialRecovery = true;
             }
         }
@@ -151,7 +163,7 @@ final class TransferQueue {
     List<Job> restore() throws IOException {
         partialRecovery = false;
         List<Job> jobs = new ArrayList<>();
-        for (Job j : records()) {
+        for (Job j : records(false)) {
             try {
                 if (expired(j)
                         && (!j.upload() || !j.data.optBoolean("owned") || j.data.has("done"))) {
@@ -222,7 +234,7 @@ final class TransferQueue {
             JSONObject owned = ownedGrants();
             if (owned.length() == 0) return;
             Set<String> used = new HashSet<>();
-            for (Job j : records())
+            for (Job j : records(true))
                 if (j.upload()
                         && !expired(j)
                         && !j.data.has("done")

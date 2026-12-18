@@ -9,15 +9,29 @@ final class DesktopClipboard {
     private var pending = ""
     private var deadline = Date.distantPast
 
-    init(count: @escaping () -> Int, read: @escaping () -> String?, write: @escaping (String) -> Void) {
+    private let eligible: () -> Bool
+
+    static func eligible(_ session: [String: Any]?, uid: uid_t) -> Bool {
+        guard let session, session[kCGSessionOnConsoleKey] as? Bool == true,
+              session[kCGSessionLoginDoneKey] as? Bool == true,
+              session[kCGSessionUserIDKey] as? Int == Int(uid) else { return false }
+        // Unlocked sessions may omit the lock flag.
+        guard let locked = session["CGSSessionScreenIsLocked"] else { return true }
+        return locked as? Bool == false
+    }
+
+    init(eligible: @escaping () -> Bool, count: @escaping () -> Int, read: @escaping () -> String?, write: @escaping (String) -> Void) {
+        self.eligible = eligible
         self.count = count
         self.read = read
         self.write = write
     }
 
     @MainActor static func system() -> DesktopClipboard {
-        let board = NSPasteboard.general
-        return DesktopClipboard(count: { board.changeCount }, read: {
+        return DesktopClipboard(eligible: {
+            Self.eligible(CGSessionCopyCurrentDictionary() as? [String: Any], uid: getuid())
+        }, count: { NSPasteboard.general.changeCount }, read: {
+            let board = NSPasteboard.general
             guard let items = board.pasteboardItems, items.count == 1,
                   items[0].types.allSatisfy({ [.string, NSPasteboard.PasteboardType("NSStringPboardType")].contains($0) })
             else { return nil }
@@ -25,6 +39,7 @@ final class DesktopClipboard {
         }, write: { text in
             let item = NSPasteboardItem()
             guard item.setString(text, forType: .string) else { return }
+            let board = NSPasteboard.general
             board.clearContents()
             board.writeObjects([item])
         })
@@ -86,6 +101,11 @@ final class DesktopClipboard {
 
     func receive(_ value: String) -> String? {
         guard suspended.isEmpty else { return nil }
+        func denied() -> String {
+            pause()
+            return "0:0:-"
+        }
+        guard eligible() else { return denied() }
         let fields = value.components(separatedBy: ":")
         guard fields.count == 5, let id = Int(fields[0]), let revision = Int(fields[1]),
               let index = Int(fields[2]), ["0","1"].contains(fields[3]) else { return nil }
@@ -108,21 +128,30 @@ final class DesktopClipboard {
         guard fields[3] == "1" else { return nil }
         defer { pending = ""; part = -1 }
         guard revision == -1 || revision >= 0 && acknowledged == revision else { return nil }
+        guard eligible() else { return denied() }
         let current = count()
+        guard eligible() else { return denied() }
         var payload = ""
         if revision != -1 {
             if revision != current {
-                if let text = read(), Self.safe(text), count() == current {
-                    payload = Data(text.utf8).base64EncodedString()
+                if let text = read(), Self.safe(text) {
+                    guard eligible() else { return denied() }
+                    payload = count() == current ? Data(text.utf8).base64EncodedString() : "-"
                 } else { payload = "-" }
             } else if !pending.isEmpty {
                 guard let bytes = Data(base64Encoded: pending), let text = String(data: bytes, encoding: .utf8),
-                      Self.safe(text), count() == current else { return nil }
+                      Self.safe(text) else { return nil }
+                guard eligible() else { return denied() }
+                guard count() == current else { return nil }
+                guard eligible() else { return denied() }
                 write(text)
+                guard eligible() else { return denied() }
                 acknowledged = count()
+                guard eligible() else { return denied() }
                 return "\(id):\(acknowledged):"
             }
         }
+        guard eligible() else { return denied() }
         acknowledged = current
         return "\(id):\(current):\(payload)"
     }

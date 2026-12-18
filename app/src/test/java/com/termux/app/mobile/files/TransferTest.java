@@ -29,6 +29,39 @@ public class TransferTest {
     }
 
     @Test
+    public void missingKeyCannotReplaceEncryptedState() throws Exception {
+        TransferQueue q = queue("one");
+        File empty = tmp.newFolder();
+        assertSame(q.key, TransferQueue.resolveKey(empty, null, () -> q.key));
+        for (String name : Arrays.asList("a.job", "a.job.bak", "grants", "grants.bak", "a.job.new", "")) {
+            File dir = tmp.newFolder();
+            if (name.isEmpty()) assertTrue(dir.delete());
+            else assertTrue(new File(dir, name).createNewFile());
+            try {
+                TransferQueue.resolveKey(dir, null, () -> { throw new AssertionError(); });
+                fail();
+            } catch (IOException expected) {
+            }
+            assertSame(q.key, TransferQueue.resolveKey(dir, q.key, () -> { throw new AssertionError(); }));
+        }
+    }
+
+    @Test
+    public void incompleteScanKeepsGrantUntilReadable() throws Exception {
+        TransferQueue q = queue("one");
+        File grants = new File(q.dir, "grants");
+        String uri = "content://example/file";
+        Files.write(grants.toPath(), TransferQueue.seal(q.key, new org.json.JSONObject().put(uri, true).toString()));
+        File job = new File(q.dir, "a.job");
+        Files.write(job.toPath(), new byte[1]);
+        q.releaseUnused();
+        assertTrue(TransferQueue.unseal(q.key, Files.readAllBytes(grants.toPath())).contains("example"));
+        assertTrue(job.delete());
+        q.releaseUnused();
+        assertEquals("{}", TransferQueue.unseal(q.key, Files.readAllBytes(grants.toPath())));
+    }
+
+    @Test
     public void strictCommand() {
         List<String> args =
                 SftpClient.command(

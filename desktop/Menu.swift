@@ -811,11 +811,7 @@ import UserNotifications
         } else if sessions.acceptsInput(peer) && allowControl && AXIsProcessTrusted(),
                   let bounds = hub.inputBounds(for: peer) {
             if input.kind == "clipboard" {
-                guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
-                      session[kCGSessionOnConsoleKey] as? Bool == true,
-                      session[kCGSessionLoginDoneKey] as? Bool == true,
-                      session["CGSSessionScreenIsLocked"] as? Bool != true,
-                      let value = input.value else {
+                guard let value = input.value else {
                     clipboard?.pause()
                     hub.sendClipboard("0:0:-", to: peer)
                     return

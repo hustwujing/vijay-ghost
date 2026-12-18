@@ -1,6 +1,29 @@
-import Foundation
+import AppKit
 @main struct TestClipboard {
     static func main() {
+        let active: [String: Any] = [kCGSessionOnConsoleKey: true, kCGSessionLoginDoneKey: true,
+                                     kCGSessionUserIDKey: 501]
+        var session: [String: Any]? = active
+        var accesses = 0, lockAfterCount = false
+        let guarded = DesktopClipboard(eligible: { DesktopClipboard.eligible(session, uid: 501) },
+            count: {
+                accesses += 1
+                if lockAfterCount { session?["CGSSessionScreenIsLocked"] = true }
+                return 1
+            }, read: { fatalError() }, write: { _ in fatalError() })
+        for (key, value): (String, Any?) in [(kCGSessionOnConsoleKey, false), (kCGSessionLoginDoneKey, false),
+                                             (kCGSessionUserIDKey, nil), (kCGSessionUserIDKey, 502),
+                                             ("CGSSessionScreenIsLocked", true)] {
+            session = active
+            session?[key] = value
+            precondition(guarded.receive("1:-1:0:1:") == "0:0:-")
+        }
+        session = nil
+        precondition(guarded.receive("1:-1:0:1:") == "0:0:-" && accesses == 0)
+        session = active
+        precondition(guarded.receive("2:-1:0:1:") == "2:1:")
+        lockAfterCount = true
+        precondition(guarded.receive("3:1:0:1:YQ==") == "0:0:-" && accesses == 2)
         let full = String(repeating: "é", count: 32768)
         precondition(DesktopClipboard.safe(full))
         precondition(!DesktopClipboard.safe(full + "x"))
@@ -11,7 +34,7 @@ import Foundation
         precondition(!DesktopClipboard.safe("https://example.org"))
         var revision = 1
         var text = "before"
-        let board = DesktopClipboard(count: { revision }, read: { text }, write: { text = $0; revision += 1 })
+        let board = DesktopClipboard(eligible: { true }, count: { revision }, read: { text }, write: { text = $0; revision += 1 })
         precondition(board.receive("1:-1:0:1:") == "1:1:")
         precondition(board.receive("2:1:0:1:") == "2:1:")
         revision += 1
