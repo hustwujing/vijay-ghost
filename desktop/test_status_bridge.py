@@ -51,7 +51,7 @@ asyncio.run(check_already_closed_input())
 asyncio.run(run())
 
 
-async def check_stdio_offer(disconnect_during_verification=False):
+async def check_stdio_offer(disconnect_during_verification=False, stall_before_dimensions=False):
     import contextlib
     import json
     import os
@@ -82,6 +82,10 @@ with socket.socket(socket.AF_UNIX) as sock:
         assert sock.recv(1) == b""
         Path(marker + ".closed").touch()
         sys.exit()
+    if os.environ.get("BRIDGE_STALL_DIMENSIONS"):
+        sock.sendall(b"VG-VERIFIED\\n")
+        assert sock.recv(1) == b""
+        sys.exit()
     sock.sendall(b"VG-VERIFIED\\nVG-STATUS 1 AUTHENTICATED\\nVG-STATUS 1 DEVICE_ENROLLED\\n[2,2]\\n")
     while sock.recv(256):
         pass
@@ -91,8 +95,12 @@ with socket.socket(socket.AF_UNIX) as sock:
         marker = root / "received"
         if disconnect_during_verification:
             env["BRIDGE_DELAY_VERIFY"] = str(marker)
+        entry = [str(Path(__file__).with_name("share.py").resolve())]
+        if stall_before_dimensions:
+            env["BRIDGE_STALL_DIMENSIONS"] = "1"
+            entry = ["-c", "import share; share.DIMENSIONS_TIMEOUT = 0.05; share.cli()"]
         proc = await asyncio.create_subprocess_exec(
-            sys.executable, str(Path(__file__).with_name("share.py")), "--view", "--password", "--stdio",
+            sys.executable, *entry, "--view", "--password", "--stdio", cwd=Path(__file__).resolve().parent,
             env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         async def line():
             return await asyncio.wait_for(proc.stdout.readline(), 10)
@@ -112,6 +120,12 @@ with socket.socket(socket.AF_UNIX) as sock:
                 assert await line() == b""
                 return
             assert await line() == b"VG-VERIFIED\n"
+            if stall_before_dimensions:
+                assert await asyncio.wait_for(proc.wait(), 3) != 0
+                diagnostics = await proc.stderr.read()
+                assert diagnostics.splitlines()[-1] == b"ERROR expired", diagnostics
+                assert b"Traceback" not in diagnostics
+                return
             assert await line() == b"VG-STATUS 1 AUTHENTICATED\n"
             assert await line() == b"VG-STATUS 1 DEVICE_ENROLLED\n"
             offer = await line()
@@ -126,6 +140,7 @@ with socket.socket(socket.AF_UNIX) as sock:
                 await proc.wait()
 
 
+asyncio.run(check_stdio_offer(stall_before_dimensions=True))
 asyncio.run(check_stdio_offer(disconnect_during_verification=True))
 asyncio.run(check_stdio_offer())
-print("Disconnect before VG-VERIFIED, SSH status/error forwarding, dimensions and WebRTC offer passed")
+print("Verified capture timeout, disconnect before VG-VERIFIED, SSH status/error forwarding, dimensions and WebRTC offer passed")

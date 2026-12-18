@@ -24,6 +24,7 @@ from aiortc.codecs import vpx
 
 ROOT = Path(__file__).resolve().parent
 PIPE = asyncio.subprocess.PIPE
+DIMENSIONS_TIMEOUT = 115
 
 
 class Screen(VideoStreamTrack):
@@ -116,7 +117,10 @@ async def verify_capture(stream, capture, reader, proof, wire):
         header = await asyncio.wait_for(capture_header(reader, wire), 120)
         if header == b"VG-VERIFIED\n":
             print("VG-VERIFIED", file=wire, flush=True)
-            header = await asyncio.wait_for(capture_header(reader, wire), 115)
+            try:
+                header = await asyncio.wait_for(capture_header(reader, wire), DIMENSIONS_TIMEOUT)
+            except asyncio.TimeoutError:
+                raise CaptureProtocolError("ERROR expired") from None
         return header
 
     disconnected = asyncio.create_task(watch_disconnect())
@@ -308,7 +312,7 @@ async def main(args):
         await asyncio.gather(*(child.communicate() for child in children))
 
 
-if __name__ == "__main__":
+def cli():
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group(required=True)
     for name in ("demo", "view", "control"):
@@ -330,3 +334,7 @@ if __name__ == "__main__":
         raise SystemExit(str(error)) from None
     except KeyboardInterrupt:
         pass
+
+
+if __name__ == "__main__":
+    cli()
