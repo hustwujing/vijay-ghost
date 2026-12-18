@@ -113,15 +113,19 @@ struct CaptureStartError: Error {
         let sink: FrameSink
     }
 
+    typealias StartCapture = @MainActor () async throws -> Source
+
     private let environment: DesktopEnvironmentReading
     private let lease: DesktopPowerLease
     private let now: () -> ContinuousClock.Instant
     private let sleep: (Duration) async throws -> Void
     private let geometry: () -> (CGDirectDisplayID, CGRect)
-    private let capture: @MainActor () async throws -> Source?
+    private let discover: @MainActor () async throws -> StartCapture?
+    private let waitUntil: @MainActor (ContinuousClock.Instant) async throws -> Void
     private var pending: [UUID: Pending] = [:]
     private var viewers: [UUID: Viewer] = [:]
     private var starting: Task<Void, Never>?
+    private var expiry: Task<Void, Never>?
     private var captureAnnounced = false
     private var source: Source?
 
@@ -129,17 +133,21 @@ struct CaptureStartError: Error {
          lease: DesktopPowerLease? = nil,
          now: @escaping () -> ContinuousClock.Instant = { .now },
          sleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+         waitUntil: @escaping @MainActor (ContinuousClock.Instant) async throws -> Void = {
+             try await Task.sleep(until: $0, clock: .continuous)
+         },
          geometry: @escaping () -> (CGDirectDisplayID, CGRect) = {
              let id = CGMainDisplayID()
              return (id, CGDisplayBounds(id))
          },
-         capture: (@MainActor () async throws -> Source?)? = nil) {
+         discover: (@MainActor () async throws -> StartCapture?)? = nil) {
         self.environment = environment
         self.lease = lease ?? DesktopPowerLease()
         self.now = now
         self.sleep = sleep
         self.geometry = geometry
-        self.capture = capture ?? Self.makeSource
+        self.waitUntil = waitUntil
+        self.discover = discover ?? Self.discoverMainDisplay
     }
 
     func attach(_ session: DesktopSession) async throws(CaptureStartError) -> Source {
@@ -227,6 +235,8 @@ struct CaptureStartError: Error {
         if pending.isEmpty && viewers.isEmpty {
             starting?.cancel()
             starting = nil
+            expiry?.cancel()
+            expiry = nil
             captureAnnounced = false
             source?.stop()
             source = nil
@@ -263,10 +273,10 @@ struct CaptureStartError: Error {
         let state = environment.snapshot()
         check(state)
         guard let source, starting == nil else { return }
-        if state.displayCount == 0 || geometry() != (source.display, source.bounds) {
+        // ScreenCaptureKit can lose the old source before WindowServer updates its geometry.
+        if state.displayCount == 0 || source.screen.stopReason != nil ||
+            geometry() != (source.display, source.bounds) {
             start()
-        } else if source.screen.stopReason != nil {
-            failAll(.captureStartFailed)
         }
     }
 
@@ -285,33 +295,58 @@ struct CaptureStartError: Error {
         }
     }
 
+    private func withinDeadline(_ deadline: ContinuousClock.Instant) -> Bool {
+        guard !Task.isCancelled else { return false }
+        guard now() <= deadline else { failAll(.displayUnavailable); return false }
+        return true
+    }
+
+    private func attemptCapture(until deadline: ContinuousClock.Instant) async throws -> Source? {
+        do {
+            guard let begin = try await discover(), withinDeadline(deadline) else { return nil }
+            announceCapture()
+            guard withinDeadline(deadline) else { return nil }
+            return try await begin()
+        } catch let error as SCStreamError where error.code == .noDisplayList || error.code == .noCaptureSource {
+            return nil
+        }
+    }
+
     private func start() {
         let deadline = now().advanced(by: .seconds(8))
+        // An OS lookup may ignore cancellation. Expire the waiters and assertions
+        // independently, then discard any eventual result from that cancelled task.
+        expiry = Task { [weak self, waitUntil] in
+            guard !Task.isCancelled else { return }
+            do { try await waitUntil(deadline) } catch { return }
+            if !Task.isCancelled { self?.failAll(.displayUnavailable) }
+        }
         starting = Task {
             do {
-                while !Task.isCancelled {
+                while withinDeadline(deadline) {
                     let state = environment.snapshot()
                     check(state)
-                    guard !Task.isCancelled else { return }
-                    if state.displayCount != 0 {
-                        announceCapture()
-                        guard !Task.isCancelled else { return }
-                        if let next = try await capture() {
-                            // Last-viewer disconnect may have cancelled this start
-                            // while ScreenCaptureKit was suspended.
-                            guard !Task.isCancelled else { next.stop(); return }
-                            check(environment.snapshot())
-                            guard !Task.isCancelled else { next.stop(); return }
+                    guard withinDeadline(deadline) else { return }
+                    if state.displayCount != 0, let next = try await attemptCapture(until: deadline) {
+                        guard withinDeadline(deadline) else { next.stop(); return }
+                        check(environment.snapshot())
+                        guard withinDeadline(deadline) else { next.stop(); return }
+                        if let reason = next.screen.stopReason {
+                            next.stop()
+                            if case .terminal(let failure) = reason { failAll(failure); return }
+                            // The old display vanished during start. Retry within the original deadline.
+                        } else {
                             install(next)
                             return
                         }
                     }
+                    guard !Task.isCancelled else { return }
                     let remaining = now().duration(to: deadline)
                     guard remaining > .zero else { failAll(.displayUnavailable); return }
                     try await sleep(min(remaining, .milliseconds(250)))
                 }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard withinDeadline(deadline) else { return }
                 check(environment.snapshot())
                 guard !Task.isCancelled else { return }
                 let denied = (error as? SCStreamError)?.code == .userDeclined
@@ -322,14 +357,8 @@ struct CaptureStartError: Error {
 
     private func install(_ next: Source) {
         starting = nil
-        if let reason = next.screen.stopReason {
-            next.stop()
-            switch reason {
-            case .terminal(let failure): failAll(failure)
-            case .interrupted: failAll(.captureStartFailed)
-            }
-            return
-        }
+        expiry?.cancel()
+        expiry = nil
         if let previous = source {
             for (id, viewer) in viewers {
                 previous.screen.detach(id)
@@ -348,17 +377,16 @@ struct CaptureStartError: Error {
         for id in pending.keys { connect(id, to: next) }
     }
 
-    private static func makeSource() async throws -> Source? {
-        let content: SCShareableContent
-        do {
-            content = try await SCShareableContent.excludingDesktopWindows(false,onScreenWindowsOnly:false)
-        } catch let error as SCStreamError where error.code == .noDisplayList {
-            return nil
-        }
-        try Task.checkCancellation()
+    private static func discoverMainDisplay() async throws -> StartCapture? {
+        let content = try await SCShareableContent.excludingDesktopWindows(false,onScreenWindowsOnly:false)
         let id = CGMainDisplayID()
         guard let display = content.displays.first(where: { $0.displayID == id }),
               display.width > 0, display.height > 0 else { return nil }
+        return { try await makeSource(display) }
+    }
+
+    private static func makeSource(_ display: SCDisplay) async throws -> Source {
+        let id = display.displayID
         let bounds = CGDisplayBounds(id)
         let cfg = SCStreamConfiguration()
         let scale = min(1.0,1024.0 / Double(max(display.width,display.height)))

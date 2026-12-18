@@ -220,6 +220,7 @@ async def main(args):
     stop = asyncio.Event()
     children, tasks = [], []
     capture = None
+    frame_reader = None
     transport = None
     try:
         if args.demo:
@@ -269,13 +270,12 @@ async def main(args):
                 header = await verify_capture(stream, capture, reader, proof, sys.__stdout__)
             if header.startswith(b"ERROR "):
                 raise SystemExit(header.decode().rstrip("\r\n"))
-            if not header:
-                raise SystemExit("未能启动屏幕采集，请检查 Mac 权限。")
             if header != b"VG-FRAMES 1\n":
                 print("VG-UPDATE-REQUIRED", file=sys.__stdout__, flush=True)
                 raise CaptureProtocolError("采集协议版本不匹配，请更新 Mac 客户端。")
             track = Screen(reader, wire=sys.__stdout__)
-            tasks.append(asyncio.create_task(track.read()))
+            frame_reader = asyncio.create_task(track.read())
+            tasks.append(frame_reader)
             tasks.append(asyncio.create_task(send_stats(pc, capture)))
         sender = pc.addTrack(track)
         if not args.demo:
@@ -315,6 +315,9 @@ async def main(args):
                 stop.set()
 
         await pc.setLocalDescription(await pc.createOffer())
+        # Capture may already have reported a terminal error during ICE gathering.
+        if frame_reader is not None and frame_reader.done():
+            frame_reader.result()
         cfg = dict(offer=vars(pc.localDescription), control=args.control, demo=args.demo)
         if args.stdio:
             print("VG1 " + json.dumps(cfg), file=sys.__stdout__, flush=True)

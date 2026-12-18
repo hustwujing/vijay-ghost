@@ -67,9 +67,17 @@ private final class Hardware: DesktopEnvironmentReading, PowerManaging {
     var displayAt: Duration?
     var shareableAt: Duration = .zero
     var blockSleep = false
+    var oversleep: Duration = .zero
+    enum Stall { case lookup, start }
+    var stall: Stall?
+    var unblock: CheckedContinuation<Void, Never>?
+    var lookupReturned = false
+    var lookupDelay: Duration = .zero
+    var switchedBounds: CGRect?
     var slept = false
     var startFails = false
     var deniedDuringStart = false
+    var interruptNextStart = false
     var starts = 0, stops = 0
     var display: CGDirectDisplayID = 1
     var bounds = CGRect(x: 0, y: 0, width: 4, height: 2)
@@ -81,19 +89,36 @@ private final class Hardware: DesktopEnvironmentReading, PowerManaging {
             precondition(delay > .zero && delay <= .seconds(1))
             self.slept = true
             if self.blockSleep { try await Task.sleep(for: .seconds(60)) }
-            self.now += delay
+            self.now += delay + self.oversleep
+            if let bounds = self.switchedBounds { self.bounds = bounds }
             if let at = self.displayAt, self.now >= at { self.hardware.state.displayCount = 1 }
         },
+        waitUntil: { [unowned self] deadline in
+            guard self.stall != nil else { return try await Task.sleep(for: .seconds(60)) }
+            precondition(deadline == self.origin.advanced(by: .seconds(8)))
+            while self.unblock == nil { try Task.checkCancellation(); await Task.yield() }
+            self.now = .seconds(8)
+        },
         geometry: { [unowned self] in (self.display, self.bounds) },
-        capture: { [unowned self] in
+        discover: { [unowned self] in
+            if self.stall == .lookup { await withCheckedContinuation { self.unblock = $0 } }
+            self.now += self.lookupDelay
+            self.lookupReturned = true
             guard self.now >= self.shareableAt else { return nil }
-            self.starts += 1
-            if self.startFails { throw CocoaError(.fileReadUnknown) }
-            let screen = Screen(Int(self.bounds.width), Int(self.bounds.height))
-            if self.deniedDuringStart { screen.recordStop(SCStreamError(.userDeclined)) }
-            self.screens.append(screen)
-            return CaptureHub.Source(display: self.display, bounds: self.bounds, screen: screen,
-                                     stop: { [unowned self] in self.stops += 1 })
+            return { [unowned self] in
+                self.starts += 1
+                if self.stall == .start { await withCheckedContinuation { self.unblock = $0 } }
+                if self.startFails { throw CocoaError(.fileReadUnknown) }
+                let screen = Screen(Int(self.bounds.width), Int(self.bounds.height))
+                if self.interruptNextStart {
+                    self.interruptNextStart = false
+                    screen.recordStop(SCStreamError(.noCaptureSource))
+                }
+                if self.deniedDuringStart { screen.recordStop(SCStreamError(.userDeclined)) }
+                self.screens.append(screen)
+                return CaptureHub.Source(display: self.display, bounds: self.bounds, screen: screen,
+                                         stop: { [unowned self] in self.stops += 1 })
+            }
         }
     )
 
@@ -114,7 +139,9 @@ private final class Hardware: DesktopEnvironmentReading, PowerManaging {
         signal(SIGPIPE, SIG_IGN)
         alarm(15)
         try await immediateAndShared()
+        try await earlyInterruption()
         try await polling()
+        await suspendedDiscovery()
         await failures()
         try await cancellation()
         try await monitoring()
@@ -147,6 +174,25 @@ private final class Hardware: DesktopEnvironmentReading, PowerManaging {
         precondition(f.hardware.live.isEmpty && f.stops == 1)
     }
 
+    static func earlyInterruption() async throws {
+        let f = Fixture(), a = Peer()
+        _ = try await f.hub.attach(a.session)
+        a.started()
+        f.screens[0].recordStop(SCStreamError(.noCaptureSource))
+        // A timer tick may precede the WindowServer display change.
+        f.interruptNextStart = true
+        f.shareableAt = .milliseconds(250)
+        f.switchedBounds = CGRect(x: 0, y: 0, width: 6, height: 4)
+        f.hub.reconfigureIfNeeded()
+        precondition(!a.session.stopping && f.bounds.width == 4)
+        while f.stops < 2 { await Task.yield() }
+        precondition(f.slept && f.starts == 3 && f.hardware.wakes == 1 && f.hardware.live == [3, 4])
+        let pixels = Data(repeating: 6, count: 96)
+        f.screens[2].publish(pixels)
+        a.expect("[6,4]\n", bytes: pixels)
+        f.hub.detach(a.session.id)
+    }
+
     static func polling() async throws {
         for waitForShareableContent in [false, true] {
             let f = Fixture(), a = Peer()
@@ -166,6 +212,30 @@ private final class Hardware: DesktopEnvironmentReading, PowerManaging {
         f.hardware.state.displayCount = 0
         await f.rejected(.displayUnavailable)
         precondition(f.now == .seconds(8) && f.starts == 0 && f.hardware.wakes == 1)
+
+        let late = Fixture()
+        late.hardware.state.displayCount = 0
+        late.displayAt = .seconds(8)
+        late.oversleep = .seconds(8)
+        await late.rejected(.displayUnavailable)
+        precondition(late.starts == 0 && late.now > .seconds(8))
+    }
+
+    static func suspendedDiscovery() async {
+        let late = Fixture()
+        late.lookupDelay = .seconds(9)
+        await late.rejected(.displayUnavailable)
+        precondition(late.starts == 0)
+        for stage in [Fixture.Stall.lookup, .start] {
+            let f = Fixture()
+            f.stall = stage
+            await f.rejected(.displayUnavailable)
+            precondition(f.now == .seconds(8) && f.unblock != nil)
+            f.unblock?.resume()
+            while !f.lookupReturned || (stage == .start && f.stops == 0) { await Task.yield() }
+            precondition(f.starts == (stage == .lookup ? 0 : 1) && f.stops == f.starts)
+            precondition(f.hardware.live.isEmpty)
+        }
     }
 
     static func failures() async {

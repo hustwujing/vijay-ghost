@@ -65,7 +65,8 @@ asyncio.run(check_already_closed_input())
 asyncio.run(run())
 
 
-async def check_stdio_offer(disconnect_during_verification=False, stall_before_dimensions=False, terminal=None, live_failure=False):
+async def check_stdio_offer(disconnect_during_verification=False, stall_before_dimensions=False, terminal=None,
+                            live_failure=False, after_verification=None):
     import contextlib
     import json
     import os
@@ -99,6 +100,13 @@ with socket.socket(socket.AF_UNIX) as sock:
         assert sock.recv(1) == b""
         Path(marker + ".closed").touch()
         sys.exit()
+    if outcome := os.environ.get("BRIDGE_AFTER_VERIFICATION"):
+        sock.sendall(b"VG-VERIFIED\\n")
+        if outcome == "instant":
+            sock.sendall(b"VG-FRAMES 1\\nVG-ERROR 1 BATTERY_CRITICAL\\n")
+        elif outcome == "denied":
+            sock.sendall(b"VG-ERROR 1 SCREEN_PERMISSION_REVOKED\\n")
+        sys.exit()
     if os.environ.get("BRIDGE_STALL_DIMENSIONS"):
         sock.sendall(b"VG-VERIFIED\\n")
         assert sock.recv(1) == b""
@@ -116,6 +124,8 @@ with socket.socket(socket.AF_UNIX) as sock:
         env = dict(os.environ, HOME=str(root), PATH=str(root) + os.pathsep + os.environ["PATH"],
                    BRIDGE_PYTHON=sys.executable, BRIDGE_PEER=str(peer))
         marker = root / "received"
+        if after_verification:
+            env["BRIDGE_AFTER_VERIFICATION"] = after_verification
         if live_failure:
             env["BRIDGE_LIVE_FAILURE"] = "1"
         if disconnect_during_verification:
@@ -158,6 +168,13 @@ with socket.socket(socket.AF_UNIX) as sock:
                 assert await line() == b""
                 return
             assert await line() == b"VG-VERIFIED\n"
+            if after_verification:
+                expected = {"eof": b"VG-UPDATE-REQUIRED\n", "instant": b"VG-ERROR 1 BATTERY_CRITICAL\n",
+                            "denied": b"VG-ERROR 1 SCREEN_PERMISSION_REVOKED\n"}
+                assert await asyncio.wait_for(proc.wait(), 5) != 0
+                assert await proc.stdout.read() == expected[after_verification], after_verification
+                assert b"Traceback" not in await proc.stderr.read()
+                return
             if stall_before_dimensions:
                 assert await asyncio.wait_for(proc.wait(), 3) != 0
                 diagnostics = await proc.stderr.read()
@@ -195,6 +212,8 @@ with socket.socket(socket.AF_UNIX) as sock:
                 await proc.wait()
 
 
+for outcome in ("denied", "eof", "instant"):
+    asyncio.run(check_stdio_offer(after_verification=outcome))
 for terminal in ("[2,2]\nPRIVATE_PIXELS", "VG-FRAMES 2", "VG-STATUS 2 PRIVATE_STAGE", "VG-ERROR 1 PRIVATE_FAILURE", "ERROR expired"):
     asyncio.run(check_stdio_offer(terminal=terminal))
 asyncio.run(check_stdio_offer(stall_before_dimensions=True))
