@@ -88,6 +88,22 @@ with sync_playwright() as pw:
             page.screenshot(path=root/'.build/guide.png')
         page.locator('#dismiss').click()
         assert page.evaluate("saved")=="1,1,62,0,10"
+        assert page.evaluate("!!document.querySelector('#magnify')")
+        page.evaluate("window.initialView=desktopControls.snapshot(); document.querySelector('#magnify').click()")
+        for width,height,touch_mode in [(390,844,'direct'),(844,390,'trackpad')]:
+            page.set_viewport_size(dict(width=width,height=height))
+            page.evaluate("mode=>desktopControls.restore(['free',2000000,750000,250000,990000,10000,mode,10])",touch_mode)
+            page.wait_for_function("""() => {
+              const lens=document.querySelector('#lens'), box=lens.getBoundingClientRect();
+              return box.width>0 && box.left>=0 && box.right<=innerWidth && box.top>=0 &&
+                box.bottom<=innerHeight && lens.getContext('2d').getImageData(
+                  lens.width/2,lens.height/2,1,1).data[3]===255;
+            }""",timeout=3000)
+        page.set_viewport_size(dict(width=390,height=844))
+        page.evaluate("desktopInput('pause-input')")
+        assert page.evaluate("document.querySelector('#lens').width===0 && !messages.length")
+        page.evaluate("desktopInput('resume-input')")
+        page.evaluate("document.querySelector('#magnify').click();desktopControls.restore(initialView)")
         button=page.locator('#launcher').bounding_box()
         assert button['width']==button['height']==48
         page.mouse.move(button['x']+24,button['y']+24)

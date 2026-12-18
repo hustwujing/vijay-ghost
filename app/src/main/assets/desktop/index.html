@@ -131,6 +131,7 @@ function point(e){
 }
 if(config.embedded){
   const controls=installDesktopControls({
+    source:video,
     root:$('main'),control:config.control,enabled:()=>reported&&!paused&&!ended,send,
     size:()=>[video.videoWidth,video.videoHeight],
     render(left,top,scale,geometry){

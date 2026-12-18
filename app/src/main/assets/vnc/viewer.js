@@ -433,6 +433,7 @@ window.addEventListener('message',async event=>{
     Object.assign(rfb._canvas.style,{position:'absolute',margin:'0'});
     const residual={x:0,y:0};
     const controls=installDesktopControls({
+      source:rfb._canvas,
       onReset(){residual.x=residual.y=0},
       root:$('screen'),control:!readOnly,enabled:()=>live&&!paused&&!ended,
       size:()=>[rfb._fbWidth,rfb._fbHeight],

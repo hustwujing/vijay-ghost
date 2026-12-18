@@ -1,7 +1,7 @@
 'use strict';
 // Coordinates stay normalized across frame-size and viewport changes. The
 // adapter sizes the actual surface so physical mouse hit-testing stays native.
-window.installDesktopControls=function({root,size,render,enabled,control,send,onReset}){
+window.installDesktopControls=function({root,source,size,render,enabled,control,send,onReset}){
   const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
   const cursor=document.createElement('div');
   cursor.style.cssText='position:absolute;z-index:1;pointer-events:none;border-radius:50%;width:18px;height:18px;border:2px solid white;background:#38cba7aa;box-shadow:0 0 0 1px black;transform:translate(-50%,-50%)';
@@ -11,7 +11,35 @@ window.installDesktopControls=function({root,size,render,enabled,control,send,on
   let x=.5,y=.5,cx=.5,cy=.5,mode='trackpad',geometry='fit',sensitivity=1;
   let w,h,W,H,left,top,scale,minimum,zoom=1;
   const changed=()=>window.dispatchEvent(new Event('desktopchange'));
+  const lens=document.createElement('canvas');
+  lens.id='lens';
+  lens.hidden=true;
+  lens.width=0;
+  lens.style.cssText='position:absolute;z-index:2;pointer-events:none;border-radius:50%;outline:2px solid white;box-shadow:0 3px 12px #0009;background:#122034';
+  let magnify=false,frame;
+  function clearLens(){
+    cancelAnimationFrame(frame);
+    frame=null;
+    lens.hidden=true;
+    if(lens.width)lens.width=0;
+  }
+  function drawLens(){
+    const px=left+x*w*scale,py=top+y*h*scale;
+    const d=Math.floor(Math.min(132,W-8,(H-48)/2));
+    if(!magnify||cursor.hidden||document.hidden||!enabled()||!scale||d<24||
+       px<0||px>W||py<0||py>H||source.readyState<2)return clearLens();
+    if(lens.width!==d)lens.width=lens.height=d;
+    const ctx=lens.getContext('2d');
+    ctx.clearRect(0,0,d,d);
+    const span=d/(scale*2);
+    ctx.drawImage(source,x*w-span/2,y*h-span/2,span,span,0,0,d,d);
+    lens.style.left=clamp(px-d/2,4,W-d-4)+'px';
+    lens.style.top=(py>=H/2?py-d-20:py+20)+'px';
+    lens.hidden=false;
+    frame=requestAnimationFrame(drawLens);
+  }
   function layout(){
+    clearLens();
     [w,h]=size();
     W=root.clientWidth; H=root.clientHeight;
     if(!w||!h||!W||!H)return;
@@ -26,6 +54,7 @@ window.installDesktopControls=function({root,size,render,enabled,control,send,on
     position();
   }
   function position(){
+    if(magnify&&frame==null)drawLens();
     cursor.style.left=left+x*w*scale+'px';
     cursor.style.top=top+y*h*scale+'px';
   }
@@ -52,6 +81,7 @@ window.installDesktopControls=function({root,size,render,enabled,control,send,on
     pending=false;
   }
   function reset(){
+    clearLens();
     clearTimeout(timer);
     clearTimeout(tapTimer);
     pending=false;
@@ -201,6 +231,15 @@ window.installDesktopControls=function({root,size,render,enabled,control,send,on
       layout();changed();
       return true;
     },
+    toggleLens(){
+      magnify=!magnify;
+      if(magnify){
+        root.append(lens);
+        cursor.hidden=false;
+        position();
+      }else clearLens();
+      return magnify;
+    },
     get pointer(){return {x,y}},
     reset,layout,get active(){return !!fingers.size},get mode(){return mode},
     get geometry(){return geometry},get sensitivity(){return sensitivity},
@@ -305,6 +344,14 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     controls.setMode(direct?'direct':'trackpad');
     controls.setSensitivity(speed/10);
     window.addEventListener('desktopchange',refresh);refresh();
+    const toggle=button(menu,'放大镜 · 关',()=>{
+      const active=controls.toggleLens();
+      toggle.textContent=active?'放大镜 · 开':'放大镜 · 关';
+      toggle.setAttribute('aria-pressed',String(active));
+      collapse();
+    });
+    toggle.id='magnify';
+    toggle.setAttribute('aria-pressed','false');
     button(menu,'右键',()=>controls.click('right'));
     label=document.createElement('label');
     label.innerHTML='灵敏度<input type="range" min="5" max="30" aria-label="触控板灵敏度"><output></output>';

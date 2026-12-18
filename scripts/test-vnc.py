@@ -410,6 +410,22 @@ def connected(browser,mode,apple=False):
     page.mouse.click(195,394)
     if mode=='control':
         page.locator('#launcher').click()
+        page.evaluate("window.beforeLens=rx.length")
+        assert page.evaluate("!!document.querySelector('#magnify')")
+        page.evaluate("window.initialView=desktopControls.snapshot(); document.querySelector('#magnify').click()")
+        for width,height,touch_mode in [(390,844,'direct'),(844,390,'trackpad')]:
+            page.set_viewport_size(dict(width=width,height=height))
+            page.evaluate("mode=>desktopControls.restore(['free',2000000,750000,250000,990000,10000,mode,10])",touch_mode)
+            page.wait_for_function("""() => {
+              const lens=document.querySelector('#lens'), box=lens.getBoundingClientRect();
+              return box.width>0 && box.left>=0 && box.right<=innerWidth && box.top>=0 &&
+                box.bottom<=innerHeight && lens.getContext('2d').getImageData(
+                  lens.width/2,lens.height/2,1,1).data[3]===255;
+            }""",timeout=3000)
+        page.set_viewport_size(dict(width=390,height=844))
+        assert not page.evaluate("rx.slice(beforeLens).some(v=>v.startsWith('input:'))")
+        page.evaluate("document.querySelector('#magnify').click();desktopControls.restore(initialView)")
+        page.locator('#launcher').click()
         page.locator('#keyboard').click()
         field=page.locator('#input')
         field.press_sequentially('abc')
@@ -440,7 +456,11 @@ def connected(browser,mode,apple=False):
         page.mouse.down()
         page.keyboard.down('Shift')
         wait(page, "rx.some(x=>x.startsWith('input:1:') && atob(x.split(':')[2]).charCodeAt(1)===1)")
+        page.evaluate("document.querySelector('#magnify').click()")
+        wait(page,"document.querySelector('#lens').width>0")
         send(page,'pause-input:2')
+        wait(page,"rfb.viewOnly && document.querySelector('#lens').width===0")
+        page.evaluate("document.querySelector('#magnify').click()")
         send(page,'clear-input:2')
         wait(page,"rx.includes('cleared:2:'+JSON.stringify(desktopControls.snapshot()))")
         wait(page, "rx.filter(x=>x.startsWith('release:2:')).length===2")
