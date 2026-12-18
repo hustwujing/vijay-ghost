@@ -409,6 +409,10 @@ async def main(args):
             print("发送尺寸", track.size or "随主屏调整", "20 fps / 850 kbps", flush=True)
         channel = pc.createDataChannel("desktop")
 
+        @channel.on("close")
+        def channel_closed():
+            stop.set()
+
         @channel.on("message")
         def message(raw):
             if not isinstance(raw, str) or len(raw) > 4096:
@@ -425,8 +429,13 @@ async def main(args):
                         event = json.loads(raw)
                     except ValueError:
                         return
-                    if isinstance(event, dict) and event.get("kind") in ("click", "right", "text", "key", "scroll"):
+                    if isinstance(event, dict) and event.get("kind") in (
+                            "click", "right", "double", "move", "down", "drag", "up",
+                            "text", "key", "shortcut", "scroll"):
                         capture.write((raw + "\n").encode())
+                else:
+                    # Dropping a button-up could leave a drag active.
+                    stop.set()
 
         @pc.on("connectionstatechange")
         def state():

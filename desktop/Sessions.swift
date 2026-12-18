@@ -5,6 +5,7 @@ import ScreenCaptureKit
     let id = UUID()
     var diagnostics: DesktopSessionLog?
     let output: FileHandle
+    let inputDevice = DesktopInput()
     let control: Bool
     var phone: TrustedPhone?
     var connected = false
@@ -21,6 +22,7 @@ import ScreenCaptureKit
     var label: String { (phone?.code ?? "待验证") + (control ? " · 控制" : " · 查看") }
     func stop() {
         guard !stopping else { return }
+        inputDevice.release()
         stopping = true
         shutdown(output.fileDescriptor, SHUT_RDWR)
         onStop?()
@@ -47,6 +49,7 @@ import ScreenCaptureKit
     }
 
     func remove(_ session:DesktopSession) {
+        session.inputDevice.release()
         if controller == session.id { controller = nil }
         all.removeValue(forKey:session.id)
     }
@@ -240,6 +243,7 @@ struct CaptureStartError: Error {
             request.session.onStop = nil
             request.result.resume(returning: .failure(CaptureStartError(failure ?? .captureStartFailed)))
         } else if let viewer = viewers.removeValue(forKey: id) {
+            viewer.session.inputDevice.release()
             viewer.session.onStop = nil
             source?.screen.detach(id)
             lease.releaseCapture()
@@ -295,6 +299,7 @@ struct CaptureStartError: Error {
         // ScreenCaptureKit can lose the old source before WindowServer updates its geometry.
         if state.displayCount == 0 || source.screen.stopReason != nil ||
             geometry() != (source.display, source.bounds) {
+            for viewer in viewers.values { viewer.session.inputDevice.release() }
             start()
         }
     }

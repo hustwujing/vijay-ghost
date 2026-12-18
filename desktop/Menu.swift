@@ -803,12 +803,14 @@ import UserNotifications
         } else if sessions.acceptsInput(peer) && allowControl && AXIsProcessTrusted(),
                   let bounds = hub.inputBounds(for: peer) {
             switch input.kind {
-            case "click", "right": peer.diagnostics?.input(.tapCount)
+            case "click", "right", "double": peer.diagnostics?.input(.tapCount)
             case "scroll": peer.diagnostics?.input(.scrollCount)
-            case "key", "text": peer.diagnostics?.input(.keyCount)
+            case "key", "text", "shortcut": peer.diagnostics?.input(.keyCount)
             default: break
             }
-            input.send(to:bounds)
+            peer.inputDevice.send(input, to:bounds)
+        } else {
+            peer.inputDevice.release()
         }
     }
 }
