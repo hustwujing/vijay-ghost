@@ -35,6 +35,7 @@ interface RemoteDesktopTransport extends AutoCloseable {
         void onEvent(long generation, Event event, Failure failure);
         void onLocalFailure(long generation, LocalFailure failure);
         default void onViewerReady(long generation) {}
+        default void recoveredFrame(long token) {}
         default void connectivity(long token, boolean connected) {}
         default void onDetails(long generation) {}
         void requestCredential(long generation, String attempt, MacAuth auth, CredentialReady callback);
@@ -48,7 +49,7 @@ interface RemoteDesktopTransport extends AutoCloseable {
     void clearInputState();
     /** Called after disabling native input. Null means the old page could not quiesce. */
     default void clearForHandoff(Consumer<DesktopViewport> viewport) { viewport.accept(null); }
-    /** Prepare the page while native dispatch is still disabled. */
+    /** Prepare the page while native dispatch is disabled. Null retains current page geometry. */
     default void resumeForHandoff(DesktopViewport viewport, Consumer<Boolean> ready) { ready.accept(false); }
     /** Stop media and signaling now. Retain only a rendered cover until close(). */
     default void freezeFrame(Consumer<Boolean> result) { result.accept(false); }

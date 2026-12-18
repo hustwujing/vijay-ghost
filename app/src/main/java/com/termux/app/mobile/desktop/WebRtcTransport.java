@@ -514,6 +514,10 @@ final class WebRtcTransport implements RemoteDesktopTransport {
                 }
                 return true;
             }
+            if (answered && progress.current == Step.LIVE && "recovered-frame".equals(type)) {
+                listener.recoveredFrame(generation);
+                return true;
+            }
             if (answered && progress.current == Step.LIVE &&
                     ("connected".equals(type) || "disconnected".equals(type))) {
                 listener.connectivity(generation, "connected".equals(type));
@@ -635,7 +639,7 @@ final class WebRtcTransport implements RemoteDesktopTransport {
 
     @Override public void resumeForHandoff(DesktopViewport viewport, Consumer<Boolean> ready) {
         if (viewer == null || closed || !macAuthenticated) { ready.accept(false); return; }
-        viewer.evaluateJavascript("desktopInput('resume-input'," + viewport.json() + ")",
+        viewer.evaluateJavascript("desktopInput('resume-input'," + (viewport == null ? "desktopControls.snapshot()" : viewport.json()) + ")",
             value -> {
                 pageResumed = !closed && "true".equals(value);
                 ready.accept(pageResumed);

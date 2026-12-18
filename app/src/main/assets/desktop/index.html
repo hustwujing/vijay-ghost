@@ -249,15 +249,36 @@ function reportIceFailure(){
   post({type:'ice-failed'});
 }
 pc.oniceconnectionstatechange=reportIceFailure;
+let recoveryEpoch=0, interrupted=false;
+function awaitRecoveryFrame(epoch){
+  const previous=video.getVideoPlaybackQuality?.().totalVideoFrames;
+  const verify=()=>{
+    if(epoch!==recoveryEpoch || ended || iceFailed || pc.connectionState!=='connected')return;
+    if(video.readyState>=2 && (!config.control || channel?.readyState==='open') &&
+        (video.requestVideoFrameCallback || video.getVideoPlaybackQuality?.().totalVideoFrames>previous)){
+      post({type:'recovered-frame'});
+    }else schedule();
+  };
+  const schedule=()=>video.requestVideoFrameCallback ? video.requestVideoFrameCallback(verify) : requestAnimationFrame(verify);
+  schedule();
+}
 pc.onconnectionstatechange=()=>{
   reportIceFailure();
   if(iceFailed || ended)return;
   if(config.embedded && reported && pc.connectionState==='disconnected'){
     desktopInput('pause-input');
+    interrupted=true;
+    recoveryEpoch++;
     post({type:'disconnected'});
     return;
   }
-  if(config.embedded && pc.connectionState==='connected')post({type:'connected'});
+  if(config.embedded && pc.connectionState==='connected'){
+    post({type:'connected'});
+    if(interrupted){
+      interrupted=false;
+      awaitRecoveryFrame(recoveryEpoch);
+    }
+  }
   if(['failed','disconnected','closed'].includes(pc.connectionState))stop(config.embedded?'连接已断开，请在手机上重试。':'连接已断开，请从 Mac 重新发起。');
 };
 pc.ondatachannel=e=>{

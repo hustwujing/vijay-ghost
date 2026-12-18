@@ -97,7 +97,7 @@ public final class RemoteDesktopActivity extends Activity {
     private boolean vpn, observing;
     private final Runnable expiry = this::finish;
     private final Runnable grace = this::interrupted;
-    private final Runnable handoffTimeout = () -> { if (recovering) finish(); };
+    private final Runnable handoffTimeout = () -> { if (current != null && current.restoring) finish(); };
     private final ConnectivityManager.NetworkCallback observer = new ConnectivityManager.NetworkCallback() {
         @Override public void onAvailable(Network n) { ui.post(() -> changed(n)); }
         @Override public void onLost(Network n) {
@@ -116,7 +116,17 @@ public final class RemoteDesktopActivity extends Activity {
         if (!resumed || java.util.Objects.equals(network, next)) return;
         Network before = network;
         network = next;
-        if (before != null && current != null && current.live && !current.stopped) interrupted();
+        if (before != null && current != null && !current.stopped) {
+            if (current.live) interrupted();
+            else if (recovering) {
+                if (current.rejected || current.problem != null || current.active != null ||
+                        (current.scope != null && !current.authenticated)) { finish(); return; }
+                ui.removeCallbacks(handoffTimeout);
+                removeSession();
+                waitForNetwork();
+                return;
+            }
+        }
         if (recovering && current != null && vpn && !isVpn(next)) { finish(); return; }
         if (!recovering) vpn = isVpn(next);
     }
@@ -127,6 +137,7 @@ public final class RemoteDesktopActivity extends Activity {
         cancelUpgrade();
         cancelSelection();
         recovering = true;
+        ui.removeCallbacks(handoffTimeout);
         current.retire();
         overlay.tip.dismiss();
         content.removeView(progress);
@@ -679,23 +690,51 @@ public final class RemoteDesktopActivity extends Activity {
         final long generation = GENERATIONS.incrementAndGet();
         final boolean replacing = route == Route.VNC && planner.spent();
         private boolean stopped, authenticated, firstFrame, live, inputEnabled, pageReady;
-        private boolean disconnected, restoring;
+        private boolean disconnected, awaitingFrame, restoring;
 
         @Override public void connectivity(long token, boolean connected) {
-            if (!accepts(token) || this != current || !live || disconnected == !connected) return;
+            if (!accepts(token) || this != current || !live) return;
             if (!resumed) { finish(); return; }
-            disconnected = !connected;
-            updateInput();
             if (connected) {
-                recovery.live(now());
-                ui.removeCallbacks(grace);
-                overlay.hide(transport.hasDetailsAction());
-            } else {
-                cancelUpgrade();
-                cancelSelection();
-                overlay.show("网络暂时中断…", null);
-                ui.postDelayed(grace, DesktopReconnect.GRACE);
+                awaitingFrame = disconnected && !restoring;
+                return;
             }
+            awaitingFrame = false;
+            if (restoring) { interrupted(); return; }
+            if (disconnected) return;
+            disconnected = true;
+            updateInput();
+            cancelUpgrade();
+            cancelSelection();
+            overlay.show("网络暂时中断…", null);
+            ui.postDelayed(grace, DesktopReconnect.GRACE);
+        }
+
+        @Override public void recoveredFrame(long token) {
+            if (!accepts(token) || this != current || !awaitingFrame || !disconnected) return;
+            awaitingFrame = false;
+            ui.removeCallbacks(grace);
+            restoreInput(token);
+        }
+
+        private void restoreInput(long token) {
+            restoring = true;
+            ui.postDelayed(handoffTimeout, 2000);
+            transport.resumeForHandoff(savedView, ok -> {
+                if (current != this || !accepts(token) || !restoring) return;
+                ui.removeCallbacks(handoffTimeout);
+                if (!ok || !resumed || now() >= recovery.deadline) { finish(); return; }
+                savedView = null;
+                restoring = false;
+                recovering = false;
+                if (disconnected) {
+                    disconnected = false;
+                    recovery.live(now());
+                    overlay.hide(transport.hasDetailsAction());
+                    updateInput();
+                    schedulePoll();
+                } else onEvent(token, Event.LIVE, null);
+            });
         }
 
         private boolean delivered;
@@ -752,20 +791,10 @@ public final class RemoteDesktopActivity extends Activity {
                     break;
                 case LIVE:
                     if (!firstFrame || live || restoring) return;
-                    if (recovering && savedView != null) {
-                        restoring = true;
-                        ui.postDelayed(handoffTimeout, 2000);
-                        transport.resumeForHandoff(savedView, ok -> {
-                            if (current != this || !accepts(token) || !restoring) return;
-                            ui.removeCallbacks(handoffTimeout);
-                            if (!ok || !resumed) { finish(); return; }
-                            savedView = null;
-                            restoring = false;
-                            onEvent(token, Event.LIVE, null);
-                        });
+                    if (recovering) {
+                        restoreInput(token);
                         return;
                     }
-                    recovering = false;
                     recovery.live(now());
                     live = true;
                     schedulePoll();

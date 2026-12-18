@@ -217,6 +217,7 @@ with sync_playwright() as pw:
         }""")
         assert "ice-failed" not in signals
         page.evaluate("""() => {
+            video.requestVideoFrameCallback=cb=>window.recoveryFrame=cb;
             for(const value of ['disconnected','connected']){
                 Object.defineProperty(pc,'connectionState',{value,configurable:true});
                 pc.onconnectionstatechange();
@@ -224,6 +225,8 @@ with sync_playwright() as pw:
             delete pc.connectionState;
         }""")
         assert signals[-2:] == ["disconnected", "connected"]
+        page.evaluate("recoveryFrame()")
+        assert signals[-1] == "recovered-frame"
         assert page.evaluate("paused")
         page.evaluate("ice('failed'); ice('failed')")
         assert signals.count("ice-failed") == 1

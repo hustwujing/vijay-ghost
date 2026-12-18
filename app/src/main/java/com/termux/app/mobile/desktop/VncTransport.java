@@ -578,7 +578,7 @@ final class VncTransport implements RemoteDesktopTransport {
 
     @Override public void resumeForHandoff(DesktopViewport viewport, java.util.function.Consumer<Boolean> ready) {
         if (viewer == null || closed || !live) { ready.accept(false); return; }
-        viewer.evaluateJavascript("desktopControls.restore(" + viewport.json() + ")",
+        viewer.evaluateJavascript("desktopControls.restore(" + (viewport == null ? "desktopControls.snapshot()" : viewport.json()) + ")",
             result -> ready.accept(!closed && "true".equals(result)));
     }
 

@@ -82,7 +82,7 @@ public class RemoteDesktopActivityTest {
             cleared = callback;
         }
         @Override public void resumeForHandoff(DesktopViewport fit, Consumer<Boolean> callback) {
-            assertSame(VIEW, fit);
+            if (fit != null) assertSame(VIEW, fit);
             assertFalse(enabled);
             resumed = callback;
         }
@@ -147,6 +147,11 @@ public class RemoteDesktopActivityTest {
             assertFalse(old.enabled);
             shadowOf(Looper.getMainLooper()).idleFor(2999, TimeUnit.MILLISECONDS);
             old.listener.connectivity(old.generation, true);
+            assertFalse(old.enabled);
+            assertNull(old.resumed);
+            old.listener.recoveredFrame(old.generation);
+            assertFalse(old.enabled);
+            old.resumed.accept(true);
             assertTrue(old.enabled);
             old.listener.connectivity(old.generation, false);
             shadowOf(Looper.getMainLooper()).idleFor(3000, TimeUnit.MILLISECONDS);
@@ -162,6 +167,37 @@ public class RemoteDesktopActivityTest {
             assertTrue(replacement.enabled);
             assertFalse(old.enabled);
             assertEquals(1, old.closes);
+        }
+    }
+
+    @Test public void reconnectRepeatedLossAndMissingSnapshot() {
+        try (ActivityController<RemoteDesktopActivity> owner = open()) {
+            Fake old = sessions.get(0);
+            old.live();
+            old.listener.connectivity(old.generation, false);
+            shadowOf(Looper.getMainLooper()).idleFor(3, TimeUnit.SECONDS);
+            shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+            Fake candidate = sessions.get(1);
+            android.net.ConnectivityManager.NetworkCallback callback =
+                ReflectionHelpers.getField(owner.get(), "observer");
+            callback.onLost(ReflectionHelpers.getField(owner.get(), "network"));
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(1, candidate.closes);
+            candidate.live();
+            assertFalse(candidate.enabled);
+            DesktopReconnect budget = ReflectionHelpers.getField(owner.get(), "recovery");
+            assertEquals(2, budget.attempts);
+            shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+            assertEquals(2, sessions.size());
+            shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+            Fake next = sessions.get(2);
+            next.live();
+            assertFalse(next.enabled);
+            assertNotNull(next.resumed);
+            shadowOf(Looper.getMainLooper()).idleFor(2, TimeUnit.SECONDS);
+            assertTrue(owner.get().isFinishing());
+            next.resumed.accept(true);
+            assertFalse(next.enabled);
         }
     }
 
