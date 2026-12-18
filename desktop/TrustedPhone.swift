@@ -37,7 +37,13 @@ struct TrustedPhone: Codable, Equatable {
         fingerprint == request.fingerprint && (!request.control || control)
     }
 
-    static func verify(_ line:String, nonce:String, control:Bool, password:ConnectionPassword) -> Result<TrustedPhone, DesktopFailure> {
+    enum Authentication: Equatable {
+        case success(TrustedPhone)
+        case failure(DesktopFailure)
+        case expired
+    }
+
+    static func verify(_ line:String, nonce:String, control:Bool, password:ConnectionPassword) -> Authentication {
         let parts = line.split(separator:" ")
         guard parts.count == 3, nonce.utf8.count == 64,
               let der = Data(base64Encoded:String(parts[0])),
@@ -52,13 +58,13 @@ struct TrustedPhone: Codable, Equatable {
         return .success(TrustedPhone(fingerprint:Data(SHA256.hash(data:der)),control:control))
     }
 
-    static func authenticate(_ stream:FileHandle,control:Bool,password:ConnectionPassword, timeout:TimeInterval = 90) async -> Result<TrustedPhone, DesktopFailure> {
+    static func authenticate(_ stream:FileHandle,control:Bool,password:ConnectionPassword,
+                             deadline: ContinuousClock.Instant = .now.advanced(by: .seconds(90))) async -> Authentication {
         var bytes = [UInt8](repeating:0,count:32)
         guard SecRandomCopyBytes(kSecRandomDefault,32,&bytes)==errSecSuccess else {return .failure(.deviceProofRejected)}
         let nonce = bytes.map { String(format:"%02x",$0) }.joined()
         do { try stream.write(contentsOf:Data("VG-CHALLENGE \(nonce) \(password.salt.base64EncodedString())\n".utf8)) }
         catch { return .failure(.deviceProofRejected) }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
         let expiry = Task {
             try await Task.sleep(until: deadline, clock: .continuous)
             shutdown(stream.fileDescriptor,SHUT_RD)
@@ -69,11 +75,12 @@ struct TrustedPhone: Codable, Equatable {
             while let chunk = stream.receiveChunk(limit:512 - buffer.count) {
                 buffer.append(chunk)
                 if let end = buffer.firstIndex(of:10) {
-                    guard end == buffer.count - 1, ContinuousClock.now < deadline else { return .failure(.deviceProofRejected) }
+                    guard ContinuousClock.now < deadline else { return .expired }
+                    guard end == buffer.count - 1 else { return .failure(.deviceProofRejected) }
                     return verify(String(decoding:buffer.dropLast(), as:UTF8.self), nonce:nonce,control:control,password:password)
                 }
             }
-            return .failure(.deviceProofRejected)
+            return ContinuousClock.now < deadline ? .failure(.deviceProofRejected) : .expired
         }.value
     }
 
@@ -166,11 +173,16 @@ final class TrustedPhoneStore {
          kSecAttrAccount as String:"paired-phone"]
     }
 
-    static func open(now: Date = Date()) throws -> TrustedPhoneStore {
+    fileprivate func authorizeWrite() -> Bool {
+        // Retry only the unchanged snapshot read by the local menu action.
+        persist(records)
+    }
+
+    static func open(now: Date = Date(), interactive: Bool = false) throws -> TrustedPhoneStore {
         var q = query
         q[kSecReturnData as String] = true
         var result: CFTypeRef?
-        let status = DesktopKeychain.read(q, interactive: false, result: &result)
+        let status = DesktopKeychain.read(q, interactive: interactive, result: &result)
         let records: [TrustedPhoneRecord]
         if status == errSecItemNotFound {
             records = []
@@ -182,9 +194,11 @@ final class TrustedPhoneStore {
         return TrustedPhoneStore(records: records) { updated in
             guard let data = try? JSONEncoder().encode(updated) else { return false }
             var previous = DarwinBoolean(false)
-            guard SecKeychainGetUserInteractionAllowed(&previous) == errSecSuccess,
-                  SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { return false }
-            defer { SecKeychainSetUserInteractionAllowed(previous.boolValue) }
+            if !interactive {
+                guard SecKeychainGetUserInteractionAllowed(&previous) == errSecSuccess,
+                      SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { return false }
+            }
+            defer { if !interactive { SecKeychainSetUserInteractionAllowed(previous.boolValue) } }
             let attributes = [kSecValueData as String: data]
             if exists {
                 return SecItemUpdate(query as CFDictionary, attributes as CFDictionary) == errSecSuccess
@@ -198,5 +212,82 @@ final class TrustedPhoneStore {
     static func revokeAll() -> Bool {
         let status = SecItemDelete(query as CFDictionary)
         return status == errSecSuccess || status == errSecItemNotFound
+    }
+}
+
+// Password and phone records have independent Keychain access controls.
+final class DesktopKeychainAccess {
+    private let readPassword: (Bool) throws -> ConnectionPassword?
+    private let openStore: (Bool) throws -> TrustedPhoneStore
+    private(set) var passwordBlocked = false
+    private(set) var trusted: [TrustedPhone] = []
+    private enum TrustFailure { case read, write }
+    private var trustFailure: TrustFailure?
+
+    init(loadPassword: @escaping (Bool) throws -> ConnectionPassword? = ConnectionPassword.load,
+         openStore: @escaping (Bool) throws -> TrustedPhoneStore = { try TrustedPhoneStore.open(interactive: $0) }) {
+        self.readPassword = loadPassword
+        self.openStore = openStore
+    }
+
+    var trustAction: String? {
+        switch trustFailure {
+        case .read: return "授权读取已信任手机…"
+        case .write: return "授权保存已信任手机…"
+        case nil: return nil
+        }
+    }
+
+    func loadPassword(interactive: Bool = false) throws -> ConnectionPassword? {
+        do {
+            let password = try readPassword(interactive)
+            passwordBlocked = false
+            return password
+        } catch {
+            passwordBlocked = true
+            throw error
+        }
+    }
+
+    func openTrust() throws -> TrustedPhoneStore {
+        do {
+            let store = try openStore(false)
+            trusted = store.records.map(\.phone)
+            if trustFailure == .read { trustFailure = nil }
+            return store
+        } catch {
+            if trustFailure == nil { trustFailure = .read }
+            throw error
+        }
+    }
+
+    func authorizeTrust() throws {
+        guard let trustFailure else { return }
+        let store = try openStore(true)
+        if trustFailure == .write && !store.authorizeWrite() { throw DesktopFailure.keychainLocked }
+        trusted = store.records.map(\.phone)
+        self.trustFailure = nil
+    }
+
+    func commit(_ decision: EnrollmentDecision, to store: TrustedPhoneStore) -> Bool {
+        guard store.commit(decision) else { trustFailure = .write; return false }
+        trusted = store.records.map(\.phone)
+        trustFailure = nil
+        return true
+    }
+
+    func remove(fingerprint: Data) -> Bool {
+        guard let store = try? openTrust() else { return false }
+        guard store.remove(fingerprint: fingerprint) else { trustFailure = .write; return false }
+        trusted = store.records.map(\.phone)
+        trustFailure = nil
+        return true
+    }
+
+    func revokeAll() -> Bool {
+        guard TrustedPhoneStore.revokeAll() else { trustFailure = .write; return false }
+        trusted = []
+        trustFailure = nil
+        return true
     }
 }

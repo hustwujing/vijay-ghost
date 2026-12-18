@@ -13,7 +13,11 @@ async def run():
     assert wire.getvalue() == "VG-STATUS 1 AUTHENTICATED\nVG-STATUS 1 DEVICE_ENROLLED\n"
     assert await reader.read() == b"frame"
     for header, expected in [(b"VG-ERROR 1 KEYCHAIN_LOCKED\n", "VG-ERROR 1 KEYCHAIN_LOCKED\n"),
-                             (b"VG-ERROR 1 PRIVATE_DETAIL\n", "")]:
+                             (b"VG-ERROR 1 PRIVATE_DETAIL\n", "VG-UPDATE-REQUIRED\n"),
+                             (b"VG-STATUS 2 AUTHENTICATED\n", "VG-UPDATE-REQUIRED\n"),
+                             (b"VG-UPDATE-REQUIRED\n", "VG-UPDATE-REQUIRED\n"),
+                             (b"VG-STATUS 1 FUTURE_STAGE\n", "VG-UPDATE-REQUIRED\n"),
+                             (b"VG-ERROR 2 FUTURE_FAILURE\n", "VG-UPDATE-REQUIRED\n")]:
         reader = asyncio.StreamReader()
         reader.feed_data(header)
         reader.feed_eof()
@@ -25,6 +29,14 @@ async def run():
         else:
             raise AssertionError("capture must terminate on failure")
         assert wire.getvalue() == expected
+
+    reader = asyncio.StreamReader()
+    reader.feed_data(b"VG-ERROR 2 bad\nVG-STATUS 1 UNKNOWN extra\nVG-ERROR 1 _INVALID\nVG-UPDATE-REQUIRED extra\n"
+                     + b"VG-STATUS 1 " + b"A" * 245 + b"\n[640,480]\n")
+    reader.feed_eof()
+    wire = io.StringIO()
+    assert await capture_header(reader, wire) == b"[640,480]\n"
+    assert wire.getvalue() == ""
 
 
 async def check_already_closed_input():
@@ -51,7 +63,7 @@ asyncio.run(check_already_closed_input())
 asyncio.run(run())
 
 
-async def check_stdio_offer(disconnect_during_verification=False, stall_before_dimensions=False):
+async def check_stdio_offer(disconnect_during_verification=False, stall_before_dimensions=False, terminal=None):
     import contextlib
     import json
     import os
@@ -77,6 +89,9 @@ with socket.socket(socket.AF_UNIX) as sock:
     sock.connect(str(Path(sys.argv[1]).with_name("screen.sock")))
     sock.sendall(b"VG-CHALLENGE test\\n")
     assert sock.makefile("rb").readline() == b"proof\\n"
+    if terminal := os.environ.get("BRIDGE_TERMINAL"):
+        sock.sendall(terminal.encode("ascii") + b"\\n")
+        sys.exit()
     if marker := os.environ.get("BRIDGE_DELAY_VERIFY"):
         Path(marker).touch()
         assert sock.recv(1) == b""
@@ -95,6 +110,8 @@ with socket.socket(socket.AF_UNIX) as sock:
         marker = root / "received"
         if disconnect_during_verification:
             env["BRIDGE_DELAY_VERIFY"] = str(marker)
+        if terminal:
+            env["BRIDGE_TERMINAL"] = terminal
         entry = [str(Path(__file__).with_name("share.py").resolve())]
         if stall_before_dimensions:
             env["BRIDGE_STALL_DIMENSIONS"] = "1"
@@ -109,6 +126,17 @@ with socket.socket(socket.AF_UNIX) as sock:
             assert await line() == b"VG-CHALLENGE test\n"
             proc.stdin.write(b"proof\n")
             await proc.stdin.drain()
+            if terminal:
+                assert await asyncio.wait_for(proc.wait(), 3) != 0
+                diagnostics = await proc.stderr.read()
+                assert b"Traceback" not in diagnostics
+                if terminal == "ERROR expired":
+                    assert diagnostics.splitlines()[-1] == b"ERROR expired"
+                else:
+                    assert await line() == b"VG-UPDATE-REQUIRED\n"
+                    assert b"PRIVATE_" not in diagnostics
+                assert await line() == b""
+                return
             if disconnect_during_verification:
                 async def wait_for_file(path):
                     while not path.is_file():
@@ -140,6 +168,8 @@ with socket.socket(socket.AF_UNIX) as sock:
                 await proc.wait()
 
 
+for terminal in ("VG-STATUS 2 PRIVATE_STAGE", "VG-ERROR 1 PRIVATE_FAILURE", "ERROR expired"):
+    asyncio.run(check_stdio_offer(terminal=terminal))
 asyncio.run(check_stdio_offer(stall_before_dimensions=True))
 asyncio.run(check_stdio_offer(disconnect_during_verification=True))
 asyncio.run(check_stdio_offer())

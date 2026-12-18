@@ -20,7 +20,9 @@ import UserNotifications
     private var guide: PermissionGuide?
     private var watchUntil = Date.distantPast
     private var forgetItem = NSMenuItem()
-    private var trusted: [TrustedPhone] = []
+    private let keychain = DesktopKeychainAccess()
+    private var trustItem = NSMenuItem()
+    private var trusted: [TrustedPhone] { keychain.trusted }
     private var connectionsItem = NSMenuItem()
     private var historyItem = NSMenuItem()
     private var history: [String] {
@@ -30,7 +32,7 @@ import UserNotifications
     private var passwordItem = NSMenuItem()
     private var resetItem = NSMenuItem()
     private var hasPassword = false
-    private var keychainBlocked = false
+    private var keychainBlocked: Bool { keychain.passwordBlocked || keychain.trustAction != nil }
     private var passwordOnlyItem = NSMenuItem()
     private var passwordOnly:Bool {
         TrustedPhoneStore.skipsEnrollment(developmentPreference: UserDefaults.standard.bool(forKey:"developmentPasswordOnly"))
@@ -98,11 +100,11 @@ import UserNotifications
         resetItem = add("忘记连接密码…","lock.rotation",#selector(resetPassword))
         controlItem = add("允许手机申请控制", "cursorarrow.click", #selector(toggleControl))
         cancelControlItem = add("关闭控制请求", "xmark.circle", #selector(cancelControl))
+        trustItem = add("授权读取已信任手机…","lock",#selector(authorizeTrust))
         forgetItem = add("已信任手机","iphone",#selector(refreshLists))
         historyItem = add("连接记录","clock",#selector(refreshLists))
-        trusted = (try? TrustedPhoneStore.open().records.map(\.phone)) ?? []
-        do { hasPassword = try ConnectionPassword.load(interactive:false) != nil }
-        catch { keychainBlocked = true }
+        _ = try? keychain.openTrust()
+        hasPassword = (try? keychain.loadPassword()) != nil
         launchItem = add("登录时自动启动", "power", #selector(toggleLogin))
         menu.addItem(.separator())
         screenItem = add("录屏权限", "display", #selector(screenSettings))
@@ -314,13 +316,16 @@ import UserNotifications
         show(passwordOnlyItem, passwordOnly ? .enabled : .disabled, hint:"仍需通过 SSH 和每次连接密码验证，不再要求配对确认。")
         passwordOnlyItem.isEnabled = !active && !editingPassword
         #endif
-        passwordItem.title = keychainBlocked ? "授权读取连接密码…" : hasPassword ? "修改连接密码…" : "设置连接密码…"
+        passwordItem.title = keychain.passwordBlocked ? "授权读取连接密码…" : hasPassword ? "修改连接密码…" : "设置连接密码…"
         resetItem.isHidden = !hasPassword
         passwordItem.isEnabled = !active && !editingPassword
         resetItem.isEnabled = !active && !editingPassword
         connectionsItem.title = "当前连接 · " + String(live.count) + " 台在线"
         refreshLive()
-        forgetItem.title = "已信任手机 · " + String(self.trusted.count)
+        trustItem.isHidden = keychain.trustAction == nil
+        if let action = keychain.trustAction { trustItem.title = action }
+        trustItem.isEnabled = !active && !editingPassword
+        forgetItem.title = keychain.trustAction == nil ? "已信任手机 · " + String(self.trusted.count) : "已信任手机 · 需要授权"
         historyItem.title = "连接记录 · " + String(history.count)
         if !active {
             if !restartItem.isHidden { detail.stringValue = "权限已更新，请重新启动本应用" }
@@ -422,15 +427,21 @@ import UserNotifications
     }
     #endif
     @objc private func setPassword() {
-        if keychainBlocked {
+        if keychain.passwordBlocked {
             do {
-                hasPassword = try ConnectionPassword.load() != nil
-                keychainBlocked = false
+                hasPassword = try keychain.loadPassword(interactive: true) != nil
                 refresh()
             } catch { _ = alert("钥匙串未放行","请在 Mac 上检查登录钥匙串授权。") }
             return
         }
         editPassword(reset:false)
+    }
+    @objc private func authorizeTrust() {
+        guard !active && !editingPassword else { return }
+        do { try keychain.authorizeTrust() }
+        catch { _ = alert("已信任手机未获授权","请检查登录钥匙串，并允许远程桌面访问已信任手机记录。") }
+        refresh()
+        refreshLists()
     }
     @objc private func resetPassword() { editPassword(reset:true) }
 
@@ -440,18 +451,17 @@ import UserNotifications
         Task {
             defer { editingPassword = false; refresh() }
             do {
-                let previous = try ConnectionPassword.load()
+                let previous = try keychain.loadPassword(interactive: true)
                 if reset {
                     let reason = "验证 Mac 用户后重置桌面连接密码并撤销手机信任"
                     guard try await LAContext().evaluatePolicy(.deviceOwnerAuthentication,localizedReason:reason) else { return }
                 }
                 guard let password = ConnectionPassword.edit(previous:previous,reset:reset) else { return }
                 if reset {
-                    guard TrustedPhoneStore.revokeAll() else {
+                    guard keychain.revokeAll() else {
                         _ = alert("无法撤销手机信任","请检查钥匙串，连接密码未变更。")
                         return
                     }
-                    trusted = []
                 }
                 guard password.save(replacing:previous != nil) else {
                     _ = alert("未能保存密码","请确认登录钥匙串可用。")
@@ -531,11 +541,10 @@ import UserNotifications
         guard let fingerprint = sender.representedObject as? Data,
               let phone = trusted.first(where: { $0.fingerprint == fingerprint }),
               alert("撤销 " + phone.code + " 的信任？","此手机的连接会断开。其他手机不受影响。",confirm:"撤销") else { return }
-        guard let store = try? TrustedPhoneStore.open(), store.remove(fingerprint: fingerprint) else {
+        guard keychain.remove(fingerprint: fingerprint) else {
             _ = alert("撤销失败","请检查登录钥匙串是否可用。")
             return
         }
-        trusted = store.records.map(\.phone)
         sessions.revoke(fingerprint)
         refresh()
     }
@@ -624,6 +633,7 @@ import UserNotifications
         func reject(_ reason:String) {
             switch reason {
             case "locked": peer.status = "暂时锁定"
+            case "expired": peer.status = "已超时"
             case "unset": peer.status = "未设置密码"
             default: peer.status = "连接未完成"
             }
@@ -640,26 +650,23 @@ import UserNotifications
         guard cooldown <= Date() else { reject("locked"); return }
         let password: ConnectionPassword
         do {
-            guard let saved = try ConnectionPassword.load(interactive:false) else { reject("unset"); return }
+            guard let saved = try keychain.loadPassword() else { reject("unset"); return }
             password = saved
             hasPassword = true
-            keychainBlocked = false
         } catch {
-            keychainBlocked = true
             reject(.keychainLocked, status: "钥匙串未授权")
             return
         }
         peer.status = "等待验证桌面连接密码"
         let deadline = ContinuousClock.now.advanced(by: .seconds(90))
-        let proof = await TrustedPhone.authenticate(output, control: controlling, password: password)
-        guard !peer.stopping, ContinuousClock.now < deadline else {
-            reject(.deviceProofRejected, status: "已超时")
-            return
-        }
+        let proof = await TrustedPhone.authenticate(output, control: controlling, password: password, deadline: deadline)
+        guard !peer.stopping else { return }
+        guard ContinuousClock.now < deadline else { reject("expired"); return }
         guard cooldown <= Date() else { reject("locked"); return }
         let phone: TrustedPhone
         switch proof {
         case .success(let verified): phone = verified
+        case .expired: reject("expired"); return
         case .failure(let failure):
             attempts += 1
             if attempts >= 5 { cooldown = Date().addingTimeInterval(60); attempts = 0 }
@@ -674,20 +681,19 @@ import UserNotifications
         } catch { return }
         peer.phone = phone
         let store: TrustedPhoneStore?
-        do { store = passwordOnly ? nil : try TrustedPhoneStore.open() }
+        do { store = passwordOnly ? nil : try keychain.openTrust() }
         catch { reject(.keychainLocked, status: "钥匙串未授权"); return }
         let permissions = Permissions.current()
         guard permissions.screen else { reject(.screenPermissionRevoked, status: "缺少录屏权限"); return }
         guard !controlling || allowControl else { reject("control-disabled"); return }
         guard !controlling || permissions.accessibility else { reject("accessibility"); return }
         guard sessions.reserve(peer) else { reject(.controllerBusy, status: "控制权占用"); return }
-        guard ContinuousClock.now < deadline else { reject(.deviceProofRejected, status: "已超时"); return }
+        guard ContinuousClock.now < deadline else { reject("expired"); return }
         if let store {
             let decision = store.authorize(phone: phone, now: Date(), allowControl: allowControl,
                                            streamAlive: output.awaitingCapture && !peer.stopping)
             if case .reject(let failure) = decision { reject(failure, status: "设备验证失败"); return }
-            guard store.commit(decision) else { reject(.keychainLocked, status: "未保存信任"); return }
-            trusted = store.records.map(\.phone)
+            guard keychain.commit(decision, to: store) else { reject(.keychainLocked, status: "未保存信任"); return }
             switch decision {
             case .enroll, .upgrade:
                 notifyEnrollment(phone)

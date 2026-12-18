@@ -53,7 +53,7 @@
     private static func testInvalidLines() {
         let invalidLines = [
             "", "VG-WAIT", "ERROR private-detail", "VG-STATUS", "VG-STATUS 1", "VG-ERROR 1 ",
-            "VG-STATUS 1 UNKNOWN", "VG-ERROR 1 AUTHENTICATED", "VG-STATUS 1 PASSWORD_REJECTED",
+            "VG-STATUS 1 unknown", "VG-ERROR 1 _INVALID", "VG-UPDATE-REQUIRED extra",
             "VG-STATUS 1 AUTHENTICATED private-detail", "VG-ERROR 1 PASSWORD_REJECTED private-detail",
             "VG-STATUS 1  AUTHENTICATED", "VG-STATUS 1\tAUTHENTICATED", "VG-STATUS 1 AUTHENTICATED ",
             "VG-STATUS 1 AUTHENTICATED\n", "VG-ERROR 2", "VG-ERROR 2 PRIVATE DETAIL",
@@ -65,6 +65,10 @@
     }
 
     private static func testVersionAndByteLimit() {
+        for line in ["VG-STATUS 1 FUTURE_STAGE", "VG-ERROR 1 FUTURE_FAILURE", "VG-UPDATE-REQUIRED",
+                     "VG-ERROR 1 AUTHENTICATED", "VG-STATUS 1 PASSWORD_REJECTED"] {
+            precondition(DesktopStatusProtocol.parse(line) == .unsupported)
+        }
         precondition(DesktopStatusProtocol.parse("VG-STATUS 2 AUTHENTICATED") == .unsupported)
         precondition(DesktopStatusProtocol.parse("VG-ERROR 2 PASSWORD_REJECTED") == .unsupported)
 

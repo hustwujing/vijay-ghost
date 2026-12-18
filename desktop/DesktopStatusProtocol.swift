@@ -52,6 +52,7 @@ enum DesktopStatusProtocol {
     }
 
     static func parse(_ line: String) -> Event {
+        if line == "VG-UPDATE-REQUIRED" { return .unsupported }
         let bytes = line.utf8
         if bytes.starts(with: offerPrefix.utf8) {
             let offer = bytes.dropFirst(offerPrefix.utf8.count)
@@ -76,7 +77,7 @@ enum DesktopStatusProtocol {
         if fields[0] == errorPrefix, let failure = DesktopFailure(rawValue: code) {
             return .failure(failure)
         }
-        return .ignore
+        return .unsupported
     }
 
     private static func isCode(_ code: Substring) -> Bool {

@@ -2,6 +2,40 @@ import CryptoKit
 import Foundation
 
 @main struct TestTrustedPhone {
+    static func testTrustAccess(password: ConnectionPassword, view: TrustedPhone, control: TrustedPhone) throws {
+        let record = TrustedPhoneRecord(phone: view, firstSeen: .distantPast, lastSeen: .distantPast)
+        var canRead = false
+        var canWrite = false
+        var saved = [record]
+        let access = DesktopKeychainAccess(loadPassword: { _ in password }, openStore: { interactive in
+            guard canRead || interactive else { throw DesktopFailure.keychainLocked }
+            return TrustedPhoneStore(records: saved) { records in
+                guard canWrite && interactive else { return false }
+                saved = records
+                return true
+            }
+        })
+
+        let loaded = try access.loadPassword()
+        precondition(loaded == password && !access.passwordBlocked)
+        precondition((try? access.openTrust()) == nil)
+        precondition(access.trustAction == "授权读取已信任手机…" && !access.passwordBlocked)
+        try access.authorizeTrust()
+        precondition(access.trustAction == nil && access.trusted == [view])
+
+        canRead = true
+        let store = try access.openTrust()
+        let upgrade = store.authorize(phone: control, now: Date(), allowControl: true, streamAlive: true)
+        precondition(!access.commit(upgrade, to: store))
+        _ = try access.loadPassword()
+        _ = try access.openTrust()
+        precondition(access.trustAction == "授权保存已信任手机…" && !access.passwordBlocked)
+        precondition((try? access.authorizeTrust()) == nil && access.trustAction != nil)
+        canWrite = true
+        try access.authorizeTrust()
+        precondition(access.trustAction == nil && access.trusted == [view] && saved == [record])
+    }
+
     static func testEnrollment(view: TrustedPhone, control: TrustedPhone) throws {
         let first = Date(timeIntervalSince1970: 100)
         let later = Date(timeIntervalSince1970: 200)
@@ -77,6 +111,7 @@ import Foundation
             + " " + Data(HMAC<SHA256>.authenticationCode(for: controlMessage, using: SymmetricKey(data: password.key))).base64EncodedString()
         guard case .success(let control) = TrustedPhone.verify(controlProof, nonce: nonce, control: true, password: password) else { fatalError() }
         try testEnrollment(view: view, control: control)
+        try testTrustAccess(password: password, view: view, control: control)
         precondition(!view.permits(control) && control.permits(view))
         precondition(!control.permits(TrustedPhone(fingerprint:Data(),control:false)))
         // Keep both ends open: buffered reads used to wait for the 90-second timeout.
@@ -131,8 +166,9 @@ import Foundation
                 try? remote.write(contentsOf: Data([10]))
             }
             let start = ContinuousClock.now
-            let rejected = await TrustedPhone.authenticate(host, control: false, password: password, timeout: oversized ? 5 : 0.05)
-            precondition(rejected == .failure(.deviceProofRejected))
+            let deadline = start.advanced(by: oversized ? .seconds(5) : .milliseconds(50))
+            let rejected = await TrustedPhone.authenticate(host, control: false, password: password, deadline: deadline)
+            precondition(rejected == (oversized ? .failure(.deviceProofRejected) : .expired))
             if oversized { precondition(ContinuousClock.now - start < .seconds(2)) }
             else { precondition(ContinuousClock.now - start >= .milliseconds(50)) }
             try await sender.value

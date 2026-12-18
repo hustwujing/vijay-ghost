@@ -192,7 +192,7 @@ final class DesktopProgress extends ScrollView {
                 advice = "Mac 主机身份未验证或已更改，请先在终端中核实主机身份。";
                 break;
             case KEYCHAIN_LOCKED:
-                advice = "请在 Mac 菜单栏选择「授权读取连接密码」，然后重新发起连接。";
+                advice = "请打开 Mac 菜单栏中的远程桌面，按提示选择「授权读取连接密码」、「授权读取已信任手机」或「授权保存已信任手机」，然后重新连接。";
                 break;
             case PASSWORD_REJECTED:
                 advice = "桌面连接密码不正确，请重新输入 Mac 上设置的连接密码。";

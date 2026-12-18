@@ -41,10 +41,10 @@ public class DesktopStatusProtocolTest {
         assertFailure("BATTERY_CRITICAL", Failure.BATTERY_CRITICAL);
     }
 
-    @Test public void ignoresMalformedLinesAndUnknownCodesWithoutPayload() {
+    @Test public void ignoresMalformedLinesWithoutPayload() {
         String[] invalidLines = {
             null, "", "VG-WAIT", "ERROR private-detail", "VG-STATUS", "VG-STATUS 1", "VG-ERROR 1 ",
-            "VG-STATUS 1 UNKNOWN", "VG-ERROR 1 AUTHENTICATED", "VG-STATUS 1 PASSWORD_REJECTED",
+            "VG-STATUS 1 unknown", "VG-ERROR 1 _INVALID", "VG-UPDATE-REQUIRED extra",
             "VG-STATUS 1 AUTHENTICATED private-detail", "VG-ERROR 1 PASSWORD_REJECTED private-detail",
             "VG-STATUS 1  AUTHENTICATED", "VG-STATUS 1\tAUTHENTICATED", "VG-STATUS 1 AUTHENTICATED ",
             "VG-STATUS 1 AUTHENTICATED\n", "VG-ERROR 2", "VG-ERROR 2 PRIVATE DETAIL",
@@ -58,6 +58,14 @@ public class DesktopStatusProtocolTest {
     @Test public void rejectsUnsupportedVersionsWithoutPayload() {
         assertWithoutPayload(Kind.UNSUPPORTED, "VG-STATUS 2 AUTHENTICATED");
         assertWithoutPayload(Kind.UNSUPPORTED, "VG-ERROR 2 PASSWORD_REJECTED");
+    }
+
+    @Test public void rejectsUnknownCodesAndBridgeUpdateSignalWithoutPayload() {
+        assertWithoutPayload(Kind.UNSUPPORTED, "VG-STATUS 1 FUTURE_STAGE");
+        assertWithoutPayload(Kind.UNSUPPORTED, "VG-ERROR 1 FUTURE_FAILURE");
+        assertWithoutPayload(Kind.UNSUPPORTED, "VG-ERROR 1 AUTHENTICATED");
+        assertWithoutPayload(Kind.UNSUPPORTED, "VG-STATUS 1 PASSWORD_REJECTED");
+        assertWithoutPayload(Kind.UNSUPPORTED, "VG-UPDATE-REQUIRED");
     }
 
     @Test public void rejectsStatusAndErrorLinesOver256Bytes() {

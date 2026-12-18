@@ -59,6 +59,7 @@ public final class DesktopStatusProtocol {
 
     public static Event parse(String line) {
         if (line == null) return IGNORE;
+        if ("VG-UPDATE-REQUIRED".equals(line)) return UNSUPPORTED;
         if (line.startsWith(OFFER_PREFIX)) {
             if (line.length() == OFFER_PREFIX.length() || line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0) {
                 return IGNORE;
@@ -80,7 +81,7 @@ public final class DesktopStatusProtocol {
             }
             return new Event(Kind.FAILURE, null, Failure.valueOf(code), null);
         } catch (IllegalArgumentException unknownCode) {
-            return IGNORE;
+            return UNSUPPORTED;
         }
     }
 }

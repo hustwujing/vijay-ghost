@@ -11,6 +11,7 @@ import argparse
 import contextlib
 import asyncio
 import json
+import re
 import shlex
 import sys
 import tempfile
@@ -76,6 +77,7 @@ class Screen(VideoStreamTrack):
 
 
 # Only these complete status frames may cross the SSH stdio boundary.
+STATUS_RECORD = re.compile(rb"VG-(?:STATUS|ERROR) [0-9]+ [A-Z][A-Z0-9_]*\n")
 STATUS_HEADERS = {b"VG-STATUS 1 " + code + b"\n" for code in
                   b"AUTHENTICATED DEVICE_ENROLLED POWER_WAKING CAPTURE_STARTING MEDIA_CONNECTING".split()}
 ERROR_HEADERS = {b"VG-ERROR 1 " + code + b"\n" for code in (
@@ -96,7 +98,11 @@ async def capture_header(reader, wire):
             print(header.decode("ascii"), end="", file=wire, flush=True)
             if header in ERROR_HEADERS:
                 raise CaptureProtocolError("Mac 拒绝连接。")
-        elif header.startswith((b"VG-STATUS", b"VG-ERROR")):
+        elif header.startswith((b"VG-STATUS", b"VG-ERROR", b"VG-UPDATE-REQUIRED")):
+            # Match the codecs' 256-byte limit before the newline. Never relay an unknown payload.
+            if header != b"VG-UPDATE-REQUIRED\n" and (len(header) > 257 or not STATUS_RECORD.fullmatch(header)):
+                continue
+            print("VG-UPDATE-REQUIRED", file=wire, flush=True)
             raise CaptureProtocolError("不支持的 Mac 状态消息，请更新手机和 Mac 客户端。")
         else:
             return header
@@ -226,7 +232,7 @@ async def main(args):
                     raise SystemExit("ERROR proof")
                 header = await verify_capture(stream, capture, reader, proof, sys.__stdout__)
             if header.startswith(b"ERROR "):
-                raise SystemExit(header.decode())
+                raise SystemExit(header.decode().rstrip("\r\n"))
             if not header:
                 raise SystemExit("未能启动屏幕采集，请检查 Mac 权限。")
             print("主屏尺寸", json.loads(header), flush=True)

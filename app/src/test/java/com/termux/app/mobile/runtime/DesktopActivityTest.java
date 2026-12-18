@@ -122,6 +122,8 @@ public class DesktopActivityTest {
             DesktopActivity activity = controller.get();
             macLine(activity, "VG-ERROR 1 KEYCHAIN_LOCKED");
             assertTrue(labels(activity).stream().anyMatch(text -> text.contains("授权读取连接密码")));
+            assertTrue(labels(activity).stream().anyMatch(text -> text.contains("授权读取已信任手机")));
+            assertTrue(labels(activity).stream().anyMatch(text -> text.contains("授权保存已信任手机")));
             assertEquals(List.of("复制诊断"), buttons(activity));
         }
     }
@@ -136,11 +138,47 @@ public class DesktopActivityTest {
     }
 
     @Test public void unknownProtocolVersionAsksToUpdateBothClients() throws Exception {
+        assertUpdateRequired("VG-STATUS 2 AUTHENTICATED");
+        assertUpdateRequired("VG-ERROR 2 FUTURE_FAILURE");
+    }
+
+    @Test public void unknownCodeAsksToUpdateBothClients() throws Exception {
+        assertUpdateRequired("VG-STATUS 1 FUTURE_STAGE");
+        assertUpdateRequired("VG-ERROR 1 FUTURE_FAILURE");
+    }
+
+    @Test public void bridgeSignalAsksToUpdateBothClients() throws Exception {
+        assertUpdateRequired("VG-UPDATE-REQUIRED");
+    }
+
+    @Test public void malformedStatusCannotBeMistakenForAnSshError() throws Exception {
         try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
             DesktopActivity activity = controller.get();
-            macLine(activity, "VG-STATUS 2 AUTHENTICATED");
+            assertFalse(activity.handleMacLine("VG-ERROR 1 INVALID extra", false));
+            assertFalse(activity.handleMacLine("VG-STATUS 2 Host key verification failed", false));
+            assertFalse(activity.handleMacLine("VG-UPDATE-REQUIRED Permission denied (", false));
+            assertEquals(List.of("取消连接"), buttons(activity));
+        }
+    }
+
+    private static void assertUpdateRequired(String line) throws Exception {
+        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
+            DesktopActivity activity = controller.get();
+            assertTrue(activity.handleMacLine(line, false));
             assertTrue(labels(activity).contains("请更新手机和 Mac 客户端"));
+            assertFalse(labels(activity).stream().anyMatch(text -> text.contains("FUTURE")));
             assertEquals(List.of("复制诊断"), buttons(activity));
+        }
+    }
+
+    @Test public void expiredChallengeOffersReconnectWithoutBlamingDeviceKeys() throws Exception {
+        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
+            DesktopActivity activity = controller.get();
+            macLine(activity, "VG-SSH");
+            assertTrue(activity.handleMacLine("ERROR expired", false));
+            assertTrue(labels(activity).contains("RD-2-TIMEOUT"));
+            assertTrue(labels(activity).stream().anyMatch(text -> text.contains("请求已过期")));
+            assertEquals(List.of("复制诊断", "重新连接"), buttons(activity));
         }
     }
 
@@ -178,6 +216,19 @@ public class DesktopActivityTest {
 
     @Test public void legacyVerificationTimeoutPointsToMacAuthorization() throws Exception {
         assertPostAuthenticationTimeout("VG-VERIFIED");
+    }
+
+    @Test public void enrolledDeviceTimeoutOnlyMentionsCapturePreparation() throws Exception {
+        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
+            DesktopActivity activity = controller.get();
+            macLine(activity, "VG-SSH");
+            macLine(activity, "VG-STATUS 1 AUTHENTICATED");
+            macLine(activity, "VG-STATUS 1 DEVICE_ENROLLED");
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(130));
+            assertTrue(labels(activity).contains("RD-2-TIMEOUT"));
+            assertTrue(labels(activity).stream().anyMatch(text -> text.contains("屏幕采集准备超时")));
+            assertFalse(labels(activity).stream().anyMatch(text -> text.contains("设备授权")));
+        }
     }
 
     private static void assertPostAuthenticationTimeout(String record) throws Exception {

@@ -42,6 +42,7 @@ public final class DesktopActivity extends Activity {
     private char[] pendingPassword;
     private boolean waitingForChallenge;
     private boolean macAuthenticated;
+    private boolean deviceEnrolled;
     private volatile Process ssh;
     private volatile boolean closed;
     private WebView viewer;
@@ -56,6 +57,7 @@ public final class DesktopActivity extends Activity {
 
     private String timeoutAdvice() {
         if (progress.current != Step.AUTH) return "连接超时，请检查 Mac 和网络后重试。";
+        if (deviceEnrolled) return "等待 Mac 完成屏幕采集准备超时，请检查 Mac 后重试。";
         if (macAuthenticated) return "等待 Mac 完成设备授权和屏幕采集准备超时，请检查 Mac 后重试。";
         if (waitingForChallenge) return "Mac 未返回验证请求，请检查 Mac 上的钥匙串授权提示后重试。";
         return "等待 Mac 完成验证超时，请重试。";
@@ -189,6 +191,8 @@ public final class DesktopActivity extends Activity {
                     runOnUiThread(() -> advance(Step.AUTH));
                     return false;
                 }
+                // Malformed protocol records must not trigger the SSH diagnostic heuristics.
+                if (line.startsWith("VG-") || line.startsWith("ERROR ")) return handleLegacyMacLine(line);
                 if (line.contains("Host key verification failed") || line.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")) {
                     runOnUiThread(() -> fail(Failure.HOST_KEY_REJECTED));
                     return true;
@@ -197,13 +201,14 @@ public final class DesktopActivity extends Activity {
                     runOnUiThread(() -> fail("KEY", "Mac 尚未接受此手机的登录密钥。请在终端登录一次并完成公钥授权。"));
                     return true;
                 }
-                return handleLegacyMacLine(line);
+                return false;
         }
     }
 
     private void showMacStage(Stage stage) {
         if (closed) return;
         if (stage == Stage.AUTHENTICATED) macAuthenticated = true;
+        if (stage == Stage.DEVICE_ENROLLED) deviceEnrolled = true;
         Step previous = progress.current;
         progress.showStage(stage);
         if (progress.current != previous || (stage == Stage.AUTHENTICATED && previous == Step.AUTH)) {
