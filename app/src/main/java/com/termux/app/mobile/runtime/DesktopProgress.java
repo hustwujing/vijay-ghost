@@ -246,7 +246,7 @@ final class DesktopProgress extends ScrollView {
                 recovery = Recovery.VIEW_ONLY;
                 break;
             case BATTERY_CRITICAL:
-                advice = "Mac 电量过低，请接上电源后重新连接。";
+                advice = "Mac 电量过低或设备过热，请接上电源或等待设备降温后重新连接。";
                 break;
             default:
                 throw new AssertionError(failure);

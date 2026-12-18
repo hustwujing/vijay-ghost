@@ -123,6 +123,7 @@ import UserNotifications
         let timer = Timer(timeInterval:1, repeats:true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.menuVisible || self.guide?.isVisible == true || self.active || self.watchUntil > Date() else { return }
+                self.hub.reconfigureIfNeeded()
                 self.refresh()
                 if self.menuVisible || self.guide?.isVisible == true || self.watchUntil > Date() { self.verifyFreshPermissions() }
             }
@@ -297,7 +298,7 @@ import UserNotifications
         let login = Indicator.login(SMAppService.mainApp.status)
         let controlState = Indicator.control(requested:allowControl, screen:ready, accessibility:trusted)
         let live = sessions.all.values.filter { $0.connected && !$0.stopping }
-        for peer in live where !ready || (peer.control && controlState != .enabled) { peer.stop() }
+        for peer in live where peer.control && !allowControl { peer.stop() }
         let hasController = live.contains(where: { $0.control })
         if active {
             let waiting = sessions.all.count - live.count
@@ -686,7 +687,10 @@ import UserNotifications
         let permissions = Permissions.current()
         guard permissions.screen else { reject(.screenPermissionRevoked, status: "缺少录屏权限"); return }
         guard !controlling || allowControl else { reject("control-disabled"); return }
-        guard !controlling || permissions.accessibility else { reject("accessibility"); return }
+        guard !controlling || permissions.accessibility else {
+            reject(.accessibilityPermissionRevoked, status: "缺少辅助功能权限")
+            return
+        }
         guard sessions.reserve(peer) else { reject(.controllerBusy, status: "控制权占用"); return }
         guard ContinuousClock.now < deadline else { reject("expired"); return }
         if let store {
@@ -704,7 +708,7 @@ import UserNotifications
         guard output.awaitingCapture && !peer.stopping else { return }
         do {
             peer.status = "正在建立 WebRTC 连接"
-            let source = try await hub.attach(peer)
+            _ = try await hub.attach(peer)
             let deadline = Task {
                 try await Task.sleep(nanoseconds:1_200_000_000_000)
                 peer.stop()
@@ -718,7 +722,7 @@ import UserNotifications
                         let line = pending[..<end]
                         pending.removeSubrange(...end)
                         if let input = try? JSONDecoder().decode(Input.self,from:line) {
-                            await self.receive(input, peer:peer, id:source.display, bounds:source.bounds)
+                            await self.receive(input, peer:peer)
                         }
                     }
                     if pending.count > 16384 { break }
@@ -726,19 +730,19 @@ import UserNotifications
             }.value
             if !peer.connected { peer.status = "连接已断开" }
         } catch {
-            reject(.captureStartFailed, status: "未能启动采集")
+            reject(error.failure, status: "未能启动采集")
         }
     }
 
-    private func receive(_ input:Input, peer:DesktopSession, id:CGDirectDisplayID, bounds:CGRect) {
+    private func receive(_ input:Input, peer:DesktopSession) {
         guard !peer.stopping else { return }
-        guard CGMainDisplayID() == id, CGDisplayBounds(id) == bounds else { peer.stop(); return }
         if input.kind == "stats", let kbps = input.x, let ms = input.y {
             peer.connected = true
             peer.rate = kbps
             peer.latency = ms
             refresh()
-        } else if sessions.acceptsInput(peer) && allowControl && AXIsProcessTrusted() {
+        } else if sessions.acceptsInput(peer) && allowControl && AXIsProcessTrusted(),
+                  let bounds = hub.inputBounds(for: peer) {
             input.send(to:bounds)
         }
     }

@@ -18,10 +18,19 @@ import Foundation
         precondition(peers.acceptsInput(a) && !peers.acceptsInput(b) && !peers.acceptsInput(c))
         let screen = Screen(2,2)
         let test = Data(repeating:42,count:16)
-        try screen.attach(a.id,output:a.output)
+        let record = Data("[2,2]\n".utf8) + test
+        func expectRecord(_ file: FileHandle) {
+            var bytes = Data()
+            while bytes.count < record.count, let chunk = file.receiveChunk(limit:record.count - bytes.count) {
+                bytes.append(chunk)
+            }
+            precondition(bytes == record)
+        }
+        screen.attach(a.id, viewer:try FrameSink(a.output))
         screen.publish(test)
-        try screen.attach(b.id,output:b.output)
-        precondition(ra.receiveChunk(limit:16)==test && rb.receiveChunk(limit:16)==test)
+        screen.attach(b.id, viewer:try FrameSink(b.output))
+        expectRecord(ra)
+        expectRecord(rb)
         let (duplicate, duplicateRemote) = make(2, false)
         defer { try? duplicateRemote.close() }
         precondition(peers.reserve(duplicate))
@@ -35,8 +44,8 @@ import Foundation
         screen.detach(a.id)
         peers.remove(a)
         precondition(peers.reserve(c) && peers.acceptsInput(c))
-        try screen.attach(c.id,output:c.output)
-        precondition(rc.receiveChunk(limit:16)==test)
+        screen.attach(c.id, viewer:try FrameSink(c.output))
+        expectRecord(rc)
         screen.detach(c.id)
         print("Parallel viewers, exclusive control, per-device disconnect, revocation and reassignment passed")
     }

@@ -1,13 +1,14 @@
 import Foundation
 import ScreenCaptureKit
 
-final class DesktopSession {
+@MainActor final class DesktopSession {
     let id = UUID()
     let output: FileHandle
     let control: Bool
     var phone: TrustedPhone?
     var connected = false
     var stopping = false
+    var onStop: (() -> Void)?
     var rate = 0.0
     var latency = -1.0
     var status = "验证密码"
@@ -21,6 +22,7 @@ final class DesktopSession {
         guard !stopping else { return }
         stopping = true
         shutdown(output.fileDescriptor, SHUT_RDWR)
+        onStop?()
     }
 }
 
@@ -63,56 +65,300 @@ final class FrameSink: @unchecked Sendable {
         guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
         self.file = FileHandle(fileDescriptor:fd,closeOnDealloc:true)
     }
-    func send(_ data:Data) {
+    func afterCurrentFrame(_ action: @escaping @Sendable () -> Void) {
+        queue.async(execute: action)
+    }
+    func send(header: Data, bytes: Data) {
         guard busy.wait(timeout:.now()) == .success else { return }
         queue.async { [self] in
             defer { busy.signal() }
-            do { try file.write(contentsOf:data) }
-            catch { shutdown(file.fileDescriptor,SHUT_RDWR) }
+            do {
+                try file.write(contentsOf:header)
+                try file.write(contentsOf:bytes)
+            } catch { stop() }
         }
     }
+    func finish(_ failure: DesktopFailure) {
+        // Serialize the terminal message behind any in-flight pixels. A stalled
+        // reader must not hold the session open indefinitely.
+        queue.async { [self] in
+            try? file.write(contentsOf:Data((DesktopStatusProtocol.encode(failure:failure) + "\n").utf8))
+            stop()
+        }
+        DispatchQueue.global().asyncAfter(deadline:.now() + 1) { [weak self] in self?.stop() }
+    }
     func stop() { shutdown(file.fileDescriptor,SHUT_RDWR) }
+}
+
+struct CaptureStartError: Error {
+    let failure: DesktopFailure
+    init(_ failure: DesktopFailure) { self.failure = failure }
 }
 
 @MainActor final class CaptureHub {
     struct Source {
         let display: CGDirectDisplayID
         let bounds: CGRect
-        let stream: SCStream
         let screen: Screen
+        let stop: @MainActor () -> Void
     }
-    private var starting: Task<Source,Error>?
+
+    private struct Pending {
+        let session: DesktopSession
+        let result: CheckedContinuation<Result<Source, CaptureStartError>, Never>
+    }
+
+    private struct Viewer {
+        let session: DesktopSession
+        let sink: FrameSink
+    }
+
+    private let environment: DesktopEnvironmentReading
+    private let lease: DesktopPowerLease
+    private let now: () -> ContinuousClock.Instant
+    private let sleep: (Duration) async throws -> Void
+    private let geometry: () -> (CGDirectDisplayID, CGRect)
+    private let capture: @MainActor () async throws -> Source?
+    private var pending: [UUID: Pending] = [:]
+    private var viewers: [UUID: Viewer] = [:]
+    private var starting: Task<Void, Never>?
+    private var captureAnnounced = false
     private var source: Source?
-    private var consumers = Set<UUID>()
 
-    func attach(_ session:DesktopSession) async throws -> Source {
-        consumers.insert(session.id)
-        if starting == nil {
-            starting = Task { try await Self.start() }
-        }
-        let current = try await starting!.value
-        source = current
-        guard !session.stopping else { throw CancellationError() }
-        try session.output.write(contentsOf:Data("[\(current.screen.width),\(current.screen.height)]\n".utf8))
-        try current.screen.attach(session.id,output:session.output)
-        return current
+    init(environment: DesktopEnvironmentReading = SystemDesktopEnvironmentReader(),
+         lease: DesktopPowerLease? = nil,
+         now: @escaping () -> ContinuousClock.Instant = { .now },
+         sleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+         geometry: @escaping () -> (CGDirectDisplayID, CGRect) = {
+             let id = CGMainDisplayID()
+             return (id, CGDisplayBounds(id))
+         },
+         capture: (@MainActor () async throws -> Source?)? = nil) {
+        self.environment = environment
+        self.lease = lease ?? DesktopPowerLease()
+        self.now = now
+        self.sleep = sleep
+        self.geometry = geometry
+        self.capture = capture ?? Self.makeSource
     }
 
-    func detach(_ id:UUID) {
-        guard consumers.remove(id) != nil else { return }
-        source?.screen.detach(id)
-        if consumers.isEmpty {
-            let previous = source
-            source = nil
+    func attach(_ session: DesktopSession) async throws(CaptureStartError) -> Source {
+        guard session.phone != nil else { throw CaptureStartError(.deviceProofRejected) }
+        guard !Task.isCancelled, !session.stopping, session.output.awaitingCapture,
+              pending[session.id] == nil, viewers[session.id] == nil else {
+            throw CaptureStartError(.captureStartFailed)
+        }
+        let result: Result<Source, CaptureStartError> = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let request = Pending(session: session, result: continuation)
+                enqueue(request)
+            }
+        } onCancel: {
+            Task { @MainActor in self.detach(session.id) }
+        }
+        if Task.isCancelled {
+            detach(session.id)
+            throw CaptureStartError(.captureStartFailed)
+        }
+        return try result.get()
+    }
+
+    private func enqueue(_ request: Pending) {
+        let peer = request.session
+        let id = peer.id
+        if let failure = environment.snapshot().captureFailure(control: peer.control),
+           failure != .displayUnavailable {
+            request.result.resume(returning: .failure(CaptureStartError(failure)))
+            return
+        }
+        do {
+            try send(.powerWaking, to: peer)
+            if captureAnnounced { try send(.captureStarting, to: peer) }
+        } catch {
+            request.result.resume(returning: .failure(CaptureStartError(.captureStartFailed)))
+            return
+        }
+        peer.onStop = { [weak self] in self?.detach(id) }
+        pending[id] = request
+        if let source {
+            connect(id, to: source)
+        } else if starting == nil {
+            // Menu has verified the password, device signature and control reservation.
+            do { try lease.beginHandshake() }
+            catch { failAll(.powerWakeFailed); return }
+            start()
+        }
+    }
+
+    private func send(_ stage: DesktopStage, to session: DesktopSession) throws {
+        try session.output.write(contentsOf:Data((DesktopStatusProtocol.encode(stage:stage) + "\n").utf8))
+    }
+
+    private func connect(_ id: UUID, to current: Source) {
+        guard let request = pending[id] else { return }
+        let session = request.session
+        do {
+            let sink = try FrameSink(session.output)
+            try session.output.write(contentsOf: Data("VG-FRAMES 1\n".utf8))
+            if !viewers.isEmpty { lease.retainCapture() }
+            viewers[id] = Viewer(session: session, sink: sink)
+            current.screen.attach(id, viewer: sink)
+            pending.removeValue(forKey: id)
+            request.result.resume(returning: .success(current))
+        } catch { remove(id, failure: .captureStartFailed) }
+    }
+
+    func detach(_ id: UUID) { remove(id, failure: nil) }
+
+    private func remove(_ id: UUID, failure: DesktopFailure?) {
+        if let request = pending.removeValue(forKey: id) {
+            request.session.onStop = nil
+            request.result.resume(returning: .failure(CaptureStartError(failure ?? .captureStartFailed)))
+        } else if let viewer = viewers.removeValue(forKey: id) {
+            viewer.session.onStop = nil
+            source?.screen.detach(id)
+            lease.releaseCapture()
+            if let failure {
+                viewer.session.stopping = true
+                viewer.sink.finish(failure)
+            } else { viewer.sink.stop() }
+        } else { return }
+
+        if pending.isEmpty && viewers.isEmpty {
+            starting?.cancel()
             starting = nil
-            if let previous { Task { try? await previous.stream.stopCapture() } }
+            captureAnnounced = false
+            source?.stop()
+            source = nil
+            lease.close()
         }
     }
 
-    private static func start() async throws -> Source {
-        let content = try await SCShareableContent.excludingDesktopWindows(false,onScreenWindowsOnly:false)
+    private func failAll(_ failure: DesktopFailure) {
+        for id in pending.keys { remove(id, failure: failure) }
+        for id in viewers.keys { remove(id, failure: failure) }
+    }
+
+    private func check(_ state: DesktopEnvironmentSnapshot) {
+        for (id, request) in pending {
+            let session = request.session
+            if session.stopping || !session.output.awaitingCapture {
+                detach(id)
+            } else if let failure = state.captureFailure(control: session.control), failure != .displayUnavailable {
+                remove(id, failure: failure)
+            }
+        }
+        for (id, viewer) in viewers {
+            if let failure = state.captureFailure(control: viewer.session.control), failure != .displayUnavailable {
+                remove(id, failure: failure)
+            }
+        }
+        if case let .terminal(failure) = source?.screen.stopReason { failAll(failure) }
+    }
+
+    // Called by the menu's existing one-second timer, including while an async
+    // ScreenCaptureKit operation is in flight. Never wake again during rebuild.
+    func reconfigureIfNeeded() {
+        guard !pending.isEmpty || !viewers.isEmpty else { return }
+        let state = environment.snapshot()
+        check(state)
+        guard let source, starting == nil else { return }
+        if state.displayCount == 0 || geometry() != (source.display, source.bounds) {
+            start()
+        } else if source.screen.stopReason != nil {
+            failAll(.captureStartFailed)
+        }
+    }
+
+    func inputBounds(for session: DesktopSession) -> CGRect? {
+        guard let source, viewers[session.id] != nil, starting == nil,
+              source.screen.stopReason == nil, geometry() == (source.display, source.bounds) else { return nil }
+        return source.bounds
+    }
+
+    private func announceCapture() {
+        guard !captureAnnounced else { return }
+        captureAnnounced = true
+        for (id, request) in pending {
+            do { try send(.captureStarting, to: request.session) }
+            catch { remove(id, failure: .captureStartFailed) }
+        }
+    }
+
+    private func start() {
+        let deadline = now().advanced(by: .seconds(8))
+        starting = Task {
+            do {
+                while !Task.isCancelled {
+                    let state = environment.snapshot()
+                    check(state)
+                    guard !Task.isCancelled else { return }
+                    if state.displayCount != 0 {
+                        announceCapture()
+                        guard !Task.isCancelled else { return }
+                        if let next = try await capture() {
+                            // Last-viewer disconnect may have cancelled this start
+                            // while ScreenCaptureKit was suspended.
+                            guard !Task.isCancelled else { next.stop(); return }
+                            check(environment.snapshot())
+                            guard !Task.isCancelled else { next.stop(); return }
+                            install(next)
+                            return
+                        }
+                    }
+                    let remaining = now().duration(to: deadline)
+                    guard remaining > .zero else { failAll(.displayUnavailable); return }
+                    try await sleep(min(remaining, .milliseconds(250)))
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                check(environment.snapshot())
+                guard !Task.isCancelled else { return }
+                let denied = (error as? SCStreamError)?.code == .userDeclined
+                failAll(denied ? .screenPermissionRevoked : .captureStartFailed)
+            }
+        }
+    }
+
+    private func install(_ next: Source) {
+        starting = nil
+        if let reason = next.screen.stopReason {
+            next.stop()
+            switch reason {
+            case .terminal(let failure): failAll(failure)
+            case .interrupted: failAll(.captureStartFailed)
+            }
+            return
+        }
+        if let previous = source {
+            for (id, viewer) in viewers {
+                previous.screen.detach(id)
+                next.screen.attach(id, viewer: viewer.sink)
+            }
+            previous.stop()
+        } else {
+            do { try lease.beginCapture() }
+            catch {
+                next.stop()
+                failAll(.powerWakeFailed)
+                return
+            }
+        }
+        source = next
+        for id in pending.keys { connect(id, to: next) }
+    }
+
+    private static func makeSource() async throws -> Source? {
+        let content: SCShareableContent
+        do {
+            content = try await SCShareableContent.excludingDesktopWindows(false,onScreenWindowsOnly:false)
+        } catch let error as SCStreamError where error.code == .noDisplayList {
+            return nil
+        }
+        try Task.checkCancellation()
         let id = CGMainDisplayID()
-        guard let display = content.displays.first(where: { $0.displayID == id }) else { throw CocoaError(.fileNoSuchFile) }
+        guard let display = content.displays.first(where: { $0.displayID == id }),
+              display.width > 0, display.height > 0 else { return nil }
         let bounds = CGDisplayBounds(id)
         let cfg = SCStreamConfiguration()
         let scale = min(1.0,1024.0 / Double(max(display.width,display.height)))
@@ -126,8 +372,15 @@ final class FrameSink: @unchecked Sendable {
         let screen = Screen(cfg.width,cfg.height)
         let filter = SCContentFilter(display:display,excludingWindows:[])
         let stream = SCStream(filter:filter,configuration:cfg,delegate:screen)
-        try stream.addStreamOutput(screen,type:.screen,sampleHandlerQueue:DispatchQueue(label:"relay.screen"))
-        try await stream.startCapture()
-        return Source(display:id,bounds:bounds,stream:stream,screen:screen)
+        do {
+            try stream.addStreamOutput(screen,type:.screen,sampleHandlerQueue:DispatchQueue(label:"relay.screen"))
+            try await stream.startCapture()
+        } catch {
+            try? await stream.stopCapture()
+            throw error
+        }
+        return Source(display:id, bounds:bounds, screen:screen) {
+            Task { try? await stream.stopCapture() }
+        }
     }
 }

@@ -40,7 +40,7 @@ cat "$out"
 
 ## 从手机 App 连接
 
-请先按上方说明安装 Mac 应用并配置录屏。Mac 端在仓库根目录运行以下命令，首次运行会预装本地依赖。启动脚本引用当前仓库路径，移动仓库后请重新安装。
+请先按上方说明安装 Mac 应用并配置录屏。Mac 端在仓库根目录运行以下命令，首次运行会预装本地依赖。启动脚本引用当前仓库路径，移动仓库后请重新安装。Mac 应用与 `share.py` 需使用同一版本。更新时请一起替换，两者之间的本地采集协议要求 `VG-FRAMES 1`。
 
 ```sh
 printf '{"type":"stop"}\n' | uv run --python 3.12 desktop/share.py --stdio --demo >/dev/null
@@ -76,8 +76,10 @@ desktop/install-launcher.sh
 uv run --python 3.12 share.py --demo --local
 swiftc -parse-as-library ConnectionPassword.swift TrustedPhone.swift DesktopStatusProtocol.swift TestTrustedPhone.swift -o .build/test-phone
 .build/test-phone
-swiftc -parse-as-library Screen.swift TrustedPhone.swift ConnectionPassword.swift DesktopStatusProtocol.swift Sessions.swift TestSessions.swift -o .build/test-sessions
+swiftc -parse-as-library Screen.swift TrustedPhone.swift ConnectionPassword.swift DesktopStatusProtocol.swift DesktopEnvironment.swift DesktopPowerLease.swift Sessions.swift TestSessions.swift -o .build/test-sessions
 .build/test-sessions
+swiftc -parse-as-library Screen.swift TrustedPhone.swift ConnectionPassword.swift DesktopStatusProtocol.swift DesktopEnvironment.swift DesktopPowerLease.swift Sessions.swift TestCaptureStartup.swift -o .build/test-capture
+.build/test-capture
 ```
 
 ## 本地检查

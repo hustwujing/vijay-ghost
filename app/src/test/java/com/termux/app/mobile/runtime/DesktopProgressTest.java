@@ -38,6 +38,19 @@ public class DesktopProgressTest {
         }
     }
 
+    @Test public void criticalPowerDuringSharingExplainsLowBatteryAndOverheating() {
+        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
+            DesktopProgress progress = new DesktopProgress(controller.get(), false);
+            progress.advance(DesktopProgress.Step.LIVE);
+            progress.failure(controller.get(), DesktopStatusProtocol.Failure.BATTERY_CRITICAL);
+            ViewGroup column = (ViewGroup) progress.getChildAt(0);
+            String advice = ((TextView) column.getChildAt(3)).getText().toString();
+            assertTrue(advice.contains("电量过低"));
+            assertTrue(advice.contains("过热"));
+            assertTrue(advice.contains("降温"));
+        }
+    }
+
     @Test public void firstFrameCompletesTheLastRow() {
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
             DesktopProgress progress = new DesktopProgress(controller.get(), false);

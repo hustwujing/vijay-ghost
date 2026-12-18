@@ -11,37 +11,71 @@ final class Screen: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
     private let lock = NSLock()
     private var viewers = [UUID:FrameSink]()
     private var latest: Data?
-    private var stopped = false
-    init(_ w: Int, _ h: Int) { width = w; height = h }
-
-    func attach(_ id:UUID,output:FileHandle) throws {
-        let viewer = try FrameSink(output)
+    enum Stop {
+        case interrupted
+        case terminal(DesktopFailure)
+    }
+    private var stopped: Stop?
+    var stopReason: Stop? {
         lock.lock()
         defer { lock.unlock() }
-        guard !stopped else { throw CancellationError() }
+        return stopped
+    }
+    private let header: Data
+    init(_ w: Int, _ h: Int) {
+        width = w
+        height = h
+        header = Data("[\(w),\(h)]\n".utf8)
+    }
+
+    func attach(_ id:UUID, viewer:FrameSink) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard stopped == nil else { return }
         viewers[id] = viewer
-        if let latest { viewer.send(latest) }
+        // A new stream may supply just one frame on a static desktop. Consult
+        // the shared cache after any old in-flight write, without queuing pixels.
+        viewer.afterCurrentFrame { [weak self] in self?.sendLatest(to: id) }
+    }
+
+    private func sendLatest(to id: UUID) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard stopped == nil, let latest else { return }
+        viewers[id]?.send(header: header, bytes: latest)
     }
 
     func detach(_ id:UUID) {
         lock.lock()
         defer { lock.unlock() }
-        viewers.removeValue(forKey:id)?.stop()
+        viewers.removeValue(forKey:id)
     }
 
     func publish(_ bytes:Data) {
         lock.lock()
         defer { lock.unlock() }
-        guard !stopped else { return }
+        guard stopped == nil else { return }
         latest = bytes
-        for viewer in viewers.values { viewer.send(bytes) }
+        for viewer in viewers.values { viewer.send(header:header, bytes:bytes) }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
+        recordStop(error)
+    }
+
+    func recordStop(_ error: Error) {
         lock.lock()
         defer { lock.unlock() }
-        stopped = true
-        for viewer in viewers.values { viewer.stop() }
+        // A display switch may interrupt the old stream before the geometry
+        // changes. Explicit user and system stops must never restart capture.
+        let code = (error as? SCStreamError)?.code
+        if code == .userDeclined {
+            stopped = .terminal(.screenPermissionRevoked)
+        } else if code == .userStopped {
+            stopped = .terminal(.captureStartFailed)
+        } else if #available(macOS 15.0, *), code == .systemStoppedStream {
+            stopped = .terminal(.captureStartFailed)
+        } else { stopped = .interrupted }
     }
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer,
                 of type: SCStreamOutputType) {

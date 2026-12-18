@@ -29,19 +29,32 @@ DIMENSIONS_TIMEOUT = 115
 
 
 class Screen(VideoStreamTrack):
-    def __init__(self, reader, width, height):
+    def __init__(self, reader, wire):
         super().__init__()
-        self.reader, self.width, self.height = reader, width, height
+        self.reader, self.wire = reader, wire
+        self.width = self.height = self.size = None
         self.ready = asyncio.Event()
         self.latest = None
         self.started = self.last_sent = None
+
+    def configure(self, width, height):
+        self.width, self.height = width, height
         scale = min(1, 1024 / max(width, height))
         self.size = (round(width * scale / 2) * 2, round(height * scale / 2) * 2)
         self.scaler = av.video.reformatter.VideoReformatter()
 
     async def read(self):
         while True:
-            self.latest = await self.reader.readexactly(self.width * self.height * 4)
+            header = await frame_header(self.reader)
+            if header in ERROR_HEADERS:
+                print(header.decode("ascii"), end="", file=self.wire, flush=True)
+                raise CaptureProtocolError("Mac 已结束共享。")
+            width, height = dimensions(header)
+            raw = await self.reader.readexactly(width * height * 4)
+            # Publish dimensions only once the entire new frame is available.
+            if (width, height) != (self.width, self.height):
+                self.configure(width, height)
+            self.latest = raw
             self.ready.set()
 
     async def recv(self):
@@ -61,16 +74,17 @@ class Screen(VideoStreamTrack):
         self.ready.clear()
         raw = self.latest
         pts = round((self.last_sent - self.started) * 90000)
-        return await asyncio.to_thread(self.convert, raw, pts)
+        return await asyncio.to_thread(self.convert, raw, pts, self.width, self.height, self.size, self.scaler)
 
-    def convert(self, raw, pts):
-        frame = av.VideoFrame(self.width, self.height, "bgra")
+    @staticmethod
+    def convert(raw, pts, width, height, size, scaler):
+        frame = av.VideoFrame(width, height, "bgra")
         plane = frame.planes[0]
-        row = self.width * 4
+        row = width * 4
         if plane.line_size != row:
             raw = b"".join(raw[i:i+row].ljust(plane.line_size, b"\0") for i in range(0, len(raw), row))
         plane.update(raw)
-        frame = self.scaler.reformat(frame, width=self.size[0], height=self.size[1],
+        frame = scaler.reformat(frame, width=size[0], height=size[1],
                                      format="yuv420p", interpolation="FAST_BILINEAR")
         frame.pts, frame.time_base = pts, Fraction(1, 90000)
         return frame
@@ -89,6 +103,28 @@ ERROR_HEADERS = {b"VG-ERROR 1 " + code + b"\n" for code in (
 
 class CaptureProtocolError(Exception):
     pass
+
+
+async def frame_header(reader):
+    # A private record has at most 256 ASCII bytes and a newline. Never scan
+    # pixel data for control text: each header scopes exactly one payload.
+    data = bytearray()
+    for _ in range(257):
+        byte = await reader.readexactly(1)
+        data.extend(byte)
+        if byte == b"\n":
+            return bytes(data)
+    raise CaptureProtocolError("采集帧头过长。")
+
+
+def dimensions(header):
+    match = re.fullmatch(rb"\[([1-9][0-9]{0,3}),([1-9][0-9]{0,3})\]\n", header)
+    if match:
+        width, height = map(int, match.groups())
+        # Swift emits even dimensions, with a 4 MiB maximum BGRA payload.
+        if width <= 1024 and height <= 1024 and not (width % 2 or height % 2):
+            return width, height
+    raise CaptureProtocolError("无效的采集帧尺寸。")
 
 
 async def capture_header(reader, wire):
@@ -110,7 +146,7 @@ async def capture_header(reader, wire):
 
 async def verify_capture(stream, capture, reader, proof, wire):
     # No more SSH input is valid until after the offer. Keep one read pending
-    # from proof receipt through verification, status frames and dimensions.
+    # from proof receipt through verification, status frames and stream setup.
     async def watch_disconnect():
         await stream.read(1)
         capture.transport.abort()
@@ -235,8 +271,10 @@ async def main(args):
                 raise SystemExit(header.decode().rstrip("\r\n"))
             if not header:
                 raise SystemExit("未能启动屏幕采集，请检查 Mac 权限。")
-            print("主屏尺寸", json.loads(header), flush=True)
-            track = Screen(reader, *json.loads(header))
+            if header != b"VG-FRAMES 1\n":
+                print("VG-UPDATE-REQUIRED", file=sys.__stdout__, flush=True)
+                raise CaptureProtocolError("采集协议版本不匹配，请更新 Mac 客户端。")
+            track = Screen(reader, wire=sys.__stdout__)
             tasks.append(asyncio.create_task(track.read()))
             tasks.append(asyncio.create_task(send_stats(pc, capture)))
         sender = pc.addTrack(track)
@@ -248,7 +286,7 @@ async def main(args):
             pc.getTransceivers()[0].setCodecPreferences([
                 c for c in codecs if c.mimeType.lower() in ("video/vp8", "video/rtx")
             ])
-            print("发送尺寸", track.size, "20 fps / 850 kbps", flush=True)
+            print("发送尺寸", track.size or "随主屏调整", "20 fps / 850 kbps", flush=True)
         channel = pc.createDataChannel("desktop")
 
         @channel.on("message")
@@ -338,6 +376,8 @@ def cli():
             asyncio.run(main(opts))
     except CaptureProtocolError as error:
         raise SystemExit(str(error)) from None
+    except asyncio.IncompleteReadError:
+        raise SystemExit("Mac 已结束共享。") from None
     except KeyboardInterrupt:
         pass
 

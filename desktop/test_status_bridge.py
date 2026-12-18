@@ -6,10 +6,10 @@ from share import CaptureProtocolError, capture_header, verify_capture
 
 async def run():
     reader = asyncio.StreamReader()
-    reader.feed_data(b"VG-STATUS 1 AUTHENTICATED\nVG-STATUS 1 DEVICE_ENROLLED\n[640,480]\nframe")
+    reader.feed_data(b"VG-STATUS 1 AUTHENTICATED\nVG-STATUS 1 DEVICE_ENROLLED\nVG-FRAMES 1\nframe")
     reader.feed_eof()
     wire = io.StringIO()
-    assert await capture_header(reader, wire) == b"[640,480]\n"
+    assert await capture_header(reader, wire) == b"VG-FRAMES 1\n"
     assert wire.getvalue() == "VG-STATUS 1 AUTHENTICATED\nVG-STATUS 1 DEVICE_ENROLLED\n"
     assert await reader.read() == b"frame"
     for header, expected in [(b"VG-ERROR 1 KEYCHAIN_LOCKED\n", "VG-ERROR 1 KEYCHAIN_LOCKED\n"),
@@ -34,10 +34,10 @@ async def run():
 
     reader = asyncio.StreamReader()
     reader.feed_data(b"VG-ERROR 2 bad\nVG-STATUS 1 UNKNOWN extra\nVG-ERROR 1 _INVALID\nVG-UPDATE-REQUIRED extra\n"
-                     + b"VG-STATUS 1 " + b"A" * 245 + b"\n[640,480]\n")
+                     + b"VG-STATUS 1 " + b"A" * 245 + b"\nVG-FRAMES 1\n")
     reader.feed_eof()
     wire = io.StringIO()
-    assert await capture_header(reader, wire) == b"[640,480]\n"
+    assert await capture_header(reader, wire) == b"VG-FRAMES 1\n"
     assert wire.getvalue() == ""
 
 
@@ -65,7 +65,7 @@ asyncio.run(check_already_closed_input())
 asyncio.run(run())
 
 
-async def check_stdio_offer(disconnect_during_verification=False, stall_before_dimensions=False, terminal=None):
+async def check_stdio_offer(disconnect_during_verification=False, stall_before_dimensions=False, terminal=None, live_failure=False):
     import contextlib
     import json
     import os
@@ -103,13 +103,21 @@ with socket.socket(socket.AF_UNIX) as sock:
         sock.sendall(b"VG-VERIFIED\\n")
         assert sock.recv(1) == b""
         sys.exit()
-    sock.sendall(b"VG-VERIFIED\\nVG-STATUS 1 AUTHENTICATED\\nVG-STATUS 1 DEVICE_ENROLLED\\n[2,2]\\n")
+    sock.sendall(b"VG-VERIFIED\\nVG-STATUS 1 AUTHENTICATED\\nVG-STATUS 1 DEVICE_ENROLLED\\n"
+                 b"VG-STATUS 1 POWER_WAKING\\nVG-STATUS 1 CAPTURE_STARTING\\nVG-FRAMES 1\\n"
+                 b"[2,2]\\n" + bytes(16))
+    if os.environ.get("BRIDGE_LIVE_FAILURE"):
+        assert sock.recv(256)
+        sock.sendall(b"[4,2]\\n" + bytes(32) + b"VG-ERROR 1 BATTERY_CRITICAL\\n")
+        sys.exit()
     while sock.recv(256):
         pass
 """)
         env = dict(os.environ, HOME=str(root), PATH=str(root) + os.pathsep + os.environ["PATH"],
                    BRIDGE_PYTHON=sys.executable, BRIDGE_PEER=str(peer))
         marker = root / "received"
+        if live_failure:
+            env["BRIDGE_LIVE_FAILURE"] = "1"
         if disconnect_during_verification:
             env["BRIDGE_DELAY_VERIFY"] = str(marker)
         if terminal:
@@ -158,8 +166,25 @@ with socket.socket(socket.AF_UNIX) as sock:
                 return
             assert await line() == b"VG-STATUS 1 AUTHENTICATED\n"
             assert await line() == b"VG-STATUS 1 DEVICE_ENROLLED\n"
+            assert await line() == b"VG-STATUS 1 POWER_WAKING\n"
+            assert await line() == b"VG-STATUS 1 CAPTURE_STARTING\n"
             offer = await line()
             assert offer.startswith(b"VG1 ") and json.loads(offer[4:])["offer"]["type"] == "offer"
+            if live_failure:
+                # A real answer starts telemetry, letting the synthetic Mac trigger a live failure.
+                from share import RTCPeerConnection, RTCConfiguration, RTCSessionDescription
+                pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
+                try:
+                    await pc.setRemoteDescription(RTCSessionDescription(**json.loads(offer[4:])["offer"]))
+                    await pc.setLocalDescription(await pc.createAnswer())
+                    proc.stdin.write((json.dumps(vars(pc.localDescription)) + "\n").encode())
+                    await proc.stdin.drain()
+                    assert await line() == b"VG-ERROR 1 BATTERY_CRITICAL\n"
+                    assert await asyncio.wait_for(proc.wait(), 5) != 0
+                    assert b"Traceback" not in await proc.stderr.read()
+                    return
+                finally:
+                    await pc.close()
             proc.stdin.write(b'{"type":"stop"}\n')
             await proc.stdin.drain()
             assert await asyncio.wait_for(proc.wait(), 10) == 0
@@ -170,9 +195,10 @@ with socket.socket(socket.AF_UNIX) as sock:
                 await proc.wait()
 
 
-for terminal in ("VG-STATUS 2 PRIVATE_STAGE", "VG-ERROR 1 PRIVATE_FAILURE", "ERROR expired"):
+for terminal in ("[2,2]\nPRIVATE_PIXELS", "VG-FRAMES 2", "VG-STATUS 2 PRIVATE_STAGE", "VG-ERROR 1 PRIVATE_FAILURE", "ERROR expired"):
     asyncio.run(check_stdio_offer(terminal=terminal))
 asyncio.run(check_stdio_offer(stall_before_dimensions=True))
 asyncio.run(check_stdio_offer(disconnect_during_verification=True))
 asyncio.run(check_stdio_offer())
+asyncio.run(check_stdio_offer(live_failure=True))
 print("Verified capture timeout, disconnect before VG-VERIFIED, SSH status/error forwarding, dimensions and WebRTC offer passed")
