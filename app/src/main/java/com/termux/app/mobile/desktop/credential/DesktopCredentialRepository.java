@@ -17,15 +17,22 @@ import static com.termux.app.mobile.desktop.credential.DesktopCredentialType.*;
 
 /** Synchronous. All instances share the same preference file and transaction lock. */
 public final class DesktopCredentialRepository {
-    private static final Object LOCK = new Object();
+    private static final TransactionGuard PROCESS_GUARD = new TransactionGuard();
+
+    /** Shared by every adapter to this process's credential preferences. */
+    static final class TransactionGuard {
+        private Map<String, String> pendingRestore;
+    }
 
     interface Persistence {
+        default TransactionGuard guard() { return PROCESS_GUARD; }
         String get(String key);
         /** A null value removes the corresponding key. */
         boolean commit(Map<String, String> changes);
     }
 
     private final Persistence persistence;
+    private final TransactionGuard guard;
     private final CredentialCipher cipher;
 
     DesktopCredentialRepository(Context context, CredentialCipher cipher) {
@@ -34,18 +41,26 @@ public final class DesktopCredentialRepository {
 
     DesktopCredentialRepository(Persistence persistence, CredentialCipher cipher) {
         this.persistence = persistence;
+        this.guard = persistence.guard();
         this.cipher = cipher;
     }
 
+    /** True until the pre-failure snapshot can be committed again or the process restarts. */
+    public boolean recoveryRequired() {
+        synchronized (guard) {
+            return guard.pendingRestore != null;
+        }
+    }
+
     public DesktopCredentialStatus status(DesktopCredentialScope scope) {
-        synchronized (LOCK) {
+        synchronized (guard) {
             Record record = read(scope);
             return record == null ? MISSING : record.status;
         }
     }
 
     String readCiphertext(DesktopCredentialScope scope) {
-        synchronized (LOCK) {
+        synchronized (guard) {
             Record record = read(scope);
             return record == null ? null : record.ciphertext;
         }
@@ -54,7 +69,8 @@ public final class DesktopCredentialRepository {
     /** Call only after protocol authentication succeeds. The caller still owns password. */
     public boolean saveVerified(DesktopCredentialScope scope, char[] password) {
         if (password == null || password.length == 0) return false;
-        synchronized (LOCK) {
+        synchronized (guard) {
+            if (!recover()) return false;
             String ciphertext;
             char[] copy = password.clone();
             try {
@@ -70,7 +86,7 @@ public final class DesktopCredentialRepository {
     }
 
     public boolean markRejected(DesktopCredentialScope scope) {
-        synchronized (LOCK) {
+        synchronized (guard) {
             Record record = read(scope);
             return record != null && (record.status == NEEDS_UPDATE ||
                 write(scope, NEEDS_UPDATE, record.ciphertext));
@@ -78,7 +94,7 @@ public final class DesktopCredentialRepository {
     }
 
     public boolean delete(DesktopCredentialScope scope) {
-        synchronized (LOCK) {
+        synchronized (guard) {
             return read(scope) == null || commit(Collections.singletonMap(scope.storageKey(), null));
         }
     }
@@ -95,7 +111,7 @@ public final class DesktopCredentialRepository {
             return onShortcutDeleted(old);
         }
         if (old.getUser().equals(updated.getUser()) && oldAuth == updatedAuth) return true;
-        synchronized (LOCK) {
+        synchronized (guard) {
             return commit(Collections.singletonMap(DesktopCredentialScope.storageKey(old.getId(), MAC_LOGIN), null));
         }
     }
@@ -105,13 +121,16 @@ public final class DesktopCredentialRepository {
         Map<String, String> changes = new HashMap<>();
         changes.put(DesktopCredentialScope.storageKey(old.getId(), WEBRTC), null);
         changes.put(DesktopCredentialScope.storageKey(old.getId(), MAC_LOGIN), null);
-        synchronized (LOCK) {
+        synchronized (guard) {
             return commit(changes);
         }
     }
 
     private Record read(DesktopCredentialScope scope) {
-        String value = persistence.get(scope.storageKey());
+        String key = scope.storageKey();
+        Map<String, String> previous = guard.pendingRestore;
+        // A null value in the snapshot records a missing key before the failed write.
+        String value = previous != null && previous.containsKey(key) ? previous.get(key) : persistence.get(key);
         if (value == null) return null;
         String[] parts = value.split(":", 3);
         if (parts.length != 3 || !scope.id().equals(parts[0]) || parts[2].isEmpty()) return null;
@@ -126,13 +145,23 @@ public final class DesktopCredentialRepository {
     }
 
     private boolean commit(Map<String, String> changes) {
+        // An unrelated commit can flush all preferences, including a failed replacement.
+        if (!recover()) return false;
         Map<String, String> previous = new HashMap<>();
         for (String key : changes.keySet()) previous.put(key, persistence.get(key));
         if (tryCommit(changes)) return true;
         // SharedPreferences publishes changes to memory before reporting disk failure.
-        // Restore the old snapshot even if disk writes are still failing.
-        tryCommit(previous);
+        // Keep the old snapshot visible even if compensation fails before changing memory.
+        guard.pendingRestore = Collections.unmodifiableMap(previous);
+        recover();
         return false;
+    }
+
+    private boolean recover() {
+        if (guard.pendingRestore == null) return true;
+        if (!tryCommit(guard.pendingRestore)) return false;
+        guard.pendingRestore = null;
+        return true;
     }
 
     private boolean tryCommit(Map<String, String> changes) {

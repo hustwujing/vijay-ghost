@@ -30,12 +30,15 @@ public class DesktopCredentialRepositoryTest {
     private static final DesktopCredentialScope MAC = new DesktopCredentialScope(ID, HOST, USER, MAC_LOGIN);
     private static final DesktopCredentialScope OTHER = new DesktopCredentialScope("other", HOST, USER, MAC_LOGIN);
 
-    private final MemoryPreferences preferences = new MemoryPreferences();
+    private MemoryPreferences preferences = new MemoryPreferences();
     private final TestCipher cipher = new TestCipher();
     private DesktopCredentialRepository repository = new DesktopCredentialRepository(preferences, cipher);
 
     private void restart() {
-        preferences.memory = new HashMap<>(preferences.disk);
+        MemoryPreferences freshProcess = new MemoryPreferences();
+        freshProcess.disk = new HashMap<>(preferences.disk);
+        freshProcess.memory = new HashMap<>(preferences.disk);
+        preferences = freshProcess;
         repository = new DesktopCredentialRepository(preferences, new TestCipher());
     }
 
@@ -122,6 +125,61 @@ public class DesktopCredentialRepositoryTest {
         assertRecord(MAC, NEEDS_UPDATE, "sealed1");
         restart();
         assertRecord(MAC, NEEDS_UPDATE, "sealed1");
+    }
+
+    @Test public void failedRollbackHidesReplacementAndBlocksOtherWritesAcrossInstancesUntilRecovery() {
+        reject();
+        DesktopCredentialRepository first = repository;
+        assertFalse(first.recoveryRequired());
+        preferences.failures = 1;
+        preferences.blockRollback = true;
+        assertFalse(save(MAC, '2'));
+        assertRecord(MAC, NEEDS_UPDATE, "sealed1");
+        assertTrue(first.recoveryRequired());
+        repository = new DesktopCredentialRepository(preferences, new TestCipher());
+        assertTrue(repository.recoveryRequired());
+        assertRecord(MAC, NEEDS_UPDATE, "sealed1");
+        assertFalse(save(WEB, '3'));
+        assertTrue(first.recoveryRequired());
+        assertRecord(WEB, MISSING, null);
+
+        preferences.blockRollback = false;
+        assertTrue(save(WEB, '3'));
+        assertFalse(repository.recoveryRequired());
+        repository = first;
+        assertFalse(first.recoveryRequired());
+        assertRecord(MAC, NEEDS_UPDATE, "sealed1");
+        assertRecord(WEB, VALID, "sealed3");
+        restart();
+        assertRecord(MAC, NEEDS_UPDATE, "sealed1");
+        assertRecord(WEB, VALID, "sealed3");
+    }
+
+    @Test public void restartDuringFailedRollbackReloadsOnlyDurableData() {
+        reject();
+        preferences.failures = 1;
+        preferences.blockRollback = true;
+        assertFalse(save(MAC, '2'));
+        assertFalse(save(OTHER, '3'));
+        assertTrue(repository.recoveryRequired());
+        restart();
+        assertFalse(repository.recoveryRequired());
+        assertRecord(MAC, NEEDS_UPDATE, "sealed1");
+        assertRecord(OTHER, MISSING, null);
+        assertTrue(save(MAC, '4'));
+        assertRecord(MAC, VALID, "sealed4");
+    }
+
+    @Test public void failedInitialSaveHidesNewRecordWhenRollbackFailsBeforePublication() {
+        preferences.failures = 1;
+        preferences.blockRollback = true;
+        assertFalse(save(MAC, '1'));
+        assertRecord(MAC, MISSING, null);
+        preferences.blockRollback = false;
+        assertTrue(save(OTHER, '2'));
+        restart();
+        assertRecord(MAC, MISSING, null);
+        assertRecord(OTHER, VALID, "sealed2");
     }
 
     @Test public void separateDeletionAndRejectionLeaveOtherScopesUntouched() {
@@ -245,9 +303,15 @@ public class DesktopCredentialRepositoryTest {
 
     // Like SharedPreferences, publish memory changes before reporting a disk failure.
     private static final class MemoryPreferences implements DesktopCredentialRepository.Persistence {
+        private final DesktopCredentialRepository.TransactionGuard process =
+            new DesktopCredentialRepository.TransactionGuard();
+
+        @Override public DesktopCredentialRepository.TransactionGuard guard() { return process; }
+
         Map<String, String> disk = new HashMap<>();
         Map<String, String> memory = new HashMap<>();
         boolean throwOnCommit;
+        boolean blockRollback;
         int failures;
         int commits;
 
@@ -255,6 +319,13 @@ public class DesktopCredentialRepositoryTest {
 
         @Override public boolean commit(Map<String, String> changes) {
             commits++;
+            // Fail only attempts to restore the durable snapshot. An unrelated write
+            // would otherwise flush the failed replacement along with its own data.
+            if (blockRollback && failures == 0 &&
+                changes.entrySet().stream().allMatch(entry ->
+                    java.util.Objects.equals(disk.get(entry.getKey()), entry.getValue()))) {
+                throw new IllegalStateException();
+            }
             changes.forEach((key, value) -> {
                 if (value == null) memory.remove(key);
                 else memory.put(key, value);
