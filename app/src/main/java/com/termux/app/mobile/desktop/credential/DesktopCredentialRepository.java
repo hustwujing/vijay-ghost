@@ -6,12 +6,16 @@ import android.content.SharedPreferences;
 
 import com.termux.app.mobile.desktop.credential.DesktopCredentialScope.MacAuth;
 import com.termux.app.mobile.shortcut.ConnectionShortcut;
+import com.termux.app.mobile.shortcut.ConnectionShortcutRepository;
 
 import java.security.GeneralSecurityException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -25,6 +29,7 @@ public final class DesktopCredentialRepository {
     /** Shared by every adapter to this process's credential preferences. */
     static final class TransactionGuard {
         private Map<String, String> pendingRestore;
+        private final Set<DesktopCredentialType> resetting = EnumSet.noneOf(DesktopCredentialType.class);
         private final long[] generations = new long[DesktopCredentialType.values().length];
     }
 
@@ -60,13 +65,15 @@ public final class DesktopCredentialRepository {
         final DesktopCredentialScope scope;
         final DesktopCredentialStatus status;
         final Recovery recovery;
+        final boolean resuming;
         private final Snapshot expected;
 
-        private Diagnosis(DesktopCredentialScope scope, Snapshot expected, Recovery recovery) {
+        private Diagnosis(DesktopCredentialScope scope, Snapshot expected, Recovery recovery, boolean resuming) {
             this.scope = scope;
             this.expected = expected;
             this.status = expected.status;
             this.recovery = recovery;
+            this.resuming = resuming;
         }
     }
 
@@ -79,7 +86,7 @@ public final class DesktopCredentialRepository {
             if (state == null) throw new IllegalStateException("Storage unavailable");
             Recovery reason = state.status != RECOVERY_REQUIRED ? Recovery.NONE :
                 blocked(scope.type()) ? Recovery.SHARED_KEY : Recovery.RECORD;
-            return new Diagnosis(scope, state, reason);
+            return new Diagnosis(scope, state, reason, resetting(scope.type()));
         }
     }
 
@@ -93,8 +100,12 @@ public final class DesktopCredentialRepository {
         return slots;
     }
 
+    private boolean resetting(DesktopCredentialType type) {
+        return guard.resetting.contains(type) || "RESETTING".equals(visible(shared(type)));
+    }
+
     private boolean blocked(DesktopCredentialType type) {
-        return visible(shared(type)) != null;
+        return resetting(type) || "BROKEN".equals(visible(shared(type)));
     }
 
     private void noteFailure(DesktopCredentialScope scope, Snapshot expected, GeneralSecurityException failure) {
@@ -119,18 +130,20 @@ public final class DesktopCredentialRepository {
                 !token.consumeForReset(owner, id)) return false;
             if (diagnosis.recovery == Recovery.RECORD) return clear(scope.storageKey());
 
+            // Never compensate destructive writes. Failed commits may already be
+            // visible in memory. Keep this type blocked until the final durable removal.
             String key = shared(type);
-            if (!"RESETTING".equals(persistence.get(key)) &&
-                !commit(Collections.singletonMap(key, "RESETTING"))) return false;
+            guard.resetting.add(type);
             guard.generations[type.ordinal()]++;
             try {
+                if (!tryCommit(Collections.singletonMap(key, "RESETTING"))) return false;
                 Map<String, String> changes = new HashMap<>();
-                Set<String> slots = storedSlots(type);
-                slots.add(scope.storageKey());
-                for (String slot : slots) remove(changes, slot);
-                if (!commit(changes)) return false;
+                for (String slot : storedSlots(type)) remove(changes, slot);
+                if (!tryCommit(changes)) return false;
                 cipher.resetKey(type);
-                return commit(Collections.singletonMap(key, null));
+                if (!tryCommit(Collections.singletonMap(key, null), type)) return false;
+                guard.resetting.remove(type);
+                return true;
             } catch (GeneralSecurityException | RuntimeException unavailable) {
                 return false;
             }
@@ -289,6 +302,46 @@ public final class DesktopCredentialRepository {
         changes.put(damaged(slot), null);
     }
 
+    // Revalidate under the same lock used by protocol completions. No credential
+    // can become protected between the check and healthy post-commit cleanup.
+    boolean commitEdit(ConnectionShortcutRepository machines, ConnectionShortcut old,
+                       ConnectionShortcut updated) {
+        synchronized (guard) {
+            if (old != null && (!machines.list().contains(old) || !protectedChanges(old, updated).isEmpty())) {
+                throw new IllegalStateException("Machine or credential changed");
+            }
+            machines.saveAndSelect(updated);
+            return old == null || onShortcutChanged(old, updated);
+        }
+    }
+
+    // Preserve an independent VNC slot on a username-only edit. An unreadable
+    // identity is protected unless we can rule it out as belonging to this edit.
+    List<Diagnosis> protectedChanges(ConnectionShortcut old, ConnectionShortcut updated) {
+        synchronized (guard) {
+            List<Diagnosis> protectedSlots = new ArrayList<>();
+            if (old == null || old.getType() != ConnectionShortcut.Type.SSH) return protectedSlots;
+            boolean both = updated == null || updated.getType() != old.getType() ||
+                !old.getId().equals(updated.getId()) || !old.getHost().equals(updated.getHost());
+            if (!both && old.getUser().equals(updated.getUser())) return protectedSlots;
+            for (DesktopCredentialType type : DesktopCredentialType.values()) {
+                if (!both && type == WEBRTC) continue;
+                DesktopCredentialScope scope = DesktopCredentialScope.from(old, type, MacAuth.ARD);
+                String slot = visible(scope.storageKey());
+                if (slot == null) continue;
+                if (type == MAC_LOGIN) {
+                    DesktopCredentialScope independent = DesktopCredentialScope.from(old, type, MacAuth.VNC);
+                    if (slot.equals(independent.id()) || slot.startsWith(independent.id() + ":")) {
+                        if (!both) continue;
+                        scope = independent;
+                    }
+                }
+                if (status(scope) == RECOVERY_REQUIRED) protectedSlots.add(diagnose(scope));
+            }
+            return protectedSlots;
+        }
+    }
+
     public boolean onShortcutChanged(ConnectionShortcut old, ConnectionShortcut updated) {
         return onShortcutChanged(old, updated, MacAuth.ARD, MacAuth.ARD);
     }
@@ -311,10 +364,9 @@ public final class DesktopCredentialRepository {
         if (old.getType() != ConnectionShortcut.Type.SSH) return true;
         Map<String, String> changes = new HashMap<>();
         synchronized (guard) {
+            if (!protectedChanges(old, null).isEmpty()) return false;
             for (DesktopCredentialType type : DesktopCredentialType.values()) {
-                if (!"RESETTING".equals(visible(shared(type)))) {
-                    remove(changes, DesktopCredentialScope.storageKey(old.getId(), type));
-                }
+                if (!blocked(type)) remove(changes, DesktopCredentialScope.storageKey(old.getId(), type));
             }
             return commit(changes);
         }
@@ -377,7 +429,19 @@ public final class DesktopCredentialRepository {
     }
 
     private boolean tryCommit(Map<String, String> changes) {
+        return tryCommit(changes, null);
+    }
+
+    private boolean tryCommit(Map<String, String> changes, DesktopCredentialType completing) {
         try {
+            // An unrelated SharedPreferences write can flush a failed final removal.
+            // Reassert every unfinished type in that same disk transaction.
+            if (!guard.resetting.isEmpty()) {
+                changes = new HashMap<>(changes);
+                for (DesktopCredentialType type : guard.resetting) {
+                    if (type != completing) changes.put(shared(type), "RESETTING");
+                }
+            }
             return persistence.commit(changes);
         } catch (RuntimeException failure) {
             return false;

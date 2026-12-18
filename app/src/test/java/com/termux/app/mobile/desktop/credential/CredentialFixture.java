@@ -35,6 +35,31 @@ public final class CredentialFixture {
             }), Runnable::run, failure -> error = failure);
     }
 
+    /** Complete the failed AndroidKeyStore step using the in-memory provider. */
+    public void resumeAfterProviderFailure(Activity activity, DesktopCredentialScope scope) {
+        DesktopCredentialRepository retry = new DesktopCredentialRepository(activity,
+            new DesktopCredentialCrypto(activity,new DesktopCredentialCrypto.Keys() {
+                @Override public javax.crypto.SecretKey get(android.security.keystore.KeyGenParameterSpec spec,
+                        boolean create) { throw new AssertionError(); }
+                @Override public void reset(String alias) { assertEquals("vghost_desktop_webrtc_v1",alias); }
+            }));
+        String id = "0123456789abcdef0123456789abcdef";
+        try (DesktopCredentialUnlock gate = new DesktopCredentialUnlock((prompt,signal,done)->done.finish(null))) {
+            gate.begin(activity,id,(session,failure)->assertTrue(retry.reset(activity,id,session,retry.diagnose(scope))));
+        }
+        assertEquals(DesktopCredentialStatus.MISSING,vault.status(scope));
+    }
+
+    public void damage(Activity activity, DesktopCredentialScope scope) {
+        assertTrue(activity.getSharedPreferences("desktop_credentials",0).edit()
+            .putString(scope.storageKey(),scope.id()+":broken").commit());
+    }
+
+    public void installEditGate(Activity activity) {
+        ReflectionHelpers.setField(activity,"editGate",new DesktopCredentialUnlock(
+            (prompt, signal, done) -> confirmation = done));
+    }
+
     public void seed(DesktopCredentialScope scope) {
         char[] password = {'a', 'b'};
         try { assertTrue(vault.saveVerified(scope, password)); }

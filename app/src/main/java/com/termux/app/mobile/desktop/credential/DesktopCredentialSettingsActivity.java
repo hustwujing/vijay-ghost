@@ -70,7 +70,9 @@ public final class DesktopCredentialSettingsActivity extends Activity {
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     busy = false;
-                    if (!success) toast("操作未完成，请检查存储空间后重试。");
+                    if (!success) toast(web.resuming || ard.resuming
+                        ? "重置中断，请检查存储空间和手机密钥库，重新认证后继续。"
+                        : "操作未完成，请确认密码状态和存储空间后重试。");
                     boolean independent = ard.status == MISSING && vnc.status != MISSING;
                     render(web, independent ? vnc : ard, independent ? MacAuth.VNC : MacAuth.ARD);
                 });
@@ -122,12 +124,16 @@ public final class DesktopCredentialSettingsActivity extends Activity {
         row.addView(text(this, status + " · " + method, 15, R.color.mr_blue, true));
         String hint = missing ? "连接时可选择安全保存密码。" :
             (reset ? "请先重置，再连接并勾选安全保存。" : "连接时输入新密码。") + "验证成功后更新保存的密码。";
+        if (state.recovery == Recovery.SHARED_KEY) {
+            hint = (state.resuming ? "重置中断，需重新认证后继续。" : "共享密钥丢失或已失效。")
+                + "重置会清除所有机器的此类密码。重新连接并验证成功后可安全保存。";
+        }
         if (mac) hint += secure ? "使用前需要解锁手机。" : "请先设置手机锁屏才能保存。仍可手动输入，仅用于本次连接。";
         else if (reset && !secure) hint += "重置前请先设置手机锁屏。";
         space(row, 8);
         row.addView(text(this, hint, 14, R.color.mr_secondary, false));
         space(row, 16);
-        Button action = button(this, reset ? "重置密码记录" : missing ? "连接并设置" : "连接并更新", true);
+        Button action = button(this, state.resuming ? "继续重置" : reset ? "重置密码记录" : missing ? "连接并设置" : "连接并更新", true);
         action.setTag((reset ? "reset_" : "update_") + type);
         action.setEnabled(secure || (!mac && !reset));
         action.setAlpha(action.isEnabled() ? 1f : .5f);

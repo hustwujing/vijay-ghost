@@ -140,7 +140,7 @@ public class DesktopCredentialCryptoTest {
         assertTrue(repository.saveVerified(MAC, new char[] {'p'}));
         String envelope = repository.readCiphertext(MAC);
         key = null;
-        assertRecovery(MAC, envelope);
+        assertUnavailableRead(envelope);
         crypto = new DesktopCredentialCrypto(context, (spec, create) -> {
             throw new KeyPermanentlyInvalidatedException();
         });
@@ -161,13 +161,13 @@ public class DesktopCredentialCryptoTest {
         store.lookupFailure = new KeyPermanentlyInvalidatedException();
         assertSaveNeedsRecovery();
         store.lookupFailure = new KeyStoreException();
-        assertSaveNeedsRecovery();
+        assertUnavailable();
         store.lookupFailure = null;
         store.metadataFailure = new ProviderException();
-        assertSaveNeedsRecovery();
+        assertUnavailable();
         store.metadataFailure = null;
         store.conflict = new KeyStore.SecretKeyEntry(key);
-        assertSaveNeedsRecovery();
+        assertUnavailable();
         assertEquals(0, store.generations.get());
     }
 
@@ -175,9 +175,9 @@ public class DesktopCredentialCryptoTest {
         String envelope = crypto.encrypt(MAC, new char[] {'p'});
         Store store = new Store();
         crypto = new DesktopCredentialCrypto(context, store);
-        assertRecovery(MAC, envelope);
+        assertUnavailableRead(envelope);
         store.lookupFailure = new KeyStoreException();
-        assertRecovery(MAC, envelope);
+        assertUnavailableRead(envelope);
         store.lookupFailure = null;
         store.stored = new SecretKeySpec(new byte[32], "HmacSHA256");
         assertSaveNeedsRecovery();
@@ -217,9 +217,9 @@ public class DesktopCredentialCryptoTest {
         assertTrue(invalid.mkdir());
         Store store = new Store();
         crypto = new DesktopCredentialCrypto(context, store);
-        assertSaveNeedsRecovery();
+        assertUnavailable();
         store.stored = key;
-        assertSaveNeedsRecovery();
+        assertUnavailable();
         assertEquals(0, store.generations.get());
     }
 
@@ -227,7 +227,7 @@ public class DesktopCredentialCryptoTest {
         Store store = new Store();
         store.generationFailure = new ProviderException();
         crypto = new DesktopCredentialCrypto(context, store);
-        assertSaveNeedsRecovery();
+        assertUnavailable();
         assertEquals(1, store.generations.get());
         Store restarted = new Store();
         crypto = new DesktopCredentialCrypto(context, restarted);
@@ -257,6 +257,18 @@ public class DesktopCredentialCryptoTest {
         } finally {
             threads.shutdownNow();
         }
+    }
+
+    private void assertUnavailable() {
+        GeneralSecurityException error = assertThrows(GeneralSecurityException.class,
+            () -> crypto.encrypt(MAC,new char[]{'x'}));
+        assertFalse(error instanceof DesktopCredentialCrypto.RecoveryRequiredException);
+    }
+
+    private void assertUnavailableRead(String envelope) {
+        GeneralSecurityException error = assertThrows(GeneralSecurityException.class,
+            () -> crypto.decrypt(MAC,envelope));
+        assertFalse(error instanceof DesktopCredentialCrypto.RecoveryRequiredException);
     }
 
     private void assertSaveNeedsRecovery() {

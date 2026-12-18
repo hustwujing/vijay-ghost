@@ -203,7 +203,7 @@ public class MobileRelayActivityTest {
         Assert.assertEquals("mac",next.getStringExtra("shortcut"));
     }
 
-    private boolean edit(MobileRelayActivity activity,String name,String host,String user) {
+    private AlertDialog submitEditor(MobileRelayActivity activity,String name,String host,String user) {
         View card = activity.getWindow().getDecorView().findViewWithTag("machine_mac");
         ((android.view.ViewGroup)((android.view.ViewGroup)card).getChildAt(0)).getChildAt(2).performClick();
         AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
@@ -212,9 +212,167 @@ public class MobileRelayActivityTest {
         ((EditText)root.findViewWithTag("shortcut_host")).setText(host);
         ((EditText)root.findViewWithTag("shortcut_user")).setText(user);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        return dialog;
+    }
+
+    private boolean edit(MobileRelayActivity activity,String name,String host,String user) {
+        AlertDialog dialog = submitEditor(activity,name,host,user);
         boolean saved = !dialog.isShowing();
         dialog.dismiss();
         return saved;
+    }
+
+    private final DesktopCredentialScope webScope = DesktopCredentialScope.from(machine,DesktopCredentialType.WEBRTC,null);
+    private final DesktopCredentialScope macScope = DesktopCredentialScope.from(machine,DesktopCredentialType.MAC_LOGIN,
+        DesktopCredentialScope.MacAuth.ARD);
+
+    private void acceptWarning() {
+        ShadowAlertDialog.getLatestAlertDialog().getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+    }
+
+    @Test public void damagedHostEditCancelOrInsecurePhoneKeepsMachineAndBothSlots() {
+        MobileRelayActivity activity = home();
+        CredentialFixture fixture = new CredentialFixture(activity);
+        fixture.damage(activity,webScope);
+        fixture.seed(macScope);
+        AlertDialog editor = submitEditor(activity,"Office","new","user");
+        Assert.assertTrue(editor.isShowing());
+        AlertDialog warning = ShadowAlertDialog.getLatestAlertDialog();
+        Assert.assertNotSame(warning, editor);
+        Assert.assertTrue(Shadows.shadowOf(warning).getMessage().toString().contains("无法撤销"));
+        warning.getButton(DialogInterface.BUTTON_NEGATIVE).performClick();
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        editor.dismiss();
+        Shadows.shadowOf(activity.getSystemService(android.app.KeyguardManager.class)).setIsDeviceSecure(false);
+        Assert.assertFalse(edit(activity,"Office","new","user"));
+        Assert.assertEquals(machine,new ConnectionShortcutRepository(activity).selected());
+        Assert.assertEquals(DesktopCredentialStatus.RECOVERY_REQUIRED,fixture.vault.status(webScope));
+        Assert.assertEquals(DesktopCredentialStatus.VALID,fixture.vault.status(macScope));
+    }
+
+    @Test public void protectedAccountEditAuthenticatesThenCleansOnlyMac() {
+        MobileRelayActivity activity = home();
+        CredentialFixture fixture = new CredentialFixture(activity);
+        fixture.installEditGate(activity);
+        fixture.damage(activity,macScope);
+        fixture.seed(webScope);
+        AlertDialog editor = submitEditor(activity,"Office","host","other");
+        acceptWarning();
+        Assert.assertEquals(machine,new ConnectionShortcutRepository(activity).selected());
+        fixture.confirm();
+        CredentialFixture.awaitVault();
+        Assert.assertFalse(editor.isShowing());
+        Assert.assertEquals("other",new ConnectionShortcutRepository(activity).selected().getUser());
+        Assert.assertEquals(DesktopCredentialStatus.MISSING,fixture.vault.status(macScope));
+        Assert.assertEquals(DesktopCredentialStatus.VALID,fixture.vault.status(webScope));
+    }
+
+    @Test public void twoDamagedTypesRequireTwoDistinctAuthenticationsBeforeHostChange() {
+        MobileRelayActivity activity = home();
+        CredentialFixture fixture = new CredentialFixture(activity);
+        fixture.installEditGate(activity);
+        fixture.damage(activity,webScope);
+        fixture.damage(activity,macScope);
+        AlertDialog editor = submitEditor(activity,"Office","new","user");
+        String message = Shadows.shadowOf(ShadowAlertDialog.getLatestAlertDialog()).getMessage().toString();
+        Assert.assertTrue(message.contains("低延迟连接密码") && message.contains("Mac 登录 / VNC 密码"));
+        acceptWarning();
+        Object first = fixture.confirmation;
+        fixture.confirm();
+        CredentialFixture.awaitVault();
+        Assert.assertNotSame(first,fixture.confirmation);
+        Assert.assertEquals(machine,new ConnectionShortcutRepository(activity).selected());
+        fixture.confirm();
+        CredentialFixture.awaitVault();
+        Assert.assertFalse(editor.isShowing());
+        Assert.assertEquals("new",new ConnectionShortcutRepository(activity).selected().getHost());
+        Assert.assertEquals(DesktopCredentialStatus.MISSING,fixture.vault.status(webScope));
+        Assert.assertEquals(DesktopCredentialStatus.MISSING,fixture.vault.status(macScope));
+    }
+
+    @Test public void changedRecordDuringPhoneChallengeAbortsHostEdit() {
+        MobileRelayActivity activity = home();
+        CredentialFixture fixture = new CredentialFixture(activity);
+        fixture.installEditGate(activity);
+        fixture.damage(activity,webScope);
+        fixture.seed(macScope);
+        AlertDialog editor = submitEditor(activity,"Office","new","user");
+        acceptWarning();
+        fixture.damage(activity,macScope);
+        fixture.confirm();
+        CredentialFixture.awaitVault();
+        Assert.assertTrue(editor.isShowing());
+        Assert.assertEquals(machine,new ConnectionShortcutRepository(activity).selected());
+        Assert.assertEquals(DesktopCredentialStatus.MISSING,fixture.vault.status(webScope));
+        Assert.assertEquals(DesktopCredentialStatus.RECOVERY_REQUIRED,fixture.vault.status(macScope));
+    }
+
+    @Test public void cancelledAuthenticationPreservesBothAndShortcut() {
+        MobileRelayActivity activity = home();
+        CredentialFixture fixture = new CredentialFixture(activity);
+        fixture.installEditGate(activity);
+        fixture.damage(activity,webScope);
+        fixture.seed(macScope);
+        AlertDialog editor = submitEditor(activity,"Office","new","user");
+        acceptWarning();
+        fixture.cancel();
+        CredentialFixture.awaitVault();
+        Assert.assertTrue(editor.isShowing());
+        Assert.assertEquals(machine,new ConnectionShortcutRepository(activity).selected());
+        Assert.assertEquals(DesktopCredentialStatus.RECOVERY_REQUIRED,fixture.vault.status(webScope));
+        Assert.assertEquals(DesktopCredentialStatus.VALID,fixture.vault.status(macScope));
+    }
+
+    private void failShortcutPersistence(MobileRelayActivity activity) {
+        ReflectionHelpers.setField(activity,"shortcutRepository",new ConnectionShortcutRepository(
+            new ConnectionShortcutRepository.Storage() {
+                public String get(String key,String fallback) {
+                    return activity.getSharedPreferences("mobile_relay_shortcuts",0).getString(key,fallback);
+                }
+                public void put(String key,String value) { throw new IllegalStateException(); }
+            }));
+    }
+
+    @Test public void failedCommitAfterResetKeepsMachineAndHealthyCredential() {
+        MobileRelayActivity activity = home();
+        CredentialFixture fixture = new CredentialFixture(activity);
+        fixture.installEditGate(activity);
+        fixture.damage(activity,webScope);
+        fixture.seed(macScope);
+        failShortcutPersistence(activity);
+        AlertDialog editor = submitEditor(activity,"Office","new","user");
+        acceptWarning();
+        fixture.confirm();
+        CredentialFixture.awaitVault();
+        Assert.assertTrue(editor.isShowing());
+        Assert.assertEquals(machine,new ConnectionShortcutRepository(activity).selected());
+        Assert.assertEquals(DesktopCredentialStatus.MISSING,fixture.vault.status(webScope));
+        Assert.assertEquals(DesktopCredentialStatus.VALID,fixture.vault.status(macScope));
+        Assert.assertTrue(org.robolectric.shadows.ShadowToast.getTextOfLatestToast().contains("重新输入"));
+    }
+
+    @Test public void sharedResetFailureDuringEditorKeepsMachineAndHealthyCredential() {
+        MobileRelayActivity activity = home();
+        CredentialFixture fixture = new CredentialFixture(activity);
+        fixture.installEditGate(activity);
+        fixture.seed(webScope);
+        fixture.seed(macScope);
+        activity.getSharedPreferences("desktop_credentials",0).edit().putString("key.WEBRTC","BROKEN").commit();
+        AlertDialog editor = submitEditor(activity,"Office","new","user");
+        Assert.assertTrue(Shadows.shadowOf(ShadowAlertDialog.getLatestAlertDialog()).getMessage()
+            .toString().contains("所有机器的低延迟连接密码"));
+        acceptWarning();
+        // Robolectric has no AndroidKeyStore provider, so alias deletion fails.
+        fixture.confirm();
+        CredentialFixture.awaitVault();
+        Assert.assertTrue(editor.isShowing());
+        Assert.assertEquals(machine,new ConnectionShortcutRepository(activity).selected());
+        Assert.assertEquals(DesktopCredentialStatus.RECOVERY_REQUIRED,fixture.vault.status(webScope));
+        Assert.assertEquals(DesktopCredentialStatus.VALID,fixture.vault.status(macScope));
+        Assert.assertEquals("RESETTING", activity.getSharedPreferences("desktop_credentials",0).getString("key.WEBRTC",""));
+        fixture.resumeAfterProviderFailure(activity,webScope);
+        Assert.assertEquals(DesktopCredentialStatus.VALID,fixture.vault.status(macScope));
     }
 
     @Test public void machineEditorCleansOnlyChangedIdentitiesAfterDurableSave() {
@@ -232,13 +390,7 @@ public class MobileRelayActivityTest {
         Assert.assertEquals(DesktopCredentialStatus.MISSING,fixture.vault.status(mac));
         Assert.assertEquals(DesktopCredentialStatus.VALID,fixture.vault.status(web));
         ConnectionShortcutRepository original = ReflectionHelpers.getField(activity,"shortcutRepository");
-        ReflectionHelpers.setField(activity,"shortcutRepository",new ConnectionShortcutRepository(
-            new ConnectionShortcutRepository.Storage() {
-                public String get(String key,String fallback) {
-                    return activity.getSharedPreferences("mobile_relay_shortcuts",0).getString(key,fallback);
-                }
-                public void put(String key,String value) { throw new IllegalStateException(); }
-            }));
+        failShortcutPersistence(activity);
         Assert.assertFalse(edit(activity,"Home","other","other"));
         Assert.assertEquals(DesktopCredentialStatus.VALID,fixture.vault.status(web));
         ReflectionHelpers.setField(activity,"shortcutRepository",original);

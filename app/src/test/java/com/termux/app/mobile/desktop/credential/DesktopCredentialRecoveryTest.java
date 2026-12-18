@@ -36,7 +36,7 @@ public class DesktopCredentialRecoveryTest {
     private final String id = "0123456789abcdef0123456789abcdef";
     private final String alias = "vghost_desktop_webrtc_v1";
     private final File marker = new File(owner.getNoBackupFilesDir(),alias+".reserved");
-    private final Store store = new Store();
+    private Store store = new Store();
     private final Provider provider = new Provider();
     private final DesktopCredentialCrypto crypto = new DesktopCredentialCrypto(owner,provider);
     private DesktopCredentialRepository vault = new DesktopCredentialRepository(store,crypto);
@@ -68,7 +68,12 @@ public class DesktopCredentialRecoveryTest {
     }
 
     private void restart() {
-        vault = new DesktopCredentialRepository(store,crypto);
+        Store fresh = new Store();
+        fresh.disk.putAll(store.disk);
+        fresh.values.putAll(fresh.disk);
+        assertNotSame(store.guard(),fresh.guard());
+        store = fresh;
+        vault = new DesktopCredentialRepository(store,new DesktopCredentialCrypto(owner,provider));
     }
 
     @Test public void deviceTokenIsRequiredAndCannotBeReusedForAnotherReset() {
@@ -108,9 +113,53 @@ public class DesktopCredentialRecoveryTest {
         assertTrue(marker.delete());
         DesktopCredentialScope fresh = new DesktopCredentialScope("new","host","a",WEBRTC);
         assertFalse(save(fresh));
-        assertEquals(DesktopCredentialRepository.Recovery.SHARED_KEY,vault.diagnose(other).recovery);
+        assertEquals(DesktopCredentialRepository.Recovery.NONE,vault.diagnose(other).recovery);
         assertEquals(2, provider.generations);
         assertTrue(store.values.containsKey(other.storageKey()));
+    }
+
+    @Test public void transientFailuresNeverRequireDestructiveRecoveryAndReuseOriginalKey() throws Exception {
+        String original = vault.readCiphertext(web);
+        for (String failure : new String[]{"provider","io","keystore","reservation"}) {
+            if ("reservation".equals(failure)) {
+                assertTrue(marker.delete());
+                assertTrue(marker.mkdir());
+            } else provider.problem = failure;
+            GeneralSecurityException problem = assertThrows(GeneralSecurityException.class,
+                () -> vault.open(owner,id,web,null,vault.snapshot(web)));
+            assertFalse(problem instanceof DesktopCredentialCrypto.RecoveryRequiredException);
+            assertEquals(DesktopCredentialRepository.Recovery.NONE,vault.diagnose(web).recovery);
+            assertEquals(VALID,vault.status(other));
+            if ("reservation".equals(failure)) assertTrue(marker.delete());
+            restart();
+            try (DesktopCredentialLease lease = vault.open(owner,id,web,null,vault.snapshot(web))) {
+                assertNotNull(lease);
+            }
+            assertEquals(original,vault.readCiphertext(web));
+        }
+        assertEquals(2,provider.generations);
+        assertEquals(0,provider.deletes);
+    }
+
+    @Test public void truncatedIndependentSlotRequiresAuthenticationOnHostChange() {
+        DesktopCredentialScope independent = new DesktopCredentialScope("a","host","a",MAC_LOGIN,
+            DesktopCredentialScope.MacAuth.VNC);
+        store.values.put(mac.storageKey(),independent.id());
+        assertEquals(RECOVERY_REQUIRED,vault.status(independent));
+        assertFalse(vault.onShortcutDeleted(
+            new com.termux.app.mobile.shortcut.ConnectionShortcut("a","Mac","host","a")));
+        assertEquals(VALID,vault.status(web));
+    }
+
+    @Test public void hostCleanupAndDeletionCannotBypassBrokenKey() {
+        loseKey();
+        com.termux.app.mobile.shortcut.ConnectionShortcut before =
+            new com.termux.app.mobile.shortcut.ConnectionShortcut("a","Mac","host","a");
+        assertFalse(vault.onShortcutChanged(before,
+            new com.termux.app.mobile.shortcut.ConnectionShortcut("a","Mac","new","a")));
+        assertFalse(vault.onShortcutDeleted(before));
+        assertTrue(store.values.containsKey(web.storageKey()));
+        assertEquals(VALID,vault.status(mac));
     }
 
     @Test public void authExpiryIsRetryableAndDoesNotOfferSharedDestruction() throws Exception {
@@ -135,7 +184,7 @@ public class DesktopCredentialRecoveryTest {
         loseKey();
         store.failAfter = 2;
         assertFalse(reset());
-        assertTrue(store.values.containsKey(web.storageKey()));
+        assertTrue(store.disk.containsKey(web.storageKey()));
         assertTrue(marker.exists());
         assertBlockedAndResume();
     }
@@ -146,6 +195,8 @@ public class DesktopCredentialRecoveryTest {
         assertFalse(reset());
         assertFalse(store.values.containsKey(other.storageKey()));
         assertTrue(marker.exists());
+        assertFalse(reset());
+        assertTrue(save(mac));
         provider.failAlias = false;
         assertBlockedAndResume();
     }
@@ -157,8 +208,23 @@ public class DesktopCredentialRecoveryTest {
         File obstruction = new File(marker,"child");
         assertTrue(obstruction.createNewFile());
         assertFalse(reset());
+        assertFalse(reset());
+        assertTrue(save(mac));
         assertTrue(obstruction.delete());
         assertBlockedAndResume();
+    }
+
+    @Test public void sameProcessRetryAfterFailedFinalizationNeedsAnotherAuthentication() {
+        loseKey();
+        store.failAfter = 3;
+        assertFalse(reset());
+        assertEquals("RESETTING",store.disk.get("key.WEBRTC"));
+        assertEquals(RECOVERY_REQUIRED,vault.status(web));
+        assertFalse(vault.reset(owner,id,token,vault.diagnose(web)));
+        assertTrue(reset());
+        restart();
+        assertEquals(MISSING,vault.status(web));
+        assertEquals(VALID,vault.status(mac));
     }
 
     @Test public void failureAfterAliasAndMarkerRemovalBlocksRegeneration() {
@@ -166,6 +232,31 @@ public class DesktopCredentialRecoveryTest {
         store.failAfter = 3;
         assertFalse(reset());
         assertFalse(marker.exists());
+        assertBlockedAndResume();
+    }
+
+    @Test public void consecutiveTombstoneFailuresDoNotBlockMac() { consecutiveFailures(1); }
+
+    @Test public void consecutiveClearFailuresDoNotBlockMac() { consecutiveFailures(2); }
+
+    @Test public void consecutiveFinalizationFailuresDoNotBlockMac() { consecutiveFailures(3); }
+
+    private void consecutiveFailures(int step) {
+        loseKey();
+        store.failAfter = step;
+        store.failureCount = 2;
+        assertFalse(reset());
+        assertEquals(1,store.failureCount);
+        assertFalse(vault.recoveryRequired());
+        assertEquals(DesktopCredentialRepository.Recovery.SHARED_KEY,vault.diagnose(web).recovery);
+        assertEquals(VALID,vault.snapshot(mac).status);
+        store.failAfter = step;
+        assertFalse(reset());
+        assertEquals(0,store.failureCount);
+        assertEquals(RECOVERY_REQUIRED,vault.status(web));
+        assertTrue(save(mac));
+        assertEquals("RESETTING",store.disk.get("key.WEBRTC"));
+        assertEquals(RECOVERY_REQUIRED,vault.snapshot(web).status);
         assertBlockedAndResume();
     }
 
@@ -190,7 +281,13 @@ public class DesktopCredentialRecoveryTest {
         int generations, deletes;
         boolean failAlias, expired;
         Provider() { super(DesktopCredentialRecoveryTest.this.owner); }
-        @Override Key readKey(String name) throws GeneralSecurityException {
+        String problem;
+        @Override Key readKey(String name) throws GeneralSecurityException, java.io.IOException {
+            String failure = problem;
+            problem = null;
+            if ("provider".equals(failure)) throw new java.security.ProviderException();
+            if ("io".equals(failure)) throw new java.io.IOException();
+            if ("keystore".equals(failure)) throw new java.security.KeyStoreException();
             if (expired) throw new android.security.keystore.UserNotAuthenticatedException();
             return keys.get(name);
         }
@@ -210,14 +307,23 @@ public class DesktopCredentialRecoveryTest {
 
     private static final class Store implements DesktopCredentialRepository.Persistence {
         final Map<String,String> values = new HashMap<>();
-        int failAfter;
+        final Map<String,String> disk = new HashMap<>();
+        final DesktopCredentialRepository.TransactionGuard guard = new DesktopCredentialRepository.TransactionGuard();
+        int failAfter, failureCount = 1;
+        @Override public DesktopCredentialRepository.TransactionGuard guard() { return guard; }
         @Override public Set<String> keys() { return values.keySet(); }
         @Override public String get(String key) { return values.get(key); }
         @Override public boolean commit(Map<String,String> changes) {
             changes.forEach((key,value)->{
                 if (value==null) values.remove(key); else values.put(key,value);
             });
-            return --failAfter != 0;
+            if (failAfter > 0 && --failAfter == 0 && failureCount > 0) {
+                if (--failureCount > 0) failAfter = 1;
+                return false;
+            }
+            disk.clear();
+            disk.putAll(values);
+            return true;
         }
     }
 }

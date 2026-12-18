@@ -171,7 +171,7 @@ final class DesktopCredentialCrypto implements CredentialCipher {
             }
         }
         SecretKey key = keys.get(spec.build(), create);
-        if (key == null) throw new SharedKeyException();
+        if (key == null) throw new GeneralSecurityException();
         return key;
     }
 
@@ -194,18 +194,25 @@ final class DesktopCredentialCrypto implements CredentialCipher {
                     Key key = readKey(alias);
                     if (key != null) {
                         if (!(key instanceof SecretKey) || !KeyProperties.KEY_ALGORITHM_AES.equals(key.getAlgorithm())) {
-                            throw new RecoveryRequiredException();
+                            throw new SharedKeyException();
                         }
                         reserve(alias, true);
                         return (SecretKey) key;
                     }
-                    if (!create || readEntry(alias) != null) throw new RecoveryRequiredException();
+                    // A valid reservation plus a completed second lookup confirms
+                    // a missing or conflicting alias. Absence alone is ambiguous.
+                    KeyStore.Entry conflict = readEntry(alias);
+                    File marker = reservation(alias);
+                    if (marker.isFile() && marker.length() == 0) throw new SharedKeyException();
+                    if (conflict != null || !create) throw new GeneralSecurityException();
                     reserve(alias, false);
                     return generate(spec);
-                } catch (UserNotAuthenticatedException expired) {
-                    throw expired;
-                } catch (IOException | GeneralSecurityException | RuntimeException failure) {
+                } catch (UserNotAuthenticatedException | SharedKeyException known) {
+                    throw known;
+                } catch (KeyPermanentlyInvalidatedException | UnrecoverableKeyException invalid) {
                     throw new SharedKeyException();
+                } catch (IOException | GeneralSecurityException | RuntimeException unavailable) {
+                    throw new GeneralSecurityException();
                 }
             }
         }
@@ -232,12 +239,16 @@ final class DesktopCredentialCrypto implements CredentialCipher {
 
         // Some Android providers report lookup failures as absence. Claim the alias atomically
         // before generation and keep the empty marker even if generation or the process fails.
-        private void reserve(String alias, boolean foundKey) throws IOException, RecoveryRequiredException {
+        private File reservation(String alias) throws IOException {
             File directory = app.getNoBackupFilesDir();
-            if (directory == null) throw new RecoveryRequiredException();
-            File marker = new File(directory, alias + ".reserved");
+            if (directory == null) throw new IOException();
+            return new File(directory, alias + ".reserved");
+        }
+
+        private void reserve(String alias, boolean foundKey) throws IOException {
+            File marker = reservation(alias);
             if ((!marker.createNewFile() && !foundKey) || !marker.isFile() || marker.length() != 0) {
-                throw new RecoveryRequiredException();
+                throw new IOException();
             }
         }
 

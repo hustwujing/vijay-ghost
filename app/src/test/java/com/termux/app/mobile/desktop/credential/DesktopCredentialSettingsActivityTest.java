@@ -141,11 +141,21 @@ public class DesktopCredentialSettingsActivityTest {
         assertEquals(VALID,vault.status(vnc));
     }
 
+    @Test public void interruptedSharedResetNamesAffectedMachinesAndOffersResumption() throws Exception {
+        context.getSharedPreferences("desktop_credentials",0).edit().putString("key.WEBRTC","RESETTING").commit();
+        open();
+        String row = content(view("WEBRTC"));
+        assertTrue(row.contains("继续重置") && row.contains("所有机器"));
+        assertNull(view("update_WEBRTC"));
+        assertNull(view("delete_WEBRTC"));
+        assertNotNull(view("update_MAC_LOGIN"));
+    }
+
     @Test public void sharedResetWarningNamesAllMachinesAndCancelKeepsRecords() throws Exception {
         fixture.seed(web);
         fixture.seed(mac);
         DesktopCredentialRepository failed = new DesktopCredentialRepository(context, new DesktopCredentialCrypto(
-            context, (spec,create) -> null));
+            context, (spec,create) -> { throw new java.security.UnrecoverableKeyException(); }));
         assertFalse(failed.saveVerified(web,new char[]{'x'}));
         open();
         view("reset_WEBRTC").performClick();

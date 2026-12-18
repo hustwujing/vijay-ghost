@@ -1,0 +1,133 @@
+package com.termux.app.mobile.desktop.credential;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.view.WindowManager;
+import android.widget.Toast;
+
+import com.termux.app.mobile.desktop.credential.DesktopCredentialRepository.Diagnosis;
+import com.termux.app.mobile.shortcut.ConnectionShortcut;
+import com.termux.app.mobile.shortcut.ConnectionShortcutRepository;
+
+import java.util.List;
+import java.util.UUID;
+
+/** One machine edit. The warning covers the original scopes, each with its own unlock. */
+public final class DesktopCredentialEdit {
+    private final Activity owner;
+    private final DesktopCredentialUnlock gate;
+    private final ConnectionShortcutRepository machines;
+    private final DesktopCredentialRepository vault;
+    private final AlertDialog form;
+    private final Runnable saved;
+    private ConnectionShortcut before, after;
+    private List<Diagnosis> resets;
+    private int completed;
+
+    public DesktopCredentialEdit(Activity owner, DesktopCredentialUnlock gate,
+                                 ConnectionShortcutRepository machines, AlertDialog form, Runnable saved) {
+        this.owner = owner;
+        this.gate = gate;
+        this.machines = machines;
+        this.form = form;
+        this.saved = saved;
+        vault = new DesktopCredentialRepository(owner);
+    }
+
+    public void save(ConnectionShortcut old, ConnectionShortcut updated) {
+        before = old;
+        after = updated;
+        try {
+            resets = vault.protectedChanges(old, updated);
+        } catch (RuntimeException unavailable) {
+            abort("密码状态无法读取，机器未保存。");
+            return;
+        }
+        if (resets.isEmpty()) {
+            commit();
+            return;
+        }
+        if (!DesktopCredentialUnlock.secure(owner)) {
+            abort("请先设置手机锁屏，再验证身份并清理密码。机器未保存。");
+            return;
+        }
+        StringBuilder warning = new StringBuilder("修改机器前需重置以下密码。此操作无法撤销。");
+        for (Diagnosis state : resets) {
+            boolean shared = state.recovery == DesktopCredentialRepository.Recovery.SHARED_KEY;
+            warning.append(shared ? "\n清除所有机器的" : "\n删除这台机器的")
+                .append(state.scope.type() == DesktopCredentialType.WEBRTC ? "低延迟连接密码" : "Mac 登录 / VNC 密码")
+                .append(shared ? "和共享密钥。" : "记录。");
+        }
+        warning.append("\n每项都需解锁手机。即使之后取消或保存失败，已重置的密码仍需重新输入。");
+        AlertDialog dialog = new AlertDialog.Builder(owner).setTitle("重置密码后修改机器")
+            .setMessage(warning).setNegativeButton("取消", null)
+            .setPositiveButton("继续重置", (d, which) -> {
+                if (!active()) return;
+                form.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+                authorizeNext();
+            }).create();
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
+    }
+
+    private boolean active() {
+        return form.isShowing() && !owner.isFinishing() && !owner.isDestroyed();
+    }
+
+    private void authorizeNext() {
+        if (!active()) return;
+        if (completed == resets.size()) {
+            commit();
+            return;
+        }
+        Diagnosis current = resets.get(completed);
+        String id = UUID.randomUUID().toString().replace("-", "");
+        gate.begin(owner, id, (session, failure) -> {
+            if (!active()) return;
+            if (failure != null) {
+                abort("未完成身份验证，机器未保存。");
+                return;
+            }
+            DesktopCredentialController.IO.execute(() -> {
+                boolean success;
+                try {
+                    success = vault.reset(owner, id, session, current);
+                } catch (RuntimeException unavailable) {
+                    success = false;
+                }
+                boolean reset = success;
+                owner.runOnUiThread(() -> {
+                    if (!active()) return;
+                    if (!reset) {
+                        abort("密码重置未完成，机器未保存。请在管理桌面密码中检查恢复状态。");
+                        return;
+                    }
+                    completed++;
+                    authorizeNext();
+                });
+            });
+        });
+    }
+
+    private void commit() {
+        try {
+            if (!vault.commitEdit(machines, before, after)) {
+                toast("机器已保存，旧桌面密码清理失败，请检查存储空间。");
+            }
+        } catch (RuntimeException unavailable) {
+            abort("机器未保存，请检查机器信息、密码状态和存储空间。");
+            return;
+        }
+        saved.run();
+        form.dismiss();
+    }
+
+    private void abort(String reason) {
+        form.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+        toast(reason + (completed == 0 ? "" : "已重置的密码无法恢复，下次连接时请重新输入。"));
+    }
+
+    private void toast(String message) {
+        Toast.makeText(owner, message, Toast.LENGTH_LONG).show();
+    }
+}
