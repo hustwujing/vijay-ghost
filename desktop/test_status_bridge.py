@@ -117,7 +117,8 @@ with socket.socket(socket.AF_UNIX) as sock:
                  b"VG-STATUS 1 POWER_WAKING\\nVG-STATUS 1 CAPTURE_STARTING\\nVG-FRAMES 1\\n"
                  b"[2,2]\\n" + bytes(16))
     if os.environ.get("BRIDGE_LIVE_FAILURE"):
-        assert sock.recv(256)
+        # Input must be ready when the channel opens, before periodic statistics.
+        assert sock.makefile("rb").readline() == b'{"kind":"ready"}\\n'
         sock.sendall(b"[4,2]\\n" + bytes(32) + b"VG-ERROR 1 BATTERY_CRITICAL\\n")
         sys.exit()
     while sock.recv(256):
@@ -190,7 +191,7 @@ with socket.socket(socket.AF_UNIX) as sock:
             offer = await line()
             assert offer.startswith(b"VG1 ") and json.loads(offer[4:])["offer"]["type"] == "offer"
             if live_failure:
-                # A real answer starts telemetry, letting the synthetic Mac trigger a live failure.
+                # The synthetic Mac waits for the data channel before failing.
                 from share import RTCPeerConnection, RTCConfiguration, RTCSessionDescription
                 pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
                 try:

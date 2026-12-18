@@ -409,6 +409,11 @@ async def main(args):
             print("发送尺寸", track.size or "随主屏调整", "20 fps / 850 kbps", flush=True)
         channel = pc.createDataChannel("desktop")
 
+        @channel.on("open")
+        def input_ready():
+            if capture is not None and not capture.is_closing():
+                capture.write(b'{"kind":"ready"}\n')
+
         @channel.on("close")
         def channel_closed():
             stop.set()

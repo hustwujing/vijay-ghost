@@ -791,7 +791,10 @@ import UserNotifications
 
     private func receive(_ input:Input, peer:DesktopSession) {
         guard !peer.stopping else { return }
-        if input.kind == "stats", let kbps = input.x, let ms = input.y {
+        if input.kind == "ready" {
+            if !peer.connected { peer.diagnostics?.record(.info, .webrtc, .ready, stage: .connected) }
+            peer.connected = true
+        } else if input.kind == "stats", let kbps = input.x, let ms = input.y {
             if !peer.connected { peer.diagnostics?.record(.info, .webrtc, .ready, stage: .connected) }
             if let bytes = input.payloadBytes {
                 peer.diagnostics?.media(.webrtc, bytesIn: 0, bytesOut: bytes, frames: 0)
