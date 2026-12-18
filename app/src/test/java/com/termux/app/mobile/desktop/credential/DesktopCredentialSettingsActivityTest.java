@@ -164,8 +164,11 @@ public class DesktopCredentialSettingsActivityTest {
         assertNull(view("advanced_WEBRTC"));
         view("retry_WEBRTC").performClick();
         Intent next = shadowOf(activity).getNextStartedActivity();
-        assertFalse(next.getBooleanExtra("updateCredential",false));
-        assertEquals("WEBRTC", next.getStringExtra("transport"));
+        assertFalse(next.hasExtra("updateCredential"));
+        assertFalse(next.hasExtra("credentialAuth"));
+        assertFalse(next.hasExtra("transport"));
+        assertFalse(next.getBooleanExtra("control",true));
+        assertEquals("mac", next.getStringExtra("shortcut"));
         assertEquals(RemoteDesktopActivity.class.getName(),next.getComponent().getClassName());
         assertEquals(VALID,vault.status(web));
         fixture.seed(web);

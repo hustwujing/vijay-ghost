@@ -13,12 +13,26 @@ import java.util.function.Consumer;
 interface RemoteDesktopTransport extends AutoCloseable {
     enum Event { CONNECTING, AUTH_REQUIRED, AUTHENTICATED, DESKTOP_READY, FIRST_FRAME, LIVE, FAILED, CLOSED }
 
+    /** Local tunnel problems are separate from Mac credential and device-proof failures. */
+    enum LocalFailure {
+        HOST_KEY_REJECTED("主机密钥未验证或已变化，请先在终端核实 Mac 主机身份。"),
+        SSH_KEY_REJECTED("Mac 未接受手机登录密钥，请先在终端登录并完成公钥授权。"),
+        SSH_POLICY("SSH 服务拒绝本次转发，请联系管理员确认转发策略。"),
+        SSH_UNAVAILABLE("SSH 连接未建立，请检查 Mac 电源、远程登录和网络。"),
+        VNC_SERVICE("无法访问屏幕共享，请在 Mac 的「系统设置 → 通用 → 共享」中开启屏幕共享。"),
+        CLOSED("连接已断开，请检查网络和 Mac 共享状态后重试。");
+
+        final String advice;
+        LocalFailure(String advice) { this.advice = advice; }
+    }
+
     interface CredentialReady {
         void ready(DesktopCredentialLease lease, String username, DesktopCredentialController.Failure failure);
     }
 
     interface Listener {
         void onEvent(long generation, Event event, Failure failure);
+        void onLocalFailure(long generation, LocalFailure failure);
         default void onViewerReady(long generation) {}
         default void onDetails(long generation) {}
         void requestCredential(long generation, String attempt, MacAuth auth, CredentialReady callback);

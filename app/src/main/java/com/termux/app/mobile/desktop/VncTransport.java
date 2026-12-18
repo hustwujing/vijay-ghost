@@ -105,6 +105,7 @@ final class VncTransport implements RemoteDesktopTransport {
     private volatile Process tunnel;
     private volatile boolean closed;
     private volatile String problem = "SSH";
+    private LocalFailure localFailure;
     private DesktopWebView viewer;
     private WebMessagePort port;
     private boolean started;
@@ -485,9 +486,22 @@ final class VncTransport implements RemoteDesktopTransport {
         });
     }
 
+    private static LocalFailure tunnelFailure(String code) {
+        switch (code) {
+            case "HOST": return LocalFailure.HOST_KEY_REJECTED;
+            case "KEY": return LocalFailure.SSH_KEY_REJECTED;
+            case "POLICY": return LocalFailure.SSH_POLICY;
+            case "SSH": return LocalFailure.SSH_UNAVAILABLE;
+            case "SERVICE": return LocalFailure.VNC_SERVICE;
+            case "CLOSED": return LocalFailure.CLOSED;
+            default: return null;
+        }
+    }
+
     private void error(String code) {
         ui.post(()->{
             if(closed)return;
+            localFailure = tunnelFailure(code);
             if (port != null && started) {
                 port.postMessage(new WebMessage("error:" + code));
                 // SSH may reach EOF before the WebView decodes the last SecurityResult.
@@ -505,7 +519,8 @@ final class VncTransport implements RemoteDesktopTransport {
     private void fail() {
         if (closed) return;
         failed = true;
-        emit(Event.FAILED);
+        if (localFailure != null) listener.onLocalFailure(generation, localFailure);
+        else emit(Event.FAILED);
     }
 
     @Override public void setInputEnabled(boolean enabled) {

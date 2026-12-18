@@ -708,4 +708,53 @@ public class RemoteDesktopActivityTest {
             assertFalse(next.enabled);
         }
     }
+
+    @Test public void hiddenCandidatePreservesAllowlistedSshAndServiceFailuresOverTheCover() {
+        for (String[] row : new String[][] {
+                {"Host key verification failed", "HOST_KEY_REJECTED", "核实 Mac 主机身份"},
+                {"Permission denied (publickey)", "SSH_KEY_REJECTED", "公钥授权"},
+                {"administratively prohibited", "SSH_POLICY", "转发策略"},
+                {"connect failed: Connection refused", "VNC_SERVICE", "开启屏幕共享"},
+                {"unrecognized diagnostic", "SSH_UNAVAILABLE", "SSH 连接"},
+                {"", "CLOSED", "连接已断开"}}) {
+            sessions.clear();
+            try (ActivityController<RemoteDesktopActivity> owner = open()) {
+                RemoteDesktopActivity activity = owner.get();
+                Fake old = sessions.get(0);
+                old.live();
+                activity.factory = (route, generation) -> new VncTransport(activity,
+                    new ConnectionShortcut("office", "Office", "host", "user"), true, generation, () -> {});
+                fail(old, Failure.ICE_DIRECT_FAILED);
+                VncTransport candidate = ReflectionHelpers.getField(activity, "transport");
+                String privateText = "private-machine@internal.example";
+                byte[] diagnostic = (privateText + " " + row[0]).getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+                ReflectionHelpers.callInstanceMethod(candidate, "readErrors",
+                    ReflectionHelpers.ClassParameter.from(Process.class, new Process() {
+                        @Override public java.io.InputStream getErrorStream() {
+                            return new java.io.ByteArrayInputStream(diagnostic);
+                        }
+                        @Override public java.io.InputStream getInputStream() { throw new AssertionError(); }
+                        @Override public java.io.OutputStream getOutputStream() { throw new AssertionError(); }
+                        @Override public int waitFor() { throw new AssertionError(); }
+                        @Override public int exitValue() { throw new AssertionError(); }
+                        @Override public void destroy() { throw new AssertionError(); }
+                    }));
+                String code = row[0].isEmpty() ? "CLOSED" : ReflectionHelpers.getField(candidate, "problem");
+                ReflectionHelpers.callInstanceMethod(candidate, "error", ReflectionHelpers.ClassParameter.from(String.class, code));
+                shadowOf(Looper.getMainLooper()).idle();
+                String message = tag(activity, "desktop_loading").getText().toString();
+                assertTrue(message, message.contains(row[2]));
+                String report = details(activity);
+                assertTrue(report, report.contains(row[1]));
+                assertFalse(report.contains(privateText) || message.contains(privateText));
+                assertFalse(report.contains("DEVICE_PROOF_REJECTED"));
+                assertTrue(old.view.isShown());
+                assertFalse(old.enabled);
+                assertEquals(0, old.closes);
+                assertTrue(tag(activity, "desktop_retry").isShown());
+                assertTrue(tag(activity, "desktop_stop").isShown());
+                assertNull(shadowOf(activity).getNextStartedActivity());
+            }
+        }
+    }
 }

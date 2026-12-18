@@ -138,8 +138,7 @@ public final class DesktopCredentialSettingsActivity extends Activity {
             Button retry = button(this, "重试连接", true);
             retry.setTag("retry_" + type);
             retry.setOnClickListener(v -> {
-                if (!busy) startActivity(RemoteDesktopActivity.credentialIntent(this, machine.getId(),
-                    mac ? Route.VNC : Route.WEBRTC));
+                if (!busy) startActivity(RemoteDesktopActivity.intent(this, machine.getId(), false));
             });
             row.addView(retry);
             space(row, 10);

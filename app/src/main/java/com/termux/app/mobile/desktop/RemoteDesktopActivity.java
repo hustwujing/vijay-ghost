@@ -19,6 +19,7 @@ import com.termux.app.mobile.desktop.DesktopRoutePlanner.Route;
 import com.termux.app.mobile.desktop.DesktopRoutePlanner.RouteDecision;
 import com.termux.app.mobile.desktop.RemoteDesktopTransport.CredentialReady;
 import com.termux.app.mobile.desktop.RemoteDesktopTransport.Event;
+import com.termux.app.mobile.desktop.RemoteDesktopTransport.LocalFailure;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialController;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialLease;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialScope;
@@ -357,26 +358,7 @@ public final class RemoteDesktopActivity extends Activity {
                     updateInput();
                     break;
                 case FAILED:
-                    overlay.tip.dismiss();
-                    stage = event;
-                    if (rejected) failure = Failure.PASSWORD_REJECTED;
-                    error = failure != null ? failure.name() : problem != null ? problem.name() : "FAILED";
-                    if (problem == null && planner.canFallback(route, failure)) {
-                        beginFallback(this, failure);
-                        return;
-                    }
-                    stop();
-                    if (route == Route.VNC && !firstFrame && (replacing || !pageReady)) {
-                        String message = rejected ? "Mac 登录验证未通过，请核对账号和密码后重试。"
-                            : "兼容连接未完成，请检查 Mac 屏幕共享和登录信息。";
-                        showRetry(problem == null ? message : problem.message);
-                    } else if (failure != null && route == Route.WEBRTC) {
-                        overlay.hide(false);
-                        progress.failure(RemoteDesktopActivity.this, failure);
-                    } else if (route == Route.WEBRTC) {
-                        overlay.hide(false);
-                        progress.failure(RemoteDesktopActivity.this, error, "连接已结束，请重新连接。");
-                    }
+                    fail(failure, null);
                     return;
                 case CLOSED:
                     finish();
@@ -385,6 +367,34 @@ public final class RemoteDesktopActivity extends Activity {
                     break;
             }
             stage = event;
+        }
+
+        @Override public void onLocalFailure(long token, LocalFailure failure) {
+            if (accepts(token)) fail(null, failure);
+        }
+
+        private void fail(Failure failure, LocalFailure localFailure) {
+            overlay.tip.dismiss();
+            stage = Event.FAILED;
+            if (rejected) failure = Failure.PASSWORD_REJECTED;
+            if (failure != null) error = failure.name();
+            else if (problem != null) error = problem.name();
+            else error = localFailure == null ? "FAILED" : localFailure.name();
+            if (problem == null && planner.canFallback(route, failure)) {
+                beginFallback(this, failure);
+                return;
+            }
+            stop();
+            if (route == Route.VNC && !firstFrame && (replacing || !pageReady)) {
+                if (rejected) showRetry("Mac 登录验证未通过，请核对账号和密码后重试。");
+                else if (problem != null) showRetry(problem.message);
+                else if (localFailure != null) showRetry(localFailure.advice);
+                else showRetry("兼容连接未完成，请检查 Mac 屏幕共享和登录信息。");
+            } else if (route == Route.WEBRTC) {
+                overlay.hide(false);
+                if (failure != null) progress.failure(RemoteDesktopActivity.this, failure);
+                else progress.failure(RemoteDesktopActivity.this, error, "连接已结束，请重新连接。");
+            }
         }
 
         private void showRetry(String message) {

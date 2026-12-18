@@ -49,7 +49,7 @@ function resetEcho(mask=true){
 }
 document.addEventListener('visibilitychange',()=>{if(document.hidden)resetEcho()});
 window.addEventListener('pagehide',()=>stop('CLOSED'));
-let port, rfb, ended=false, index=0, live=false, readOnly=true, firstRect=false;
+let port, rfb, ended=false, index=0, live=false, readOnly=true;
 function stage(n,hint) {
   index=n;
   steps.forEach((li,i)=>li.className=i<n?'pass':i===n?'active':'');
@@ -194,9 +194,18 @@ window.addEventListener('message',async event=>{
       }
       _handleDataRect(){
         const complete=super._handleDataRect();
-        if(complete && !firstRect && this._FBU.width && this._FBU.height){
-          firstRect=true;
-          requestAnimationFrame(()=>{if(!ended)showDesktop()});
+        if(complete && this._FBU.width && this._FBU.height)this.hasPixels=true;
+        return complete;
+      }
+      _framebufferUpdate(){
+        // The pinned decoder can consume a rectangle long before it flips
+        // the complete update. Tight JPEG decoding can delay even that flip.
+        const complete=super._framebufferUpdate();
+        if(complete && this.hasPixels && !this.firstUpdate){
+          this.firstUpdate=true;
+          this._display.flush().then(()=>{
+            if(!ended && rfb===this && this._rfbConnectionState==='connected')showDesktop(this);
+          });
         }
         return complete;
       }
@@ -396,14 +405,14 @@ window.addEventListener('message',async event=>{
     port.postMessage('start');
   }catch(e){stop('CLIENT')}
 },{once:true});
-function showDesktop(){
+function showDesktop(viewer){
   stage(5,'已连接');
   $('title').textContent='连接成功';
   $('panel').hidden=true;
   $('tools').hidden=false;
   $('close').textContent='断开';
   requestAnimationFrame(()=>{
-    if(ended)return;
+    if(ended || rfb!==viewer || viewer._rfbConnectionState!=='connected')return;
     live=true;
     port.postMessage('live');
   });

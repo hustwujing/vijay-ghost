@@ -214,6 +214,68 @@ def cancel_pending_gestures(page):
         atob(v.split(':')[2]).charCodeAt(0)===5 && atob(v.split(':')[2]).charCodeAt(1)===1).length===1""")
 
 
+def delayed_first_update(browser, cancel=False):
+    page=viewer(browser,'control')
+    challenge(page)
+    send(page,bytes(4))
+    assert read(page)==b'\x01'
+    send(page,INIT)
+    wait(page,"rx.some(x=>x.startsWith('protocol:0:'))")
+    # Defer loading an actual Tight JPEG. The pinned decoder must wait for
+    # the image before it can flip the entire backbuffer onto the visible canvas.
+    encoded=page.evaluate("""() => {
+        const color=document.createElement('canvas');
+        color.width=48;color.height=60;
+        const ctx=color.getContext('2d');
+        ctx.fillStyle='rgb(20,160,80)';ctx.fillRect(0,0,48,60);
+        const NativeImage=Image;
+        window.Image=class extends NativeImage {
+            set src(value) {
+                if(value.startsWith('data: image/jpeg')) {
+                    this.held=true;
+                    window.releaseImage=()=>{this.held=false;super.src=value};
+                } else super.src=value;
+            }
+            get complete(){return !this.held && super.complete}
+        };
+        window.pixels=()=>[12,72].map(x=>Array.from(
+            rfb._canvas.getContext('2d').getImageData(x,10,1,1).data).slice(0,3));
+        return color.toDataURL('image/jpeg',1).split(',')[1];
+    }""")
+    jpeg=base64.b64decode(encoded)
+    assert 128 <= len(jpeg) < 16384
+    def waiting_for_frame():
+        page.wait_for_timeout(130)
+        assert page.evaluate("""!live && paused && rfb.viewOnly && !rx.includes('live') &&
+            !rx.some(x=>x.startsWith('input:')) && !$('panel').hidden && $('tools').hidden""")
+        assert page.evaluate("pixels()[0]")[0] != 180
+    # Neither an empty update nor a LastRect pseudo-rectangle is a frame.
+    send(page,bytes(4)+struct.pack(">BBHHHHHi",0,0,1,0,0,0,0,-224))
+    waiting_for_frame()
+    send(page,struct.pack(">BBHHHHHi",0,0,2,0,0,48,60,0)+bytes([180,80,20,0])*48*60)
+    wait(page,"rfb._FBU.rects===1")
+    waiting_for_frame()
+    send(page,struct.pack(">HHHHiBBB",48,0,48,60,7,0x90,0x80|(len(jpeg)&127),len(jpeg)>>7)+jpeg)
+    wait(page,"typeof window.releaseImage==='function' && rfb._display.pending() && !rfb._FBU.rects")
+    waiting_for_frame()
+    if cancel:
+        send(page,'dispose')
+        wait(page,"ended")
+    page.evaluate("releaseImage()")
+    wait(page,"!rfb._display.pending()")
+    if cancel:
+        page.wait_for_timeout(130)
+        assert page.evaluate("ended && !rx.includes('live')")
+    else:
+        wait(page,"rx.includes('live')")
+        assert page.evaluate("rx.filter(x=>x==='live').length===1 && paused && rfb.viewOnly && $('panel').hidden")
+        left,right=page.evaluate("pixels()")
+        assert left==[180,80,20] and all(abs(a-b)<5 for a,b in zip(right,[20,160,80]))
+        send(page,'resume-input:1')
+        wait(page,"!rfb.viewOnly")
+    close(page)
+
+
 def connected(browser,mode,apple=False):
     page=viewer(browser,mode)
     send(page,'pause-input:0')
@@ -302,6 +364,9 @@ def connected(browser,mode,apple=False):
 if __name__=='__main__':
     with sync_playwright() as pw:
         browser=pw.chromium.launch(channel="chrome")
+        delayed_first_update(browser)
+        delayed_first_update(browser,cancel=True)
+        print("Complete first update, delayed JPEG flush, both canvas regions and cancellation passed")
         for auth in (challenge,apple_challenge):
             for timing in ('early','split','failed','stale-ack','stale-data','queued'):
                 page=viewer(browser,'view')
