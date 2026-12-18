@@ -172,6 +172,28 @@ public class DesktopActivityTest {
         }
     }
 
+    @Test public void typedAuthenticationTimeoutPointsToMacAuthorization() throws Exception {
+        assertPostAuthenticationTimeout("VG-STATUS 1 AUTHENTICATED");
+    }
+
+    @Test public void legacyVerificationTimeoutPointsToMacAuthorization() throws Exception {
+        assertPostAuthenticationTimeout("VG-VERIFIED");
+    }
+
+    private static void assertPostAuthenticationTimeout(String record) throws Exception {
+        try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
+            DesktopActivity activity = controller.get();
+            macLine(activity, "VG-SSH");
+            ReflectionHelpers.setField(activity, "proofSent", true);
+            macLine(activity, record);
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(130));
+
+            List<String> text = labels(activity);
+            assertFalse(text.toString(), text.contains("等待 Mac 完成验证超时，请重试。"));
+            assertTrue(text.toString(), text.contains("等待 Mac 完成设备授权和屏幕采集准备超时，请检查 Mac 后重试。"));
+        }
+    }
+
     @Test public void legacyVerifiedAndOfferStillStartViewerAfterProof() throws Exception {
         try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
             DesktopActivity activity = controller.get();

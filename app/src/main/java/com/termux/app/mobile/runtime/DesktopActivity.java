@@ -41,6 +41,7 @@ public final class DesktopActivity extends Activity {
     private AlertDialog passwordDialog;
     private char[] pendingPassword;
     private boolean waitingForChallenge;
+    private boolean macAuthenticated;
     private volatile Process ssh;
     private volatile boolean closed;
     private WebView viewer;
@@ -51,8 +52,14 @@ public final class DesktopActivity extends Activity {
         if (!closed && waitingForChallenge)
             progress.hint("Mac 仍在准备验证。请检查 Mac 上是否有钥匙串授权提示，无需再次输入连接密码。");
     };
-    private final Runnable timeout = () -> fail("TIMEOUT", waitingForChallenge ? "Mac 未返回验证请求，请检查 Mac 上的钥匙串授权提示后重试。"
-        : progress.current==Step.AUTH ? "等待 Mac 完成验证超时，请重试。" : "连接超时，请检查 Mac 和网络后重试。");
+    private final Runnable timeout = () -> fail("TIMEOUT", timeoutAdvice());
+
+    private String timeoutAdvice() {
+        if (progress.current != Step.AUTH) return "连接超时，请检查 Mac 和网络后重试。";
+        if (macAuthenticated) return "等待 Mac 完成设备授权和屏幕采集准备超时，请检查 Mac 后重试。";
+        if (waitingForChallenge) return "Mac 未返回验证请求，请检查 Mac 上的钥匙串授权提示后重试。";
+        return "等待 Mac 完成验证超时，请重试。";
+    }
 
     private void advance(Step step) {
         if (closed || step.ordinal() < progress.current.ordinal()) return;
@@ -196,6 +203,7 @@ public final class DesktopActivity extends Activity {
 
     private void showMacStage(Stage stage) {
         if (closed) return;
+        if (stage == Stage.AUTHENTICATED) macAuthenticated = true;
         Step previous = progress.current;
         progress.showStage(stage);
         if (progress.current != previous || (stage == Stage.AUTHENTICATED && previous == Step.AUTH)) {
@@ -217,6 +225,7 @@ public final class DesktopActivity extends Activity {
         } else if ("VG-VERIFIED".equals(line)) {
             runOnUiThread(() -> {
                 if (closed || !proofSent || progress.current != Step.AUTH) return;
+                macAuthenticated = true;
                 advance(Step.AUTH);
                 progress.hint("密码正确 · 配对码 " + pairingCode + "\n如 Mac 弹出授权框，请核对配对码。无需授权时会自动继续。");
             });
