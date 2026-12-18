@@ -217,11 +217,11 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     #launcher{height:48px;width:48px;padding:0;border-radius:50%;touch-action:none;font-size:23px;color:#91e2cc}
     #tools,#guide{width:min(310px,96vw);padding:12px;border-radius:18px;max-height:94dvh;overflow:auto}
     #tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
-    #tools button,#keyDock button{min-width:42px;padding:9px;min-height:40px}
+    #tools button,#keyDock button{min-width:48px;padding:9px;min-height:48px}
     #tools #details{margin:0}
     #tools #exit,#tools #end{grid-column:1/-1}
     #tools label,#tools small{grid-column:1/-1;display:flex;align-items:center;gap:10px;margin:5px}
-    #tools input{padding:0;outline:none;accent-color:#8bdfcb}
+    #tools input{min-width:0;width:0;flex:1;padding:0;outline:none;accent-color:#8bdfcb}
     #guide{top:50%;left:50%;transform:translate(-50%,-50%);line-height:1.75;padding:18px}
     #guide b{display:block;color:#94e9d3;font-size:17px;margin-bottom:6px}
     #dismiss{display:block;width:100%;margin-top:12px;background:#98dfd0;color:#102339}
@@ -231,6 +231,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     #keyStrip button[aria-pressed=true]{color:#07211d;background:#94e9d3}
     #keyStrip [data-locked=true]::after{content:' •'}
     #keyStrip button{flex:none;touch-action:manipulation;user-select:none}
+    @media(max-width:350px){#tools button,#keyDock button{padding-inline:6px}#tools{padding:8px}#tools label{gap:6px}}
     @media(max-height:270px){#keyDock button,#keyDock input{min-height:32px;padding:6px}}
   `;
   document.head.append(style);

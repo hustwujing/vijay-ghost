@@ -140,6 +140,9 @@ with sync_playwright() as pw:
         assert counts and all(set(c) == {"type","taps","keys","scrolls"} for c in counts), counts
         assert [sum(c[k] for c in counts) for k in ("taps","keys","scrolls")] == [3,2,1], counts
         page.evaluate('messages.length=0')
+        page.set_viewport_size(dict(width=320,height=568))
+        assert page.evaluate('''document.documentElement.scrollWidth===320 &&
+          [...document.querySelectorAll('#keyDock button')].every(b=>b.offsetWidth>=48&&b.offsetHeight>=48)''')
         page.set_viewport_size(dict(width=844,height=180))
         page.wait_for_function("document.querySelector('#launcher').getBoundingClientRect().bottom<=document.querySelector('#keyDock').offsetTop")
         assert page.locator('#keyDock').bounding_box()['height']<120
