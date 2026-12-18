@@ -1,6 +1,7 @@
 import asyncio
 import io
-from share import CaptureProtocolError, capture_header
+import socket
+from share import CaptureProtocolError, capture_header, verify_capture
 
 
 async def run():
@@ -26,10 +27,31 @@ async def run():
         assert wire.getvalue() == expected
 
 
+async def check_already_closed_input():
+    left, right = socket.socketpair()
+    right.setblocking(False)
+    reader, writer = await asyncio.open_unix_connection(sock=left)
+    phone = asyncio.StreamReader()
+    phone.feed_eof()
+    try:
+        try:
+            await verify_capture(phone, writer, reader, b"proof\n", io.StringIO())
+        except CaptureProtocolError:
+            pass
+        else:
+            raise AssertionError("closed SSH input must reject verification")
+        assert await asyncio.wait_for(asyncio.get_running_loop().sock_recv(right, 40), 2) == b""
+    finally:
+        right.close()
+        writer.close()
+        await writer.wait_closed()
+
+
+asyncio.run(check_already_closed_input())
 asyncio.run(run())
 
 
-async def check_stdio_offer():
+async def check_stdio_offer(disconnect_during_verification=False):
     import contextlib
     import json
     import os
@@ -48,19 +70,27 @@ async def check_stdio_offer():
         launcher.chmod(0o700)
         peer = root / "capture.py"
         peer.write_text("""
-import socket, sys
+import os, socket, sys
 from pathlib import Path
 with socket.socket(socket.AF_UNIX) as sock:
     sock.settimeout(10)
     sock.connect(str(Path(sys.argv[1]).with_name("screen.sock")))
     sock.sendall(b"VG-CHALLENGE test\\n")
     assert sock.makefile("rb").readline() == b"proof\\n"
+    if marker := os.environ.get("BRIDGE_DELAY_VERIFY"):
+        Path(marker).touch()
+        assert sock.recv(1) == b""
+        Path(marker + ".closed").touch()
+        sys.exit()
     sock.sendall(b"VG-VERIFIED\\nVG-STATUS 1 AUTHENTICATED\\nVG-STATUS 1 DEVICE_ENROLLED\\n[2,2]\\n")
     while sock.recv(256):
         pass
 """)
         env = dict(os.environ, HOME=str(root), PATH=str(root) + os.pathsep + os.environ["PATH"],
                    BRIDGE_PYTHON=sys.executable, BRIDGE_PEER=str(peer))
+        marker = root / "received"
+        if disconnect_during_verification:
+            env["BRIDGE_DELAY_VERIFY"] = str(marker)
         proc = await asyncio.create_subprocess_exec(
             sys.executable, str(Path(__file__).with_name("share.py")), "--view", "--password", "--stdio",
             env=env, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
@@ -71,6 +101,16 @@ with socket.socket(socket.AF_UNIX) as sock:
             assert await line() == b"VG-CHALLENGE test\n"
             proc.stdin.write(b"proof\n")
             await proc.stdin.drain()
+            if disconnect_during_verification:
+                async def wait_for_file(path):
+                    while not path.is_file():
+                        await asyncio.sleep(0.01)
+                await asyncio.wait_for(wait_for_file(marker), 3)
+                proc.stdin.close()
+                await asyncio.wait_for(wait_for_file(root / "received.closed"), 2)
+                assert await asyncio.wait_for(proc.wait(), 2) != 0
+                assert await line() == b""
+                return
             assert await line() == b"VG-VERIFIED\n"
             assert await line() == b"VG-STATUS 1 AUTHENTICATED\n"
             assert await line() == b"VG-STATUS 1 DEVICE_ENROLLED\n"
@@ -86,5 +126,6 @@ with socket.socket(socket.AF_UNIX) as sock:
                 await proc.wait()
 
 
+asyncio.run(check_stdio_offer(disconnect_during_verification=True))
 asyncio.run(check_stdio_offer())
-print("SSH status/error forwarding, dimensions and WebRTC offer passed")
+print("Disconnect before VG-VERIFIED, SSH status/error forwarding, dimensions and WebRTC offer passed")

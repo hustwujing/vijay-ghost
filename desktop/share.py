@@ -101,6 +101,37 @@ async def capture_header(reader, wire):
             return header
 
 
+async def verify_capture(stream, capture, reader, proof, wire):
+    # No more SSH input is valid until after the offer. Keep one read pending
+    # from proof receipt through verification, status frames and dimensions.
+    async def watch_disconnect():
+        await stream.read(1)
+        capture.transport.abort()
+
+    async def exchange():
+        if disconnected.done() or stream.at_eof():
+            raise CaptureProtocolError("ERROR expired")
+        capture.write(proof)
+        await capture.drain()
+        header = await asyncio.wait_for(capture_header(reader, wire), 120)
+        if header == b"VG-VERIFIED\n":
+            print("VG-VERIFIED", file=wire, flush=True)
+            header = await asyncio.wait_for(capture_header(reader, wire), 115)
+        return header
+
+    disconnected = asyncio.create_task(watch_disconnect())
+    headers = asyncio.create_task(exchange())
+    try:
+        await asyncio.wait((disconnected, headers), return_when=asyncio.FIRST_COMPLETED)
+        if disconnected.done() or stream.at_eof():
+            raise CaptureProtocolError("ERROR expired")
+        return headers.result()
+    finally:
+        disconnected.cancel()
+        headers.cancel()
+        await asyncio.gather(disconnected, headers, return_exceptions=True)
+
+
 async def signal(pc, stream):
     async for line in stream:
         data = json.loads(line)
@@ -189,24 +220,7 @@ async def main(args):
                     raise SystemExit("ERROR expired")
                 if not proof.endswith(b"\n"):
                     raise SystemExit("ERROR proof")
-                capture.write(proof)
-                await capture.drain()
-                header = await asyncio.wait_for(capture_header(reader, sys.__stdout__), 120)
-                if header == b"VG-VERIFIED\n":
-                    print("VG-VERIFIED", file=sys.__stdout__, flush=True)
-                    # Keep watching the phone through all status lines up to the dimensions.
-                    decision = asyncio.create_task(capture_header(reader, sys.__stdout__))
-                    disconnected = asyncio.create_task(stream.read(1))
-                    tasks.extend([decision, disconnected])
-                    done, _ = await asyncio.wait([decision,disconnected],timeout=115,
-                                                 return_when=asyncio.FIRST_COMPLETED)
-                    if disconnected in done or decision not in done:
-                        raise SystemExit("ERROR expired")
-                    disconnected.cancel()
-                    await asyncio.gather(disconnected, return_exceptions=True)
-                    tasks.remove(disconnected)
-                    tasks.remove(decision)
-                    header = decision.result()
+                header = await verify_capture(stream, capture, reader, proof, sys.__stdout__)
             if header.startswith(b"ERROR "):
                 raise SystemExit(header.decode())
             if not header:
