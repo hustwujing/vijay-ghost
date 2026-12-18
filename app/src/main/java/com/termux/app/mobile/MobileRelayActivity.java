@@ -315,6 +315,11 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 actions.addView(new android.widget.Space(this), RelayUi.dp(this,10),1);
                 actions.addView(desktop, new LinearLayout.LayoutParams(0, RelayUi.dp(this,52),1));
                 card.addView(actions);
+                Button files = RelayUi.button(this, "文件", false);
+                files.setEnabled(connect.isEnabled());
+                files.setOnClickListener(v -> startActivity(new Intent(this,
+                    com.termux.app.mobile.files.RemoteFilesActivity.class).putExtra("shortcut", shortcut.getId())));
+                card.addView(files);
             } else {
                 card.addView(connect);
             }

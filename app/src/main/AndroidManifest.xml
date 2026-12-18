@@ -51,6 +51,11 @@
         tools:targetApi="m">
 
         <service android:name=".app.mobile.runtime.RelayTunnelService" android:exported="false" />
+        <activity android:name=".app.mobile.files.RemoteFilesActivity" android:exported="false" android:theme="@style/Theme.MobileRelay" />
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.received"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/received_files" />
+        </provider>
         <activity android:name=".app.mobile.background.BackgroundSettingsActivity" android:exported="false" android:theme="@style/Theme.MobileRelay" />
         <activity android:name=".app.mobile.diagnostics.ConnectionDiagnosticsActivity" android:exported="false" android:theme="@style/Theme.MobileRelay" />
         <activity android:name=".app.mobile.backup.BackupActivity" android:exported="false" android:theme="@style/Theme.MobileRelay" />
