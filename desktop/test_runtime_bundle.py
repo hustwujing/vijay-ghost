@@ -6,6 +6,7 @@ import platform
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parent
@@ -46,12 +47,20 @@ class Launcher(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("VG_TEST_WORKER"), "set VG_TEST_WORKER to native build")
     def test_offline_offer_and_stop(self):
-        self.worker.parent.mkdir(parents=True)
-        shutil.copy2(os.environ["VG_TEST_WORKER"], self.worker)
-        shutil.copy2(ROOT / "probe-supervisor.pl", self.runtime)
+        home = Path(self.env["HOME"])
+        shutil.copytree(ROOT / "runtime", home / "runtime")
+        shutil.copy2(ROOT / "probe-supervisor.pl", home)
+        source = Path(os.environ["VG_TEST_WORKER"])
+        native = home / ".build/runtime" / platform.machine()
+        native.mkdir(parents=True)
+        for file in (source, source.with_suffix(".sha256")):
+            shutil.copy2(file, native)
+        subprocess.run(["bash", "runtime/stage.sh", self.runtime, "-"], cwd=home,
+                       env=dict(self.env, VG_LOCAL_DEVELOPMENT="1"), check=True)
+        subprocess.run(["codesign", "--verify", "--strict", self.worker], check=True)
         digest = hashlib.sha256(self.worker.read_bytes()).hexdigest()
-        (self.runtime / "runtime-manifest.json").write_text(json.dumps(
-            dict(v=1, workers={platform.machine(): digest})))
+        self.assertEqual(json.loads((self.runtime / "runtime-manifest.json").read_text()),
+                         dict(v=1, workers={platform.machine(): digest}))
         with tempfile.TemporaryDirectory() as empty:
             # Keep Launch Services out of this test by giving the worker an empty HOME.
             probe = subprocess.run(["/usr/bin/perl", self.runtime / "probe-supervisor.pl",
@@ -77,6 +86,30 @@ class Launcher(unittest.TestCase):
             self.assertTrue(config["demo"])
             self.assertEqual(config["offer"]["type"], "offer")
             self.assertTrue(config["offer"]["sdp"].startswith("v=0"))
+
+    def test_release_requires_signing_identity(self):
+        for script in ("build-worker.sh", "stage.sh"):
+            result = subprocess.run(["bash", ROOT / "runtime" / script, self.runtime, "-"],
+                                    cwd=ROOT, env=dict(self.env, VG_RELEASE="1"),
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Developer ID", result.stderr)
+
+    def test_supervisor_termination(self):
+        home = Path(self.env["HOME"])
+        with subprocess.Popen(["/usr/bin/perl", ROOT / "probe-supervisor.pl", "/bin/bash",
+                               "-c", "echo $$ > pid; exec /bin/sleep 10"], cwd=home,
+                              env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as proc:
+            for _ in range(100):
+                if (home / "pid").exists() and (home / "pid").stat().st_size:
+                    break
+                time.sleep(0.01)
+            pid = int((home / "pid").read_text())
+            proc.terminate()
+            self.assertEqual(proc.communicate(timeout=2), ("VG-PROBE 1 RUNTIME_UNAVAILABLE\n", ""))
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
 
     def test_launcher(self):
         self.assertNotIn(str(ROOT), self.launch.read_text())
