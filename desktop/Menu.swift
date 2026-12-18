@@ -8,6 +8,7 @@ import UserNotifications
 @main @MainActor final class Desktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
+    private let diagnostics = DesktopDiagnosticsMenu(store: .shared)
     private let status = NSTextField(labelWithString: "")
     private let detail = NSTextField(labelWithString: "")
     private var refreshTimer: Timer?
@@ -64,6 +65,7 @@ import UserNotifications
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        DesktopLogStore.shared.startMaintenance()
         let image = NSImage(named: "MenuGhost")!
         image.isTemplate = true
         image.size = NSSize(width: 19, height: 19)
@@ -111,6 +113,8 @@ import UserNotifications
         inputItem = add("辅助功能权限", "keyboard", #selector(inputSettings))
         add("权限设置指南", "questionmark.circle", #selector(showGuide))
         restartItem = add("重新启动以应用权限", "arrow.clockwise", #selector(restart))
+        menu.addItem(.separator())
+        diagnostics.install(in: menu)
         menu.addItem(.separator())
         add("退出 Vijay Ghost Desktop", "power.circle", #selector(quit)).keyEquivalent = "q"
         item.menu = menu
@@ -285,6 +289,7 @@ import UserNotifications
     }
 
     private func refresh() {
+        diagnostics.refresh()
         let permissions = Permissions.current()
         let ready = permissions.screen
         let trusted = permissions.accessibility
