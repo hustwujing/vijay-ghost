@@ -216,6 +216,15 @@ with sync_playwright() as pw:
             ice('closed');
         }""")
         assert "ice-failed" not in signals
+        page.evaluate("""() => {
+            for(const value of ['disconnected','connected']){
+                Object.defineProperty(pc,'connectionState',{value,configurable:true});
+                pc.onconnectionstatechange();
+            }
+            delete pc.connectionState;
+        }""")
+        assert signals[-2:] == ["disconnected", "connected"]
+        assert page.evaluate("paused")
         page.evaluate("ice('failed'); ice('failed')")
         assert signals.count("ice-failed") == 1
         assert page.evaluate("paused")

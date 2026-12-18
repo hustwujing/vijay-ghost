@@ -35,6 +35,7 @@ interface RemoteDesktopTransport extends AutoCloseable {
         void onEvent(long generation, Event event, Failure failure);
         void onLocalFailure(long generation, LocalFailure failure);
         default void onViewerReady(long generation) {}
+        default void connectivity(long token, boolean connected) {}
         default void onDetails(long generation) {}
         void requestCredential(long generation, String attempt, MacAuth auth, CredentialReady callback);
         boolean credentialResult(long generation, DesktopCredentialLease lease, boolean accepted);

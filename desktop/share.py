@@ -442,10 +442,17 @@ async def main(args):
                     # Dropping a button-up could leave a drag active.
                     stop.set()
 
+        disconnect_timer = None
+
         @pc.on("connectionstatechange")
         def state():
             print("WebRTC", pc.connectionState, flush=True)
-            if pc.connectionState in ("failed", "closed", "disconnected"):
+            nonlocal disconnect_timer
+            if disconnect_timer:
+                disconnect_timer.cancel()
+            if pc.connectionState == "disconnected":
+                disconnect_timer = asyncio.get_running_loop().call_later(3, stop.set)
+            elif pc.connectionState in ("failed", "closed"):
                 stop.set()
 
         await pc.setLocalDescription(await pc.createOffer())

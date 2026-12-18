@@ -576,6 +576,12 @@ final class VncTransport implements RemoteDesktopTransport {
         if (port != null) port.postMessage(new WebMessage((enabled ? "resume-input:" : "pause-input:") + epoch));
     }
 
+    @Override public void resumeForHandoff(DesktopViewport viewport, java.util.function.Consumer<Boolean> ready) {
+        if (viewer == null || closed || !live) { ready.accept(false); return; }
+        viewer.evaluateJavascript("desktopControls.restore(" + viewport.json() + ")",
+            result -> ready.accept(!closed && "true".equals(result)));
+    }
+
     @Override public void clearForHandoff(java.util.function.Consumer<DesktopViewport> viewport) {
         pendingClear = viewport;
         clearInputState();
@@ -591,7 +597,18 @@ final class VncTransport implements RemoteDesktopTransport {
         if (port != null && !closed) port.postMessage(new WebMessage("clear-input:" + inputEpoch));
     }
 
-    @Override public void close() {
+    @Override public void freezeFrame(java.util.function.Consumer<Boolean> result) {
+        if (closed || viewer == null || !live) { result.accept(false); return; }
+        stopTunnel();
+        viewer.acceptInput(false);
+        if (port != null) {
+            port.close();
+            port = null;
+        }
+        result.accept(true);
+    }
+
+    private void stopTunnel() {
         if (closed) return;
         closed = true;
         attempt = null;
@@ -600,6 +617,11 @@ final class VncTransport implements RemoteDesktopTransport {
         if (tunnel != null) tunnel.destroy();
         io.shutdownNow();
         for (Frame frame; (frame = outgoing.poll()) != null;) frame.wipe();
+    }
+
+    @Override public void close() {
+        if (closed) return;
+        stopTunnel();
         if (failed && viewer != null) viewer.acceptInput(true); // error page only
         else detach();
     }

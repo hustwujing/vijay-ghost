@@ -514,6 +514,11 @@ final class WebRtcTransport implements RemoteDesktopTransport {
                 }
                 return true;
             }
+            if (answered && progress.current == Step.LIVE &&
+                    ("connected".equals(type) || "disconnected".equals(type))) {
+                listener.connectivity(generation, "connected".equals(type));
+                return true;
+            }
             if ("connected".equals(type) && answered) { advance(Step.FRAME); return true; }
             if ("playing".equals(type) && answered) {
                 advance(Step.FRAME);
@@ -621,6 +626,11 @@ final class WebRtcTransport implements RemoteDesktopTransport {
             return;
         }
         viewer.evaluateJavascript(enabled ? "desktopInput('resume-input')" : "desktopInput('pause-input')", null);
+    }
+
+    @Override public void clearForHandoff(Consumer<DesktopViewport> result) {
+        if (viewer == null || closed) { result.accept(null); return; }
+        viewer.evaluateJavascript("desktopControls.snapshot()", value -> result.accept(DesktopViewport.parse(value)));
     }
 
     @Override public void resumeForHandoff(DesktopViewport viewport, Consumer<Boolean> ready) {

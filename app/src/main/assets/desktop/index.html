@@ -252,6 +252,11 @@ pc.oniceconnectionstatechange=reportIceFailure;
 pc.onconnectionstatechange=()=>{
   reportIceFailure();
   if(iceFailed || ended)return;
+  if(config.embedded && reported && pc.connectionState==='disconnected'){
+    desktopInput('pause-input');
+    post({type:'disconnected'});
+    return;
+  }
   if(config.embedded && pc.connectionState==='connected')post({type:'connected'});
   if(['failed','disconnected','closed'].includes(pc.connectionState))stop(config.embedded?'连接已断开，请在手机上重试。':'连接已断开，请从 Mac 重新发起。');
 };

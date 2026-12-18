@@ -139,6 +139,78 @@ public class RemoteDesktopActivityTest {
         return owner;
     }
 
+    @Test public void reconnectGraceAndStaleCallbacks() {
+        try (ActivityController<RemoteDesktopActivity> owner = open()) {
+            Fake old = sessions.get(0);
+            old.live();
+            old.listener.connectivity(old.generation, false);
+            assertFalse(old.enabled);
+            shadowOf(Looper.getMainLooper()).idleFor(2999, TimeUnit.MILLISECONDS);
+            old.listener.connectivity(old.generation, true);
+            assertTrue(old.enabled);
+            old.listener.connectivity(old.generation, false);
+            shadowOf(Looper.getMainLooper()).idleFor(3000, TimeUnit.MILLISECONDS);
+            old.cleared.accept(Fake.VIEW);
+            old.emit(Event.CLOSED);
+            assertFalse(owner.get().isFinishing());
+            shadowOf(Looper.getMainLooper()).idleFor(1000, TimeUnit.MILLISECONDS);
+            assertEquals(2, sessions.size());
+            Fake replacement = sessions.get(1);
+            replacement.live();
+            assertFalse(replacement.enabled);
+            replacement.resumed.accept(true);
+            assertTrue(replacement.enabled);
+            assertFalse(old.enabled);
+            assertEquals(1, old.closes);
+        }
+    }
+
+    @Test public void reconnectCancelledOnPause() {
+        try (ActivityController<RemoteDesktopActivity> owner = open()) {
+            Fake old = sessions.get(0);
+            old.live();
+            old.listener.connectivity(old.generation, false);
+            shadowOf(Looper.getMainLooper()).idleFor(3, TimeUnit.SECONDS);
+            owner.pause();
+            shadowOf(Looper.getMainLooper()).idleFor(60, TimeUnit.SECONDS);
+            assertEquals(1, sessions.size());
+            assertFalse(old.enabled);
+            assertEquals(1, old.closes);
+        }
+    }
+
+    @Test public void reconnectStopsOnRevocationOrUnknownCloseDuringGrace() {
+        for (Failure failure : new Failure[]{Failure.ACCESSIBILITY_PERMISSION_REVOKED, null}) {
+            sessions.clear();
+            try (ActivityController<RemoteDesktopActivity> owner = open()) {
+                Fake old = sessions.get(0);
+                old.live();
+                old.listener.connectivity(old.generation, false);
+                if (failure == null) old.emit(Event.CLOSED);
+                else fail(old, failure);
+                shadowOf(Looper.getMainLooper()).idleFor(40, TimeUnit.SECONDS);
+                assertEquals(1, sessions.size());
+                assertFalse(old.enabled);
+            }
+        }
+    }
+
+    @Test public void reconnectDefaultLossWithEditedTargetStops() {
+        try (ActivityController<RemoteDesktopActivity> owner = open()) {
+            Fake old = sessions.get(0);
+            old.live();
+            android.net.ConnectivityManager.NetworkCallback callback =
+                ReflectionHelpers.getField(owner.get(), "observer");
+            callback.onLost(ReflectionHelpers.getField(owner.get(), "network"));
+            shadowOf(Looper.getMainLooper()).idle();
+            assertFalse(old.enabled);
+            new ConnectionShortcutRepository(context).save(new ConnectionShortcut("office","Office","other","user"));
+            shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+            assertTrue(owner.get().isFinishing());
+            assertEquals(1, sessions.size());
+        }
+    }
+
     private void diagnosticAction(RemoteDesktopActivity activity, int index) {
         tag(activity, "desktop_details").performClick();
         AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();

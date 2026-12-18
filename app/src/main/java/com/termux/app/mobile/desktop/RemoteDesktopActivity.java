@@ -5,6 +5,8 @@ import com.termux.app.mobile.desktop.log.DesktopLogEvent.Component;
 import com.termux.app.mobile.desktop.log.DesktopLogEvent.Level;
 
 import android.app.Activity;
+import android.net.Network;
+import android.net.ConnectivityManager;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
@@ -87,6 +89,84 @@ public final class RemoteDesktopActivity extends Activity {
     private Session current;
     private final Runnable freezeTimeout = this::discardCover;
 
+    private DesktopReconnect recovery;
+    private DesktopViewport savedView;
+    private boolean recovering;
+    private ConnectivityManager networks;
+    private Network network;
+    private boolean vpn, observing;
+    private final Runnable expiry = this::finish;
+    private final Runnable grace = this::interrupted;
+    private final Runnable handoffTimeout = () -> { if (recovering) finish(); };
+    private final ConnectivityManager.NetworkCallback observer = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network n) { ui.post(() -> changed(n)); }
+        @Override public void onLost(Network n) {
+            ui.post(() -> { if (n.equals(network)) changed(null); });
+        }
+    };
+
+    private static long now() { return android.os.SystemClock.elapsedRealtime(); }
+
+    private boolean isVpn(Network n) {
+        android.net.NetworkCapabilities caps = n == null ? null : networks.getNetworkCapabilities(n);
+        return caps != null && caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN);
+    }
+
+    private void changed(Network next) {
+        if (!resumed || java.util.Objects.equals(network, next)) return;
+        Network before = network;
+        network = next;
+        if (before != null && current != null && current.live && !current.stopped) interrupted();
+        if (recovering && current != null && vpn && !isVpn(next)) { finish(); return; }
+        if (!recovering) vpn = isVpn(next);
+    }
+
+    private void interrupted() {
+        if (!resumed || current == null || current.stopped || !current.live) return;
+        ui.removeCallbacks(grace);
+        cancelUpgrade();
+        cancelSelection();
+        recovering = true;
+        current.retire();
+        overlay.tip.dismiss();
+        content.removeView(progress);
+        progress = null;
+        RemoteDesktopTransport old = transport;
+        transport = null;
+        current = null;
+        cover = old;
+        old.view().setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        ui.postDelayed(freezeTimeout, 750);
+        old.clearForHandoff(view -> {
+            if (cover != old) return;
+            savedView = view;
+            old.freezeFrame(ok -> {
+                if (cover != old) return;
+                ui.removeCallbacks(freezeTimeout);
+                if (!ok) discardCover();
+            });
+        });
+        waitForNetwork();
+    }
+
+    private void waitForNetwork() {
+        long delay = recovery.next(now());
+        if (delay < 0) { finish(); return; }
+        overlay.show("网络已断开，正在重连 " + recovery.attempts + "/5", null);
+        long ticket = recovery.generation;
+        ui.postDelayed(() -> {
+            if (!resumed || !recovering || ticket != recovery.generation || current != null) return;
+            if (now() >= recovery.deadline) { finish(); return; }
+            network = networks.getActiveNetwork();
+            if (network == null || (vpn && !isVpn(network))) { waitForNetwork(); return; }
+            vpn = isVpn(network);
+            ConnectionShortcut previous = machine;
+            if (!loadMachine() || !previous.equals(machine)) { finish(); return; }
+            clearCredentialOverride();
+            startSession(null);
+        }, delay);
+    }
+
     private DesktopSessionLog log;
     private static final int EXPORT_SESSION = 842, EXPORT_DAY = 843;
 
@@ -136,6 +216,9 @@ public final class RemoteDesktopActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        networks = getSystemService(ConnectivityManager.class);
+        recovery = new DesktopReconnect(state == null ? now() : state.getLong("desktopStart", now()));
+        if (state != null) recovery.attempts = state.getInt("desktopAttempts");
         log = DesktopSessionLog.start(DesktopLogStore.get(this), getIntent().getStringExtra("shortcut"));
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         FrameLayout root = new FrameLayout(this);
@@ -174,6 +257,8 @@ public final class RemoteDesktopActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        state.putLong("desktopStart", recovery.deadline - 1200000);
+        state.putInt("desktopAttempts", recovery.attempts);
         state.putString(LAUNCH_PROCESS, PROCESS);
         state.putString(STATE_ROUTE, routeName());
         state.putString(STATE_CONTROL, control ? PROCESS + routeName() : "VIEW");
@@ -302,7 +387,7 @@ public final class RemoteDesktopActivity extends Activity {
     }
 
     void restart(Route selected, boolean requestControl) {
-        if (!resumed || isFinishing() || isDestroyed() || fallbackPending) return;
+        if (!resumed || isFinishing() || isDestroyed() || fallbackPending || recovering) return;
         cancelSelection();
         removeSession();
         if (selected != route) clearCredentialOverride();
@@ -330,7 +415,7 @@ public final class RemoteDesktopActivity extends Activity {
         } else overlay.hide(false);
         transport = factory.create(route, session.generation);
         content.addView(transport.view(), 0);
-        if (session.replacing) {
+        if (session.replacing || recovering) {
             // INVISIBLE can suspend requestAnimationFrame. Render underneath an opaque input
             // shield and, when available, the frozen desktop until the new page has a frame.
             shield = new View(this);
@@ -343,6 +428,7 @@ public final class RemoteDesktopActivity extends Activity {
         transport.setInputEnabled(false);
         log.record(Level.INFO, route == Route.VNC ? Component.VNC : Component.WEBRTC,
             DesktopLogEvent.Event.ROUTE, b -> b.stage(DesktopLogEvent.Stage.ROUTING));
+        if (recovering) overlay.show("网络已断开，正在重连 " + recovery.attempts + "/5", null);
         transport.start(session);
     }
 
@@ -358,6 +444,7 @@ public final class RemoteDesktopActivity extends Activity {
         RemoteDesktopTransport previous = transport;
         transport = null;
         if (failed.firstFrame) {
+            discardCover();
             cover = previous;
             previous.view().setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             ui.postDelayed(freezeTimeout, 750);
@@ -404,7 +491,7 @@ public final class RemoteDesktopActivity extends Activity {
 
     private boolean canPoll() {
         return resumed && !isFinishing() && !isDestroyed() && route == Route.VNC
-            && current != null && current.live && !current.stopped && !planner.spent()
+            && current != null && current.live && !current.disconnected && !current.stopped && !planner.spent()
             && (probeResult == ProbeResult.LOCKED || probeResult == ProbeResult.LOGIN_WINDOW)
             && !getIntent().hasExtra("transport") && !getIntent().getBooleanExtra("updateCredential", false);
     }
@@ -559,6 +646,7 @@ public final class RemoteDesktopActivity extends Activity {
             route = Route.WEBRTC;
             stage = Event.LIVE;
             next.live = true;
+            recovery.live(now());
             content.removeView(progress);
             progress = panel;
             progress.setVisibility(View.GONE);
@@ -591,6 +679,25 @@ public final class RemoteDesktopActivity extends Activity {
         final long generation = GENERATIONS.incrementAndGet();
         final boolean replacing = route == Route.VNC && planner.spent();
         private boolean stopped, authenticated, firstFrame, live, inputEnabled, pageReady;
+        private boolean disconnected, restoring;
+
+        @Override public void connectivity(long token, boolean connected) {
+            if (!accepts(token) || this != current || !live || disconnected == !connected) return;
+            if (!resumed) { finish(); return; }
+            disconnected = !connected;
+            updateInput();
+            if (connected) {
+                recovery.live(now());
+                ui.removeCallbacks(grace);
+                overlay.hide(transport.hasDetailsAction());
+            } else {
+                cancelUpgrade();
+                cancelSelection();
+                overlay.show("网络暂时中断…", null);
+                ui.postDelayed(grace, DesktopReconnect.GRACE);
+            }
+        }
+
         private boolean delivered;
         private boolean saveRequested, verified, rejected;
         private DesktopCredentialScope scope;
@@ -636,7 +743,7 @@ public final class RemoteDesktopActivity extends Activity {
                 case FIRST_FRAME:
                     if (!authenticated || firstFrame) return;
                     firstFrame = true;
-                    if (replacing) {
+                    if (replacing || recovering) {
                         removeShield();
                         transport.view().setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
                     }
@@ -644,7 +751,22 @@ public final class RemoteDesktopActivity extends Activity {
                     overlay.hide(transport.hasDetailsAction());
                     break;
                 case LIVE:
-                    if (!firstFrame || live) return;
+                    if (!firstFrame || live || restoring) return;
+                    if (recovering && savedView != null) {
+                        restoring = true;
+                        ui.postDelayed(handoffTimeout, 2000);
+                        transport.resumeForHandoff(savedView, ok -> {
+                            if (current != this || !accepts(token) || !restoring) return;
+                            ui.removeCallbacks(handoffTimeout);
+                            if (!ok || !resumed) { finish(); return; }
+                            savedView = null;
+                            restoring = false;
+                            onEvent(token, Event.LIVE, null);
+                        });
+                        return;
+                    }
+                    recovering = false;
+                    recovery.live(now());
                     live = true;
                     schedulePoll();
                     overlay.tip.show(route == Route.VNC ? Tip.COMPATIBLE : Tip.LOW_LATENCY, ConnectionTipView.DURATION);
@@ -686,10 +808,23 @@ public final class RemoteDesktopActivity extends Activity {
             if (failure != null) error = failure.name();
             else if (problem != null) error = problem.name();
             else error = localFailure == null ? "FAILED" : localFailure.name();
-            if (problem == null && planner.canFallback(route, failure)) {
+            ui.removeCallbacks(grace);
+            ui.removeCallbacks(handoffTimeout);
+            boolean revoked = failure == Failure.SCREEN_PERMISSION_REVOKED ||
+                failure == Failure.ACCESSIBILITY_PERMISSION_REVOKED;
+            if ((!recovering || failure == Failure.ICE_DIRECT_FAILED) && !(live && revoked)
+                    && problem == null && planner.canFallback(route, failure)) {
                 beginFallback(this, failure);
                 return;
             }
+            if (recovering) {
+                discardCover();
+                removeShield();
+                overlay.hide(false);
+                transport.view().setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            }
+            recovering = false;
+            savedView = null;
             stop();
             if (route == Route.VNC && !firstFrame && (replacing || !pageReady)) {
                 if (rejected) showRetry("Mac 登录验证未通过，请核对账号和密码后重试。");
@@ -716,7 +851,7 @@ public final class RemoteDesktopActivity extends Activity {
         @Override public void onViewerReady(long token) {
             if (!accepts(token) || route != Route.VNC) return;
             pageReady = true;
-            if (!replacing) overlay.hide(true);
+            if (!replacing && !recovering) overlay.hide(true);
         }
 
         @Override public void requestCredential(long token, String attempt, MacAuth auth, CredentialReady callback) {
@@ -780,7 +915,7 @@ public final class RemoteDesktopActivity extends Activity {
         }
 
         void updateInput() {
-            boolean enabled = resumed && live && !stopped;
+            boolean enabled = resumed && live && !disconnected && !stopped && now() < recovery.deadline;
             if (inputEnabled == enabled) return;
             inputEnabled = enabled;
             transport.setInputEnabled(enabled);
@@ -788,6 +923,7 @@ public final class RemoteDesktopActivity extends Activity {
         }
 
         void retire() {
+            if (this == current) ui.removeCallbacks(grace);
             stopped = true;
             updateInput();
             if (prompt != null) prompt.close();
@@ -804,6 +940,11 @@ public final class RemoteDesktopActivity extends Activity {
 
     @Override protected void onPause() {
         resumed = false;
+        if (observing) networks.unregisterNetworkCallback(observer);
+        observing = false;
+        content.setVisibility(View.INVISIBLE);
+        if ((recovering && (current == null || !current.credentials.awaitingDeviceCredential()))
+                || (current != null && current.disconnected)) finish();
         cancelUpgrade();
         cancelSelection();
         if (current != null && !current.stopped) {
@@ -821,6 +962,14 @@ public final class RemoteDesktopActivity extends Activity {
         resumed = true;
         super.onResume();
         if (isFinishing()) return;
+        if (now() >= recovery.deadline) { finish(); return; }
+        ui.removeCallbacks(expiry);
+        ui.postDelayed(expiry, recovery.deadline - now());
+        content.setVisibility(View.VISIBLE);
+        networks.registerDefaultNetworkCallback(observer);
+        observing = true;
+        changed(networks.getActiveNetwork());
+        if (recovering && current == null) return;
         if (current == null) start();
         else {
             current.updateInput();
@@ -843,6 +992,8 @@ public final class RemoteDesktopActivity extends Activity {
     }
 
     private void release() {
+        recovery.cancel();
+        ui.removeCallbacksAndMessages(null);
         resumed = false;
         cancelSelection();
         discardCover();
