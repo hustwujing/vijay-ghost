@@ -770,6 +770,10 @@ import UserNotifications
             }
             defer { deadline.cancel() }
             let clipboard = controlling ? DesktopClipboard.system() : nil
+            clipboard?.observeSession { [weak self, weak peer] reset in
+                guard let self, let peer, self.sessions.acceptsInput(peer) else { return }
+                self.hub.sendClipboard(reset, to: peer)
+            }
             await Task.detached {
                 var pending = Data()
                 while let chunk = output.receiveChunk(limit:4096) {
@@ -811,7 +815,11 @@ import UserNotifications
                       session[kCGSessionOnConsoleKey] as? Bool == true,
                       session[kCGSessionLoginDoneKey] as? Bool == true,
                       session["CGSSessionScreenIsLocked"] as? Bool != true,
-                      let value = input.value else { clipboard?.pause(); return }
+                      let value = input.value else {
+                    clipboard?.pause()
+                    hub.sendClipboard("0:0:-", to: peer)
+                    return
+                }
                 if let response = clipboard?.receive(value) {
                     hub.sendClipboard(response, to: peer)
                 } else if value.contains(":0:0:") {

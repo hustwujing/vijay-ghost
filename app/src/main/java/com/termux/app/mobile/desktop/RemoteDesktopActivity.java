@@ -961,6 +961,10 @@ public final class RemoteDesktopActivity extends Activity {
         private void stopClipboard() {
             ui.removeCallbacks(clipboardTick);
             if (clipboard != null) clipboard.stop();
+            dismissConflict();
+        }
+
+        private void dismissConflict() {
             if (conflict != null) content.removeView(conflict);
             conflict = null;
         }
@@ -986,6 +990,7 @@ public final class RemoteDesktopActivity extends Activity {
                 DesktopClipboard.system(RemoteDesktopActivity.this), transport::clipboard, this::showConflict);
             try { clipboard.poll(now()); }
             catch (RuntimeException unavailable) { stopClipboard(); return; }
+            if (!clipboard.hasConflict()) dismissConflict();
             ui.postDelayed(clipboardTick, 650);
         }
 
@@ -1006,7 +1011,7 @@ public final class RemoteDesktopActivity extends Activity {
                     if (conflict != choices || !eligible() || !syncEnabled()) return;
                     content.removeView(choices);
                     conflict = null;
-                    try { clipboard.resolve(choice); }
+                    try { clipboard.resolve(choice, now()); }
                     catch (RuntimeException unavailable) { stopClipboard(); }
                 });
                 choices.addView(button);
@@ -1031,7 +1036,10 @@ public final class RemoteDesktopActivity extends Activity {
                         syncClipboard();
                     }).setNegativeButton("返回", null).show();
             } else if (clipboard != null && syncEnabled()) {
-                try { clipboard.receive(value, now()); }
+                try {
+                    clipboard.receive(value, now());
+                    if (!clipboard.hasConflict()) dismissConflict();
+                }
                 catch (RuntimeException unavailable) { stopClipboard(); }
             }
         }

@@ -426,7 +426,7 @@ async def main(args):
 
         if args.control and capture is not None:
             def clipboard(data):
-                if channel.readyState == "open" and channel.bufferedAmount < 8192:
+                if channel.readyState == "open" and (data == "0:0:-" or channel.bufferedAmount < 8192):
                     for part in clip_chunks(data):
                         channel.send(part)
             track.clipboard = clipboard

@@ -30,3 +30,4 @@ async def mixed_records():
 
 
 asyncio.run(mixed_records())
+assert list(clip_chunks('0:0:-')) == ['clip:1:0:0:-']

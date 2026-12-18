@@ -7,6 +7,8 @@ import Foundation
         precondition(!DesktopClipboard.safe("验证码 687231"))
         precondition(DesktopClipboard.safe("port = 8080\nhttps://example.org"))
         precondition(!DesktopClipboard.safe("https://example.org?token=abcdef"))
+        precondition(!DesktopClipboard.safe("mailto:person@example.org"))
+        precondition(!DesktopClipboard.safe("https://example.org"))
         var revision = 1
         var text = "before"
         let board = DesktopClipboard(count: { revision }, read: { text }, write: { text = $0; revision += 1 })
@@ -33,6 +35,16 @@ import Foundation
         precondition(board.receive("8:4:0:1:YQ==") == nil)
         precondition(board.receive("9:-1:0:1:") == "9:4:")
         precondition(board.receive("6:4:1:1:==") == nil)
+        precondition(board.receive("10:4:0:0:YQ") == nil)
+        precondition(board.transition("lock", active: true) == "0:0:-")
+        precondition(board.receive("10:4:1:1:==") == nil)
+        precondition(board.receive("11:-1:0:1:") == nil)
+        precondition(board.transition("sleep", active: true) == "0:0:-")
+        precondition(board.transition("lock", active: false) == "0:0:-")
+        precondition(board.receive("12:-1:0:1:") == nil)
+        precondition(board.transition("sleep", active: false) == "0:0:-")
+        precondition(board.receive("13:4:0:1:YQ==") == nil)
+        precondition(board.receive("14:-1:0:1:") == "14:4:")
         precondition(text == full)
     }
 }

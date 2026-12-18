@@ -46,7 +46,9 @@ public class DesktopClipboardTest {
         sync.receive("1:4:46:Yg==",8);
         assertEquals("a",memory.text);
         assertEquals(1,conflicts);
-        sync.resolve(1);
+        sync.resolve(1,9);
+        assertEquals("a",memory.text);
+        sync.receive("1:5:46:",10);
         assertEquals("b",memory.text);
     }
 
@@ -90,7 +92,7 @@ public class DesktopClipboardTest {
         for (String part: sent) assertTrue(part.length()<4096);
         sync.receive("1:2:3:Yg==",3);
         assertEquals(1,conflicts);
-        sync.resolve(0);
+        sync.resolve(0,4);
         sync.poll(4);
         assertEquals("3:3:0:1:",sent.get(31));
         assertEquals(0,memory.writes);
@@ -105,7 +107,87 @@ public class DesktopClipboardTest {
         assertEquals(java.util.Arrays.asList("1:-1:0:1:", "2:-2:0:1:"),sent);
     }
 
+    private void conflict() {
+        sync.poll(0);
+        sync.receive("1:1:4:",1);
+        memory.text = "local";
+        sync.poll(2);
+        sync.receive("1:2:5:YQ==",3);
+        assertTrue(sync.hasConflict());
+    }
+
+    @Test public void changedDuringConflict() {
+        conflict();
+        memory.text = "newer";
+        sync.resolve(1,4);
+        assertFalse(sync.hasConflict());
+        sync.receive("1:3:5:",5);
+        assertEquals("newer",memory.text);
+    }
+
+    @Test public void changedDuringValidation() {
+        conflict();
+        sync.resolve(1,4);
+        memory.text = "newer";
+        sync.receive("1:3:5:",5);
+        assertEquals("newer",memory.text);
+    }
+
+    @Test public void macChangedBeforeResolution() {
+        conflict();
+        sync.resolve(1,4);
+        sync.receive("1:3:6:Yg==",5);
+        assertEquals("local",memory.text);
+        assertFalse(sync.hasConflict());
+    }
+
+    @Test public void lockGapCancelsConflict() {
+        conflict();
+        sync.resolve(1,4);
+        sync.receive("1:0:0:-",5);
+        assertFalse(sync.hasConflict());
+        sync.receive("1:3:5:",6);
+        sync.poll(7);
+        assertTrue(sent.get(sent.size()-1).endsWith(":-1:0:1:"));
+        assertEquals("local",memory.text);
+    }
+
+    @Test public void expiredValidation() {
+        conflict();
+        sync.resolve(1,4);
+        sync.receive("1:3:5:",3005);
+        sync.poll(3006);
+        assertFalse(sync.hasConflict());
+        assertEquals("local",memory.text);
+    }
+
+    @Test public void macChangedBeforePhoneUpload() {
+        conflict();
+        sync.resolve(2,4);
+        assertTrue(sent.get(2).startsWith("3:5:0:1:"));
+        sync.receive("1:3:6:Yg==",5);
+        assertEquals("local",memory.text);
+        assertFalse(sync.hasConflict());
+    }
+
+    @Test public void lockWithoutValidation() {
+        conflict();
+        sync.receive("1:0:0:-",4);
+        assertFalse(sync.hasConflict());
+        sync.resolve(1,5);
+        assertEquals("local",memory.text);
+    }
+
+    @Test public void expiredConflict() {
+        conflict();
+        sync.poll(31000);
+        assertFalse(sync.hasConflict());
+        assertEquals("local",memory.text);
+    }
+
     @Test public void codeAndLinks() {
+        assertFalse(DesktopClipboard.safe("mailto:person@example.org"));
+        assertFalse(DesktopClipboard.safe("https://example.org"));
         assertTrue(DesktopClipboard.safe("port = 8080\n// 2026\nhttps://example.org"));
         assertFalse(DesktopClipboard.safe("https://example.org?token=secret"));
         assertFalse(DesktopClipboard.safe("342551"));

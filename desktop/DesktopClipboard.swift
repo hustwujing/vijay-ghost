@@ -32,8 +32,45 @@ final class DesktopClipboard {
 
     static func safe(_ text: String) -> Bool {
         !text.isEmpty && text.utf8.count <= 65536 &&
-        text.range(of: #"(?i)\x00|(?:content|file)://|^\s*[0-9]{4,8}\s*$|验证码|verification code|one.time (?:code|password)|otp\b|password|secret|token|private key|api[_ -]?key|sk-[a-z0-9_-]{8}|gh[pousr]_|github_pat_|AKIA|Bearer |https?://[^/\s]*@|[?&](?:key|auth|code|signature)="#,
+        text.range(of: #"(?i)^\s*[a-z][a-z0-9+.\-]*:\S+\s*$|\x00|(?:content|file)://|^\s*[0-9]{4,8}\s*$|验证码|verification code|one.time (?:code|password)|otp\b|password|secret|token|private key|api[_ -]?key|sk-[a-z0-9_-]{8}|gh[pousr]_|github_pat_|AKIA|Bearer |https?://[^/\s]*@|[?&](?:key|auth|code|signature)="#,
                    options: .regularExpression) == nil
+    }
+
+    private var suspended = Set<String>()
+    private var observations: [(NotificationCenter, NSObjectProtocol)] = []
+
+    @MainActor func observeSession(_ notify: @escaping @MainActor (String) -> Void) {
+        let workspace = NSWorkspace.shared.notificationCenter
+        let distributed = DistributedNotificationCenter.default()
+        let changes: [(NotificationCenter, Notification.Name, String, Bool)] = [
+            (distributed, .init("com.apple.screenIsLocked"), "lock", true),
+            (distributed, .init("com.apple.screenIsUnlocked"), "lock", false),
+            (workspace, NSWorkspace.willSleepNotification, "sleep", true),
+            (workspace, NSWorkspace.didWakeNotification, "sleep", false),
+            (workspace, NSWorkspace.screensDidSleepNotification, "display", true),
+            (workspace, NSWorkspace.screensDidWakeNotification, "display", false),
+            (workspace, NSWorkspace.sessionDidResignActiveNotification, "switch", true),
+            (workspace, NSWorkspace.sessionDidBecomeActiveNotification, "switch", false)
+        ]
+        for (center, name, reason, active) in changes {
+            let observer = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    notify(self.transition(reason, active: active))
+                }
+            }
+            observations.append((center, observer))
+        }
+    }
+
+    deinit {
+        for (center, observer) in observations { center.removeObserver(observer) }
+    }
+
+    func transition(_ reason: String, active: Bool) -> String {
+        if active { suspended.insert(reason) } else { suspended.remove(reason) }
+        pause()
+        return "0:0:-"
     }
 
     func pause() {
@@ -48,6 +85,7 @@ final class DesktopClipboard {
     }
 
     func receive(_ value: String) -> String? {
+        guard suspended.isEmpty else { return nil }
         let fields = value.components(separatedBy: ":")
         guard fields.count == 5, let id = Int(fields[0]), let revision = Int(fields[1]),
               let index = Int(fields[2]), ["0","1"].contains(fields[3]) else { return nil }

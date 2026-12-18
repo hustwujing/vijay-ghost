@@ -24,6 +24,7 @@ final class DesktopClipboard {
         boolean active();
         default void start() {}
         default void stop() {}
+        default long version() { return 0; }
         default boolean changed() { return true; }
     }
 
@@ -31,7 +32,16 @@ final class DesktopClipboard {
         ClipboardManager manager = activity.getSystemService(ClipboardManager.class);
         return new Board() {
             private boolean dirty;
-            private final ClipboardManager.OnPrimaryClipChangedListener listener = () -> dirty = true;
+            private long changes;
+            private final ClipboardManager.OnPrimaryClipChangedListener listener = () -> {
+                changes++;
+                dirty = true;
+            };
+            public long version() {
+                if (android.os.Build.VERSION.SDK_INT < 26) return changes;
+                ClipDescription d = manager.getPrimaryClipDescription();
+                return d == null ? -1 : d.getTimestamp();
+            }
             public void start() {
                 dirty = false;
                 manager.addPrimaryClipChangedListener(listener);
@@ -69,7 +79,7 @@ final class DesktopClipboard {
     }
 
     private static final Pattern SECRET = Pattern.compile(
-        "(?i)\\x00|(?:content|file)://|^\\s*[0-9]{4,8}\\s*$|验证码|verification code|one.time (?:code|password)|otp\\b|password|secret|token|private key|api[_ -]?key|sk-[a-z0-9_-]{8}|gh[pousr]_|github_pat_|AKIA|Bearer |https?://[^/\\s]*@|[?&](?:key|auth|code|signature)=");
+        "(?i)^\\s*[a-z][a-z0-9+.\\-]*:\\S+\\s*$|\\x00|(?:content|file)://|^\\s*[0-9]{4,8}\\s*$|验证码|verification code|one.time (?:code|password)|otp\\b|password|secret|token|private key|api[_ -]?key|sk-[a-z0-9_-]{8}|gh[pousr]_|github_pat_|AKIA|Bearer |https?://[^/\\s]*@|[?&](?:key|auth|code|signature)=");
     static boolean safe(String text) {
         return text != null && !text.isEmpty() && text.length() <= 65536 &&
             text.getBytes(StandardCharsets.UTF_8).length <= 65536 && !SECRET.matcher(text).find();
@@ -88,7 +98,10 @@ final class DesktopClipboard {
     private byte[] local, sent;
     private String incoming;
     private StringBuilder response;
-    private boolean running, retryLocal, excludedChange;
+    private boolean running, excludedChange;
+    private int choice;
+    private long conflictDeadline, conflictVersion;
+    private byte[] conflictHash;
 
     DesktopClipboard(Board board, Consumer<String> send, Runnable conflict) {
         this.board = board;
@@ -98,7 +111,9 @@ final class DesktopClipboard {
 
     void stop() {
         boolean wasRunning = running;
-        running = retryLocal = false;
+        running = false;
+        choice = 0;
+        conflictHash = null;
         local = sent = null;
         incoming = null;
         revision = -1;
@@ -115,7 +130,11 @@ final class DesktopClipboard {
 
     void poll(long now) {
         if (!board.active()) { stop(); return; }
-        if (incoming != null) return;
+        if (incoming != null) {
+            if (now >= conflictDeadline || (response != null && now >= deadline) ||
+                    board.version() != conflictVersion) stop();
+            return;
+        }
         if (response != null) {
             if (now < deadline) return;
             stop();
@@ -124,14 +143,17 @@ final class DesktopClipboard {
             board.start();
             running = true;
         }
-        boolean changed = board.changed() || retryLocal;
-        retryLocal = false;
+        boolean changed = board.changed();
         String text = changed ? board.read() : null;
         excludedChange = changed && text == null;
         sent = changed ? hash(text) : local;
         if (revision < 0) local = sent;
         String data = revision >= 0 && !Arrays.equals(local, sent) && safe(text)
             ? Base64.encodeToString(text.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP) : "";
+        request(data, now);
+    }
+
+    private void request(String data, long now) {
         response = new StringBuilder();
         deadline = now + 3000;
         id++;
@@ -146,6 +168,7 @@ final class DesktopClipboard {
 
     void receive(String part, long now) {
         if (!board.active()) { stop(); return; }
+        if ("1:0:0:-".equals(part)) { stop(); return; }
         if (!running || response == null || now >= deadline || part.length() > 3002 ||
             !part.matches("[01]:[A-Za-z0-9+/=:-]*")) return;
         response.append(part.substring(2));
@@ -158,6 +181,16 @@ final class DesktopClipboard {
         try {
             long next = Long.parseLong(fields[1]);
             if (next < 0 || (revision < 0 && !fields[2].isEmpty())) { stop(); return; }
+            if (incoming != null) {
+                if (choice == 0 || now >= conflictDeadline || !fields[2].isEmpty() ||
+                        (choice == 1 && next != revision) || !unchanged()) {
+                    stop();
+                    return;
+                }
+                if (choice == 1) board.write(incoming);
+                stop();
+                return;
+            }
             revision = next;
             if (fields[2].isEmpty()) { local = sent; return; }
             if (fields[2].equals("-")) { local = sent; return; }
@@ -167,22 +200,49 @@ final class DesktopClipboard {
             boolean changed = board.changed();
             String current = changed ? board.read() : null;
             if (text.equals(current)) { local = hash(current); return; }
-            incoming = text;
-            if (!Arrays.equals(local, changed ? hash(current) : sent) ||
-                    (changed ? current == null : excludedChange)) conflict.run();
-            else resolve(1);
+            byte[] latest = changed ? hash(current) : sent;
+            if (!Arrays.equals(local, latest) || (changed ? current == null : excludedChange)) {
+                incoming = text;
+                conflictVersion = board.version();
+                conflictHash = latest;
+                conflictDeadline = now + 30000;
+                conflict.run();
+            } else {
+                board.write(text);
+                local = hash(text);
+            }
         } catch (IllegalArgumentException | java.nio.charset.CharacterCodingException malformed) {
             stop();
         }
     }
 
-    void resolve(int choice) {
-        if (!running || !board.active() || incoming == null) { stop(); return; }
-        if (choice == 1) {
-            board.write(incoming);
-            local = hash(incoming);
-        } else if (choice == 0) local = hash(board.read());
-        else retryLocal = true;
-        incoming = null;
+    boolean hasConflict() { return incoming != null; }
+
+    private boolean unchanged() {
+        return board.active() && conflictVersion == board.version() &&
+            Arrays.equals(conflictHash, hash(board.read())) && conflictVersion == board.version();
+    }
+
+    void resolve(int selection, long now) {
+        if (!running || incoming == null || now >= conflictDeadline || !board.active()) {
+            stop();
+            return;
+        }
+        if (selection == 0) {
+            local = hash(board.read());
+            incoming = null;
+            conflictHash = null;
+            return;
+        }
+        if (!unchanged()) { stop(); return; }
+        choice = selection;
+        String data = "";
+        if (selection == 2) {
+            String text = board.read();
+            if (!safe(text) || !Arrays.equals(hash(text), conflictHash)) { stop(); return; }
+            data = Base64.encodeToString(text.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+        }
+        // A read-only poll validates the Mac revision. Uploads use the same compare-and-set.
+        request(data, now);
     }
 }

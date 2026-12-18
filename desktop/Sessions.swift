@@ -76,10 +76,12 @@ final class FrameSink: @unchecked Sendable {
         queue.async(execute: action)
     }
     private let clipboardSlot = DispatchSemaphore(value: 1)
+    private let resetSlot = DispatchSemaphore(value: 1)
     func sendClipboard(_ value: String) {
-        guard clipboardSlot.wait(timeout: .now()) == .success else { return }
+        let slot = value == "0:0:-" ? resetSlot : clipboardSlot
+        guard slot.wait(timeout: .now()) == .success else { return }
         queue.async { [self] in
-            defer { clipboardSlot.signal() }
+            defer { slot.signal() }
             do {
                 try file.write(contentsOf: Data("VG-CLIP \(value.utf8.count)\n\(value)".utf8))
             } catch { stop() }
