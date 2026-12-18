@@ -30,7 +30,7 @@ public final class DesktopCredentialController implements AutoCloseable {
     }
 
     public interface Prompt {
-        void show(boolean update, Entry entry);
+        void show(DesktopCredentialStatus status, Entry entry);
     }
 
     public interface Entry {
@@ -43,7 +43,7 @@ public final class DesktopCredentialController implements AutoCloseable {
     }
 
     // Queue protocol results ahead of a subsequent user-initiated retry, even across recreation.
-    private static final Executor IO = Executors.newSingleThreadExecutor();
+    static final Executor IO = Executors.newSingleThreadExecutor();
     private final Activity owner;
     private final DesktopCredentialRepository vault;
     private final DesktopCredentialUnlock gate;
@@ -53,7 +53,7 @@ public final class DesktopCredentialController implements AutoCloseable {
     private DesktopCredentialRepository.Snapshot snapshot;
     private DesktopCredentialLease active;
     private Callback pending;
-    private boolean save;
+    private boolean save, entered;
     private boolean closed;
 
     public DesktopCredentialController(Activity owner, Consumer<Failure> writeFailure) {
@@ -70,6 +70,11 @@ public final class DesktopCredentialController implements AutoCloseable {
     }
 
     public void request(DesktopCredentialScope target, String sessionId, Prompt prompt, Callback callback) {
+        request(target, sessionId, false, prompt, callback);
+    }
+
+    public void request(DesktopCredentialScope target, String sessionId, boolean forcePrompt,
+                        Prompt prompt, Callback callback) {
         if (closed || scope != null || !DesktopLogPolicy.isSessionId(sessionId)) {
             callback.ready(null, false, Failure.CANCELLED);
             return;
@@ -87,19 +92,23 @@ public final class DesktopCredentialController implements AutoCloseable {
             owner.runOnUiThread(() -> {
                 if (!waiting()) return;
                 if (state == null) { fail(Failure.STORAGE); return; }
-                if (state.status == RECOVERY_REQUIRED) { fail(Failure.RECOVERY); return; }
+                // An insecure phone can still supply a one-time Mac password, even when
+                // its previous key is unavailable. Never open or modify that slot here.
+                boolean once = forcePrompt && target.type() == MAC_LOGIN && !DesktopCredentialUnlock.secure(owner);
+                if (state.status == RECOVERY_REQUIRED && !once) { fail(Failure.RECOVERY); return; }
                 snapshot = state;
-                if (state.status == VALID) {
+                if (state.status == VALID && !forcePrompt) {
                     authorize(sessionId);
                 } else {
-                    prompt.show(state.status == NEEDS_UPDATE, (password, requested) -> {
+                    prompt.show(once ? MISSING : state.status, (password, requested) -> {
                         if (!waiting() || active != null) {
                             if (password != null) Arrays.fill(password, '\0');
                             return;
                         }
                         if (password == null || password.length == 0) { fail(Failure.CANCELLED); return; }
                         active = new DesktopCredentialLease(password);
-                        save = requested;
+                        entered = true;
+                        save = requested && !once;
                         authorize(sessionId);
                     });
                 }
@@ -114,7 +123,7 @@ public final class DesktopCredentialController implements AutoCloseable {
 
     private void authorize(String id) {
         // A new Mac credential also requires a fresh device authentication to encrypt.
-        if (scope.type() == MAC_LOGIN && (snapshot.status == VALID || save)) {
+        if (scope.type() == MAC_LOGIN && (!entered || save)) {
             gate.begin(owner, id, (session, failure) -> {
                 if (!waiting()) return;
                 if (failure == null) { open(id, session); return; }
@@ -185,7 +194,7 @@ public final class DesktopCredentialController implements AutoCloseable {
                                         boolean saveRequested) {
         if (!verifying(target, lease)) return;
         try {
-            if (save && saveRequested && snapshot.status != VALID) {
+            if (entered && save && saveRequested) {
                 char[] verified = lease.copy();
                 io.execute(() -> {
                     try {
@@ -205,7 +214,7 @@ public final class DesktopCredentialController implements AutoCloseable {
     public void authenticationRejected(DesktopCredentialScope target, DesktopCredentialLease lease) {
         if (!verifying(target, lease)) return;
         close();
-        if (snapshot.status == VALID) io.execute(() -> {
+        if (!entered && snapshot.status == VALID) io.execute(() -> {
             try {
                 if (!vault.markRejected(scope, snapshot)) report(Failure.STORAGE);
             } catch (RuntimeException unavailable) {

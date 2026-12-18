@@ -182,9 +182,14 @@ public final class VncActivity extends Activity {
         ui.removeCallbacks(timeout);
         ui.postDelayed(timeout, 120000);
         scope = DesktopCredentialScope.from(machine, DesktopCredentialType.MAC_LOGIN, auth);
-        prompt = new DesktopCredentialPrompt(this, machine, getIntent().getBooleanExtra("control", false), auth);
+        boolean update = getIntent().getBooleanExtra("updateCredential", false);
+        String expected = getIntent().getStringExtra("credentialAuth");
+        boolean switched = update && expected != null && !auth.name().equals(expected);
+        prompt = new DesktopCredentialPrompt(this, machine, getIntent().getBooleanExtra("control", false),
+            auth, switched);
         WebMessagePort channel = port;
-        credentials.request(scope, java.util.UUID.randomUUID().toString().replace("-", ""), prompt,
+        credentials.request(scope, java.util.UUID.randomUUID().toString().replace("-", ""),
+            update || !prompt.secureDevice(), prompt,
             (lease, save, failure) -> {
                 if (closed || port != channel) { credentials.close(); return; }
                 if (failure != null) {

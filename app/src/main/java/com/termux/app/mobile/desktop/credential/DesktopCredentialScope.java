@@ -52,8 +52,12 @@ public final class DesktopCredentialScope {
 
     String storageKey() { return key; }
 
+    static String prefix(DesktopCredentialType type) {
+        return "slot." + type.name() + ".";
+    }
+
     static String storageKey(String shortcutId, DesktopCredentialType type) {
-        return digest(shortcutId, type.name());
+        return prefix(type) + digest(shortcutId, type.name());
     }
 
     // All accepted components exclude NUL, so field boundaries are unambiguous.

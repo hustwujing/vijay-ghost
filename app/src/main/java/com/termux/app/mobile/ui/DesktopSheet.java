@@ -17,7 +17,7 @@ public final class DesktopSheet {
     public interface Select { void connect(boolean control,boolean vnc); }
     private DesktopSheet() {}
 
-    public static void show(Activity host,String machine,Select select) {
+    public static void show(Activity host,String machine,Select select,Runnable settings) {
         LinearLayout body=column(host);
         LinearLayout heading=row(host);
         heading.addView(text(host,"远程桌面",24,R.color.mr_text,true),new LinearLayout.LayoutParams(0,-2,1));
@@ -46,18 +46,23 @@ public final class DesktopSheet {
         actions.addView(new Space(host),dp(host,12),1);
         actions.addView(control,new LinearLayout.LayoutParams(0,-2,1));
         body.addView(actions);
+        space(body,12);
+        Button credentials=button(host,"管理桌面密码",false);
+        credentials.setTag("desktop_credentials");
+        body.addView(credentials);
         options.setOnCheckedChangeListener((group,id)->{
             boolean system=id==vnc.getId();
             highlight(vnc,system);
             highlight(rtc,!system);
             hint.setText(system?"优先使用 Mac 本机账号登录。首次连接前，请先通过终端登录，并在 Mac 上开启屏幕共享。":
-                "每次连接需输入桌面连接密码。控制权限由 Mac 客户端管理。");
+                "首次连接时可安全保存连接密码。控制权限由 Mac 客户端管理。");
         });
         options.check(vnc.getId());
         ScrollView content=scroll(host,body);
         content.setFillViewport(false);
         AlertDialog dialog=new AlertDialog.Builder(host).setView(content).create();
         cancel.setOnClickListener(v->dialog.dismiss());
+        credentials.setOnClickListener(v->{dialog.dismiss();settings.run();});
         view.setOnClickListener(v->{dialog.dismiss();select.connect(false,vnc.isChecked());});
         control.setOnClickListener(v->{dialog.dismiss();select.connect(true,vnc.isChecked());});
         sheet(dialog);

@@ -284,7 +284,8 @@ public final class DesktopActivity extends Activity {
         credentials = new DesktopCredentialController(this,
             problem -> Toast.makeText(this, problem.message, Toast.LENGTH_LONG).show());
         prompt = new DesktopCredentialPrompt(this, machine, control, null);
-        credentials.request(scope, java.util.UUID.randomUUID().toString().replace("-", ""), prompt,
+        credentials.request(scope, java.util.UUID.randomUUID().toString().replace("-", ""),
+            getIntent().getBooleanExtra("updateCredential", false), prompt,
             (lease, save, failure) -> {
                 if (failure == DesktopCredentialController.Failure.CANCELLED) { finish(); return; }
                 if (failure != null) { fail(failure.name(), failure.message); return; }

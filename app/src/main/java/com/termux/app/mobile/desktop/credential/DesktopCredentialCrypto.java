@@ -6,6 +6,7 @@ import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
+import android.security.keystore.UserNotAuthenticatedException;
 import android.util.Base64;
 
 import java.io.File;
@@ -40,10 +41,15 @@ final class DesktopCredentialCrypto implements CredentialCipher {
     private static final int MAX_FRAME = IV_BYTES + MAX_BYTES + TAG_BYTES;
     private static final int MAX_ENVELOPE = VERSION.length() + 4 * ((MAX_FRAME + 2) / 3);
 
-    static final class RecoveryRequiredException extends GeneralSecurityException {}
+    static class RecoveryRequiredException extends GeneralSecurityException {}
+    static final class SharedKeyException extends RecoveryRequiredException {}
+    static final class DamagedRecordException extends RecoveryRequiredException {}
     static final class InsecureDeviceException extends GeneralSecurityException {}
 
     interface Keys {
+        default void reset(String alias) throws GeneralSecurityException {
+            throw new GeneralSecurityException();
+        }
         SecretKey get(KeyGenParameterSpec spec, boolean create) throws GeneralSecurityException;
     }
 
@@ -61,6 +67,11 @@ final class DesktopCredentialCrypto implements CredentialCipher {
 
     @Override public String encrypt(DesktopCredentialScope scope, char[] password)
         throws GeneralSecurityException {
+        return encrypt(scope, password, true);
+    }
+
+    @Override public String encrypt(DesktopCredentialScope scope, char[] password, boolean allowCreation)
+        throws GeneralSecurityException {
         if (password == null || password.length == 0 || password.length > MAX_BYTES) {
             throw new GeneralSecurityException();
         }
@@ -74,7 +85,7 @@ final class DesktopCredentialCrypto implements CredentialCipher {
             }
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             // Keystore requires a fresh, provider-generated IV for randomized encryption.
-            cipher.init(Cipher.ENCRYPT_MODE, key(scope, true));
+            cipher.init(Cipher.ENCRYPT_MODE, key(scope, allowCreation));
             iv = cipher.getIV();
             if (iv == null || iv.length != IV_BYTES) throw new GeneralSecurityException();
             bind(cipher, scope);
@@ -85,7 +96,7 @@ final class DesktopCredentialCrypto implements CredentialCipher {
             }
             return VERSION + Base64.encodeToString(frame, Base64.NO_WRAP);
         } catch (KeyPermanentlyInvalidatedException | UnrecoverableKeyException invalid) {
-            throw new RecoveryRequiredException();
+            throw new SharedKeyException();
         } finally {
             Arrays.fill(plain, (byte) 0);
             if (iv != null) Arrays.fill(iv, (byte) 0);
@@ -96,7 +107,7 @@ final class DesktopCredentialCrypto implements CredentialCipher {
     @Override public char[] decrypt(DesktopCredentialScope scope, String ciphertext)
         throws GeneralSecurityException {
         if (ciphertext == null || ciphertext.length() > MAX_ENVELOPE || !ciphertext.startsWith(VERSION)) {
-            throw new RecoveryRequiredException();
+            throw new DamagedRecordException();
         }
         byte[] frame = null;
         byte[] plain = null;
@@ -107,7 +118,7 @@ final class DesktopCredentialCrypto implements CredentialCipher {
             // Android's decoder silently skips non-alphabet bytes.
             if (frame.length <= IV_BYTES + TAG_BYTES || frame.length > MAX_FRAME ||
                 !payload.equals(Base64.encodeToString(frame, Base64.NO_WRAP))) {
-                throw new RecoveryRequiredException();
+                throw new DamagedRecordException();
             }
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             cipher.init(Cipher.DECRYPT_MODE, key(scope, false), new GCMParameterSpec(128, frame, 0, IV_BYTES));
@@ -116,12 +127,13 @@ final class DesktopCredentialCrypto implements CredentialCipher {
             chars = new char[plain.length];
             CharBuffer decoded = CharBuffer.wrap(chars);
             if (!StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(plain), decoded, true).isUnderflow()) {
-                throw new RecoveryRequiredException();
+                throw new DamagedRecordException();
             }
             return Arrays.copyOf(chars, decoded.position());
-        } catch (IllegalArgumentException | BadPaddingException | IllegalBlockSizeException |
-                 KeyPermanentlyInvalidatedException | UnrecoverableKeyException invalid) {
-            throw new RecoveryRequiredException();
+        } catch (IllegalArgumentException | BadPaddingException | IllegalBlockSizeException invalid) {
+            throw new DamagedRecordException();
+        } catch (KeyPermanentlyInvalidatedException | UnrecoverableKeyException invalid) {
+            throw new SharedKeyException();
         } finally {
             if (frame != null) Arrays.fill(frame, (byte) 0);
             if (plain != null) Arrays.fill(plain, (byte) 0);
@@ -159,8 +171,12 @@ final class DesktopCredentialCrypto implements CredentialCipher {
             }
         }
         SecretKey key = keys.get(spec.build(), create);
-        if (key == null) throw new RecoveryRequiredException();
+        if (key == null) throw new SharedKeyException();
         return key;
+    }
+
+    @Override public void resetKey(DesktopCredentialType type) throws GeneralSecurityException {
+        keys.reset(type == DesktopCredentialType.MAC_LOGIN ? MAC_ALIAS : WEB_ALIAS);
     }
 
     static class KeystoreKeys implements Keys {
@@ -186,10 +202,32 @@ final class DesktopCredentialCrypto implements CredentialCipher {
                     if (!create || readEntry(alias) != null) throw new RecoveryRequiredException();
                     reserve(alias, false);
                     return generate(spec);
+                } catch (UserNotAuthenticatedException expired) {
+                    throw expired;
                 } catch (IOException | GeneralSecurityException | RuntimeException failure) {
-                    throw new RecoveryRequiredException();
+                    throw new SharedKeyException();
                 }
             }
+        }
+
+        // Called only under the vault transaction guard with a durable RESETTING marker.
+        // Both steps are idempotent, including when a previous attempt lost power.
+        @Override public final void reset(String alias) throws GeneralSecurityException {
+            synchronized (KeystoreKeys.class) {
+                try {
+                    deleteAlias(alias);
+                    File directory = app.getNoBackupFilesDir();
+                    if (directory == null) throw new SharedKeyException();
+                    File marker = new File(directory, alias + ".reserved");
+                    if (marker.exists() && !marker.delete()) throw new SharedKeyException();
+                } catch (IOException | RuntimeException failure) {
+                    throw new SharedKeyException();
+                }
+            }
+        }
+
+        void deleteAlias(String alias) throws GeneralSecurityException, IOException {
+            load().deleteEntry(alias);
         }
 
         // Some Android providers report lookup failures as absence. Claim the alias atomically

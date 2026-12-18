@@ -18,6 +18,8 @@ import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.termux.R;
+import com.termux.app.mobile.desktop.credential.DesktopCredentialRepository;
+import com.termux.app.mobile.desktop.credential.DesktopCredentialSettingsActivity;
 import com.termux.app.TermuxActivity;
 import com.termux.app.mobile.enrollment.TotpEnrollmentActivity;
 import com.termux.app.mobile.credential.AndroidKeystoreRelayCredentialStore;
@@ -296,7 +298,9 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 desktop.setEnabled(connect.isEnabled());
                 desktop.setAlpha(connect.getAlpha());
                 desktop.setOnClickListener(v -> com.termux.app.mobile.ui.DesktopSheet.show(
-                    this, shortcut.getName(), (control, vnc) -> openDesktop(shortcut, control, vnc)));
+                    this, shortcut.getName(), (control, vnc) -> openDesktop(shortcut, control, vnc),
+                    () -> startActivity(new Intent(this, DesktopCredentialSettingsActivity.class)
+                        .putExtra("shortcut", shortcut.getId()))));
                 actions.addView(connect, new LinearLayout.LayoutParams(0, RelayUi.dp(this,52),1));
                 actions.addView(new android.widget.Space(this), RelayUi.dp(this,10),1);
                 actions.addView(desktop, new LinearLayout.LayoutParams(0, RelayUi.dp(this,52),1));
@@ -337,6 +341,9 @@ public final class MobileRelayActivity extends AppCompatActivity {
             existing == null ? "" : existing.getHost());
         EditText user = shortcutField(R.string.mobile_relay_shortcut_user,
             existing == null ? "" : existing.getUser());
+        name.setTag("shortcut_name");
+        host.setTag("shortcut_host");
+        user.setTag("shortcut_user");
         RelayUi.label(form, "名称", name);
         RelayUi.label(form, "连接方式", type);
         RelayUi.label(form, "地址", host);
@@ -367,8 +374,17 @@ public final class MobileRelayActivity extends AppCompatActivity {
                         ConnectionShortcut.Type.BASTION : ConnectionShortcut.Type.SSH;
                     ConnectionShortcut shortcut = new ConnectionShortcut(id, name.getText().toString(),
                         shortcutType, host.getText().toString(), user.getText().toString());
-                    shortcutRepository.save(shortcut);
-                    shortcutRepository.select(shortcut.getId());
+                    try {
+                        shortcutRepository.saveAndSelect(shortcut);
+                    } catch (RuntimeException unavailable) {
+                        host.setError("机器保存失败，请检查存储空间后重试。");
+                        return;
+                    }
+                    if (existing != null && !new DesktopCredentialRepository(this)
+                        .onShortcutChanged(existing, shortcut)) {
+                        android.widget.Toast.makeText(this, "机器已保存，旧桌面密码清理失败，请检查存储空间。",
+                            android.widget.Toast.LENGTH_LONG).show();
+                    }
                     renderShortcuts();
                     dialog.dismiss();
                 } catch (IllegalArgumentException invalid) {

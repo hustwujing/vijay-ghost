@@ -19,6 +19,10 @@ public final class ConnectionShortcutRepository {
     public interface Storage {
         String get(String key, String defaultValue);
         void put(String key, String value);
+        default void saveAndSelect(String items, String selected) {
+            put(KEY_ITEMS, items);
+            put(KEY_SELECTED, selected);
+        }
     }
 
     private final Storage storage;
@@ -46,18 +50,22 @@ public final class ConnectionShortcutRepository {
         }
     }
 
-    public void save(ConnectionShortcut shortcut) {
+    public void save(ConnectionShortcut shortcut) { save(shortcut, false); }
+
+    public void saveAndSelect(ConnectionShortcut shortcut) { save(shortcut, true); }
+
+    private void save(ConnectionShortcut shortcut, boolean select) {
         List<ConnectionShortcut> updated = new ArrayList<>(list());
         for (int index = 0; index < updated.size(); index++) {
             if (updated.get(index).getId().equals(shortcut.getId())) {
                 updated.set(index, shortcut);
-                persist(updated);
+                persist(updated, select ? shortcut.getId() : null);
                 return;
             }
         }
         updated.add(shortcut);
-        persist(updated);
-        if (storage.get(KEY_SELECTED, "").isEmpty()) select(shortcut.getId());
+        persist(updated, select ? shortcut.getId() : null);
+        if (!select && storage.get(KEY_SELECTED, "").isEmpty()) select(shortcut.getId());
     }
 
     public void select(String id) {
@@ -79,7 +87,7 @@ public final class ConnectionShortcutRepository {
         return shortcuts.isEmpty() ? null : shortcuts.get(0);
     }
 
-    private void persist(List<ConnectionShortcut> shortcuts) {
+    private void persist(List<ConnectionShortcut> shortcuts, String selected) {
         JSONArray array = new JSONArray();
         for (ConnectionShortcut shortcut : shortcuts) {
             JSONObject item = new JSONObject();
@@ -94,7 +102,8 @@ public final class ConnectionShortcutRepository {
             }
             array.put(item);
         }
-        storage.put(KEY_ITEMS, array.toString());
+        if (selected == null) storage.put(KEY_ITEMS, array.toString());
+        else storage.saveAndSelect(array.toString(), selected);
     }
 
     private static final class SharedPreferencesStorage implements Storage {
@@ -102,6 +111,14 @@ public final class ConnectionShortcutRepository {
         private SharedPreferencesStorage(SharedPreferences preferences) { this.preferences = preferences; }
         @Override public String get(String key, String defaultValue) {
             return preferences.getString(key, defaultValue);
+        }
+        @Override public void saveAndSelect(String items, String selected) {
+            String previous = preferences.getString(KEY_ITEMS, null);
+            String previousSelection = preferences.getString(KEY_SELECTED, null);
+            if (preferences.edit().putString(KEY_ITEMS, items).putString(KEY_SELECTED, selected).commit()) return;
+            // SharedPreferences publishes the new values to memory even when the disk write fails.
+            preferences.edit().putString(KEY_ITEMS, previous).putString(KEY_SELECTED, previousSelection).commit();
+            throw new IllegalStateException("Unable to persist machine");
         }
         @Override public void put(String key, String value) {
             preferences.edit().putString(key, value).apply();

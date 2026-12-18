@@ -57,7 +57,7 @@ public class DesktopCredentialControllerTest {
         controller.request(scope, SESSION, (stale, submit) -> {
             prompts++;
             entry = submit;
-            update = stale;
+            update = stale == NEEDS_UPDATE;
         }, (credential, requested, failure) -> {
             calls++;
             lease = credential;
@@ -123,6 +123,26 @@ public class DesktopCredentialControllerTest {
         assertFalse(original.equals(vault.readCiphertext(WEB)));
         assertEquals(VALID, vault.status(WEB));
         assertEquals(3, store.commits);
+    }
+
+    @Test public void explicitUpdateKeepsValidRecordUntilVerifiedThenOverwrites() {
+        seed(WEB);
+        String original = vault.readCiphertext(WEB);
+        controller = new DesktopCredentialController(owner,vault,new DesktopCredentialUnlock(),Runnable::run,
+            failure -> fail("Unexpected failure"));
+        controller.request(WEB,SESSION,true,(updating,submit)->{
+            assertEquals(VALID,updating);
+            submit.submit(new char[]{'r'},true);
+        },(credential,requested,failure)->{
+            assertNull(failure);
+            assertTrue(requested);
+            lease = credential;
+        });
+        assertNotNull(lease);
+        assertEquals(original,vault.readCiphertext(WEB));
+        controller.authenticationSucceeded(WEB,lease,true);
+        assertNotEquals(original,vault.readCiphertext(WEB));
+        assertEquals(VALID,vault.status(WEB));
     }
 
     @Test public void cancellationAndOptOutDiscardUnverifiedOrOneTimeValues() {
@@ -321,6 +341,7 @@ public class DesktopCredentialControllerTest {
         int commits;
         boolean fail;
         @Override public DesktopCredentialRepository.TransactionGuard guard() { return guard; }
+        @Override public java.util.Set<String> keys() { return values.keySet(); }
         @Override public String get(String key) { return values.get(key); }
         @Override public boolean commit(Map<String, String> changes) {
             commits++;

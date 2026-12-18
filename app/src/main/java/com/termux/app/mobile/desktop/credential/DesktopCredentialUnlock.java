@@ -102,7 +102,7 @@ public final class DesktopCredentialUnlock implements AutoCloseable {
         if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException("UI thread required");
     }
 
-    private static boolean secure(Activity owner) {
+    static boolean secure(Activity owner) {
         KeyguardManager keyguard = owner.getSystemService(KeyguardManager.class);
         return Build.VERSION.SDK_INT >= 24 && keyguard != null && keyguard.isDeviceSecure();
     }
@@ -158,6 +158,13 @@ public final class DesktopCredentialUnlock implements AutoCloseable {
                 (scopeId != null && !scopeId.equals(scope.id()))) {
                 throw new GeneralSecurityException();
             }
+        }
+
+        synchronized boolean consumeForReset(Activity activity, String sessionId) {
+            if (scopeId != null || owner.get() != activity || !ownerIsLive() ||
+                !id.equals(sessionId) || !secure(activity)) return false;
+            revoke();
+            return true;
         }
 
         private synchronized void revoke() {
@@ -280,7 +287,7 @@ public final class DesktopCredentialUnlock implements AutoCloseable {
             Biometrics.authenticate(owner, signal, completion);
         } else {
             KeyguardManager keyguard = owner.getSystemService(KeyguardManager.class);
-            Intent intent = keyguard.createConfirmDeviceCredentialIntent("解锁 Mac 登录密码", null);
+            Intent intent = keyguard.createConfirmDeviceCredentialIntent("验证身份以管理桌面密码", null);
             if (intent == null) completion.finish(Failure.UNAVAILABLE);
             else host.confirmCredential(intent);
         }
@@ -290,7 +297,7 @@ public final class DesktopCredentialUnlock implements AutoCloseable {
     private static final class Biometrics {
         static void authenticate(Activity owner, CancellationSignal signal, Completion completion) {
             new BiometricPrompt.Builder(owner)
-                .setTitle("解锁 Mac 登录密码")
+                .setTitle("验证身份以管理桌面密码")
                 .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG |
                     BiometricManager.Authenticators.DEVICE_CREDENTIAL)
                 .build().authenticate(signal, owner.getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {

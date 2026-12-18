@@ -15,6 +15,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 
 import com.termux.app.mobile.desktop.credential.DesktopCredentialController;
+import com.termux.app.mobile.desktop.credential.DesktopCredentialStatus;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialScope.MacAuth;
 import com.termux.app.mobile.shortcut.ConnectionShortcut;
 
@@ -29,17 +30,29 @@ final class DesktopCredentialPrompt implements DesktopCredentialController.Promp
     private final ConnectionShortcut machine;
     private final boolean control;
     private final MacAuth auth;
+    private final boolean switched;
     private AlertDialog dialog;
     private EditText input, account;
     private TextWatcher accountWatcher;
     private String username;
 
     DesktopCredentialPrompt(Activity owner, ConnectionShortcut machine, boolean control, MacAuth auth) {
+        this(owner, machine, control, auth, false);
+    }
+
+    DesktopCredentialPrompt(Activity owner, ConnectionShortcut machine, boolean control, MacAuth auth,
+                            boolean switched) {
+        this.switched = switched;
         this.owner = owner;
         this.machine = machine;
         this.control = control;
         this.auth = auth;
         username = machine.getUser();
+    }
+
+    boolean secureDevice() {
+        KeyguardManager keyguard = owner.getSystemService(KeyguardManager.class);
+        return Build.VERSION.SDK_INT >= 24 && keyguard != null && keyguard.isDeviceSecure();
     }
 
     String username() { return username; }
@@ -58,7 +71,8 @@ final class DesktopCredentialPrompt implements DesktopCredentialController.Promp
         return field;
     }
 
-    @Override public void show(boolean update, DesktopCredentialController.Entry entry) {
+    @Override public void show(DesktopCredentialStatus state, DesktopCredentialController.Entry entry) {
+        boolean update = state == DesktopCredentialStatus.NEEDS_UPDATE || state == DesktopCredentialStatus.VALID;
         boolean ard = auth == MacAuth.ARD;
         String label = ard ? "Mac 登录密码" : auth == MacAuth.VNC ? "独立 VNC 密码" : "桌面连接密码";
         LinearLayout box = new LinearLayout(owner);
@@ -69,9 +83,9 @@ final class DesktopCredentialPrompt implements DesktopCredentialController.Promp
         CheckBox save = new CheckBox(owner);
         save.setTag("desktop_save");
         save.setSaveEnabled(false);
-        save.setText(update ? "验证成功后更新保存的密码" : "验证成功后安全保存" + label);
-        KeyguardManager keyguard = owner.getSystemService(KeyguardManager.class);
-        boolean canSave = auth == null || (keyguard != null && keyguard.isDeviceSecure());
+        save.setText(update ? "验证成功后更新并安全保存密码" : "验证成功后安全保存" + label);
+        boolean canSave = auth == null || (!switched && secureDevice());
+        if (Build.VERSION.SDK_INT >= 26) box.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         save.setEnabled(canSave);
         save.setChecked(update && canSave);
         if (ard) {
@@ -91,12 +105,15 @@ final class DesktopCredentialPrompt implements DesktopCredentialController.Promp
         box.addView(input);
         box.addView(save);
 
-        String message = (update ? "保存的密码已失效，请重新输入。\n" : "") + "连接 " + machine.getName()
+        String reason = state == DesktopCredentialStatus.NEEDS_UPDATE ? "保存的密码已失效，请重新输入。" :
+            "请输入新密码，验证成功后才能更新。";
+        String message = (update && canSave ? reason + "\n" : "") + "连接 " + machine.getName()
             + "，请输入" + label + "。";
         if (ard) message += "其他账号仅用于本次连接。";
         if (auth == MacAuth.VNC) message += "请勿使用 Mac 登录密码或 Relay 密码。";
-        if (auth != null) message += canSave ? "\n保存或使用已保存的密码需要手机认证。"
-            : "\n请先设置安全锁屏才能保存密码。";
+        if (switched) message += "\n服务器认证方式已变化，密码仅用于本次连接。";
+        if (auth != null) message += secureDevice() ? "\n安全保存或使用已保存的密码前，需要先解锁手机。"
+            : "\n请先设置手机锁屏才能安全保存密码。本次可直接连接。";
         dialog = new AlertDialog.Builder(owner)
             .setTitle(control ? "验证密码 · 申请控制" : "验证密码 · 仅查看")
             .setMessage(message).setView(box)

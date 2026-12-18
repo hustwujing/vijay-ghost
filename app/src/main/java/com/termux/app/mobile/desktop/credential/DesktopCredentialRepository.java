@@ -11,7 +11,9 @@ import java.security.GeneralSecurityException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 import static com.termux.app.mobile.desktop.credential.DesktopCredentialStatus.*;
 import static com.termux.app.mobile.desktop.credential.DesktopCredentialType.*;
@@ -23,11 +25,13 @@ public final class DesktopCredentialRepository {
     /** Shared by every adapter to this process's credential preferences. */
     static final class TransactionGuard {
         private Map<String, String> pendingRestore;
+        private final long[] generations = new long[DesktopCredentialType.values().length];
     }
 
     interface Persistence {
         default TransactionGuard guard() { return PROCESS_GUARD; }
         String get(String key);
+        Set<String> keys();
         /** A null value removes the corresponding key. */
         boolean commit(Map<String, String> changes);
     }
@@ -48,6 +52,89 @@ public final class DesktopCredentialRepository {
         this.persistence = persistence;
         this.guard = persistence.guard();
         this.cipher = cipher;
+    }
+
+    enum Recovery { NONE, RECORD, SHARED_KEY }
+
+    static final class Diagnosis {
+        final DesktopCredentialScope scope;
+        final DesktopCredentialStatus status;
+        final Recovery recovery;
+        private final Snapshot expected;
+
+        private Diagnosis(DesktopCredentialScope scope, Snapshot expected, Recovery recovery) {
+            this.scope = scope;
+            this.expected = expected;
+            this.status = expected.status;
+            this.recovery = recovery;
+        }
+    }
+
+    private static String shared(DesktopCredentialType type) { return "key." + type.name(); }
+    private static String damaged(String slot) { return "damaged." + slot; }
+
+    Diagnosis diagnose(DesktopCredentialScope scope) {
+        synchronized (guard) {
+            Snapshot state = snapshot(scope);
+            if (state == null) throw new IllegalStateException("Storage unavailable");
+            Recovery reason = state.status != RECOVERY_REQUIRED ? Recovery.NONE :
+                blocked(scope.type()) ? Recovery.SHARED_KEY : Recovery.RECORD;
+            return new Diagnosis(scope, state, reason);
+        }
+    }
+
+    // Enumerate only the dedicated vault. Orphaned slots still share the same key.
+    private Set<String> storedSlots(DesktopCredentialType type) {
+        Set<String> slots = new HashSet<>();
+        String prefix = DesktopCredentialScope.prefix(type);
+        for (String name : persistence.keys()) {
+            if (name.startsWith(prefix)) slots.add(name);
+        }
+        return slots;
+    }
+
+    private boolean blocked(DesktopCredentialType type) {
+        return visible(shared(type)) != null;
+    }
+
+    private void noteFailure(DesktopCredentialScope scope, Snapshot expected, GeneralSecurityException failure) {
+        synchronized (guard) {
+            if (recoveryRequired() || blocked(scope.type()) || !matches(scope, expected)) return;
+            if (failure instanceof DesktopCredentialCrypto.SharedKeyException) {
+                commit(Collections.singletonMap(shared(scope.type()), "BROKEN"));
+            } else if (failure instanceof DesktopCredentialCrypto.DamagedRecordException) {
+                commit(Collections.singletonMap(damaged(scope.storageKey()), scope.id()));
+            }
+        }
+    }
+
+    // A reset is authorized for one diagnosis. An interrupted shared reset can only
+    // resume after a fresh warning and device challenge, never on a normal read/write.
+    boolean reset(Activity owner, String id, DesktopCredentialUnlock.Session token, Diagnosis diagnosis) {
+        synchronized (guard) {
+            DesktopCredentialScope scope = diagnosis.scope;
+            DesktopCredentialType type = scope.type();
+            if (token == null || diagnosis.recovery == Recovery.NONE || recoveryRequired() ||
+                !matches(scope, diagnosis.expected) || diagnose(scope).recovery != diagnosis.recovery ||
+                !token.consumeForReset(owner, id)) return false;
+            if (diagnosis.recovery == Recovery.RECORD) return clear(scope.storageKey());
+
+            String key = shared(type);
+            if (!"RESETTING".equals(persistence.get(key)) &&
+                !commit(Collections.singletonMap(key, "RESETTING"))) return false;
+            guard.generations[type.ordinal()]++;
+            try {
+                Map<String, String> changes = new HashMap<>();
+                Set<String> slots = storedSlots(type);
+                slots.add(scope.storageKey());
+                for (String slot : slots) remove(changes, slot);
+                if (!commit(changes)) return false;
+                cipher.resetKey(type);
+                return commit(Collections.singletonMap(key, null));
+            } catch (GeneralSecurityException | RuntimeException unavailable) {
+                return false;
+            }
+        }
     }
 
     /** True until the pre-failure snapshot can be committed again or the process restarts. */
@@ -75,10 +162,12 @@ public final class DesktopCredentialRepository {
     // storage key, and a late protocol result must not replace or stale another attempt.
     static final class Snapshot {
         final DesktopCredentialStatus status;
+        private final long generation;
         private final String value;
         private final String ciphertext;
 
-        Snapshot(String value, Record record) {
+        Snapshot(String value, Record record, long generation) {
+            this.generation = generation;
             this.value = value;
             status = record == null ? MISSING : record.status;
             ciphertext = record == null ? null : record.ciphertext;
@@ -89,17 +178,18 @@ public final class DesktopCredentialRepository {
         synchronized (guard) {
             if (recoveryRequired()) return null;
             String value = persistence.get(scope.storageKey());
-            return new Snapshot(value, parse(scope, value));
+            return new Snapshot(value, read(scope), guard.generations[scope.type().ordinal()]);
         }
     }
 
     private boolean matches(DesktopCredentialScope scope, Snapshot snapshot) {
-        return snapshot == null || java.util.Objects.equals(snapshot.value, persistence.get(scope.storageKey()));
+        return snapshot == null || (snapshot.generation == guard.generations[scope.type().ordinal()] &&
+            java.util.Objects.equals(snapshot.value, persistence.get(scope.storageKey())));
     }
 
     private boolean current(DesktopCredentialScope scope, Snapshot snapshot) {
         synchronized (guard) {
-            return !recoveryRequired() && matches(scope, snapshot);
+            return !recoveryRequired() && status(scope) == VALID && matches(scope, snapshot);
         }
     }
 
@@ -110,9 +200,15 @@ public final class DesktopCredentialRepository {
             throws GeneralSecurityException {
         if (snapshot.status != VALID || !current(scope, snapshot)) return null;
         if (scope.type() == MAC_LOGIN && session == null) throw new GeneralSecurityException();
-        DesktopCredentialLease lease = scope.type() == WEBRTC
-            ? new DesktopCredentialLease(cipher.decrypt(scope, snapshot.ciphertext))
-            : session.open(owner, id, scope, cipher, snapshot.ciphertext);
+        DesktopCredentialLease lease;
+        try {
+            lease = scope.type() == WEBRTC
+                ? new DesktopCredentialLease(cipher.decrypt(scope, snapshot.ciphertext))
+                : session.open(owner, id, scope, cipher, snapshot.ciphertext);
+        } catch (GeneralSecurityException failure) {
+            noteFailure(scope, snapshot, failure);
+            throw failure;
+        }
         try {
             if (!current(scope, snapshot)) return null;
             DesktopCredentialLease result = lease;
@@ -140,7 +236,12 @@ public final class DesktopCredentialRepository {
             String ciphertext;
             char[] copy = password.clone();
             try {
-                ciphertext = cipher.encrypt(scope, copy);
+                // A missing marker AND a missing key are not proof of a first save.
+                boolean first = storedSlots(scope.type()).isEmpty();
+                ciphertext = cipher.encrypt(scope, copy, first);
+            } catch (GeneralSecurityException failure) {
+                noteFailure(scope, expected, failure);
+                throw failure;
             } finally {
                 Arrays.fill(copy, '\0');
             }
@@ -164,8 +265,28 @@ public final class DesktopCredentialRepository {
 
     public boolean delete(DesktopCredentialScope scope) {
         synchronized (guard) {
-            return read(scope) == null || commit(Collections.singletonMap(scope.storageKey(), null));
+            DesktopCredentialStatus state = status(scope);
+            return state == MISSING || (state != RECOVERY_REQUIRED && clear(scope.storageKey()));
         }
+    }
+
+    boolean delete(Diagnosis diagnosis) {
+        synchronized (guard) {
+            return !recoveryRequired() && diagnosis.recovery == Recovery.NONE &&
+                matches(diagnosis.scope, diagnosis.expected) && status(diagnosis.scope) == diagnosis.status &&
+                delete(diagnosis.scope);
+        }
+    }
+
+    private boolean clear(String slot) {
+        Map<String, String> changes = new HashMap<>();
+        remove(changes, slot);
+        return commit(changes);
+    }
+
+    private static void remove(Map<String, String> changes, String slot) {
+        changes.put(slot, null);
+        changes.put(damaged(slot), null);
     }
 
     public boolean onShortcutChanged(ConnectionShortcut old, ConnectionShortcut updated) {
@@ -189,19 +310,28 @@ public final class DesktopCredentialRepository {
     public boolean onShortcutDeleted(ConnectionShortcut old) {
         if (old.getType() != ConnectionShortcut.Type.SSH) return true;
         Map<String, String> changes = new HashMap<>();
-        changes.put(DesktopCredentialScope.storageKey(old.getId(), WEBRTC), null);
-        changes.put(DesktopCredentialScope.storageKey(old.getId(), MAC_LOGIN), null);
         synchronized (guard) {
+            for (DesktopCredentialType type : DesktopCredentialType.values()) {
+                if (!"RESETTING".equals(visible(shared(type)))) {
+                    remove(changes, DesktopCredentialScope.storageKey(old.getId(), type));
+                }
+            }
             return commit(changes);
         }
     }
 
     private Record read(DesktopCredentialScope scope) {
         String key = scope.storageKey();
+        if (blocked(scope.type()) || scope.id().equals(visible(damaged(key)))) {
+            return new Record(RECOVERY_REQUIRED, null);
+        }
+        return parse(scope, visible(key));
+    }
+
+    private String visible(String key) {
         Map<String, String> previous = guard.pendingRestore;
         // A null value in the snapshot records a missing key before the failed write.
-        String value = previous != null && previous.containsKey(key) ? previous.get(key) : persistence.get(key);
-        return parse(scope, value);
+        return previous != null && previous.containsKey(key) ? previous.get(key) : persistence.get(key);
     }
 
     private static Record parse(DesktopCredentialScope scope, String value) {
@@ -220,7 +350,10 @@ public final class DesktopCredentialRepository {
 
     private boolean write(DesktopCredentialScope scope, DesktopCredentialStatus status, String ciphertext) {
         String value = scope.id() + ":" + status.name() + ":" + ciphertext;
-        return commit(Collections.singletonMap(scope.storageKey(), value));
+        Map<String, String> changes = new HashMap<>();
+        changes.put(scope.storageKey(), value);
+        changes.put(damaged(scope.storageKey()), null);
+        return commit(changes);
     }
 
     private boolean commit(Map<String, String> changes) {
@@ -265,6 +398,8 @@ public final class DesktopCredentialRepository {
         private final SharedPreferences preferences;
 
         Preferences(SharedPreferences preferences) { this.preferences = preferences; }
+
+        @Override public Set<String> keys() { return preferences.getAll().keySet(); }
 
         @Override public String get(String key) { return preferences.getString(key, null); }
 

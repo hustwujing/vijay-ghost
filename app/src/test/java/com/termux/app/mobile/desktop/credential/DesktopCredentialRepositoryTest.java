@@ -351,6 +351,7 @@ public class DesktopCredentialRepositoryTest {
         int failures;
         int commits;
 
+        @Override public java.util.Set<String> keys() { return memory.keySet(); }
         @Override public String get(String key) { return memory.get(key); }
 
         @Override public boolean commit(Map<String, String> changes) {

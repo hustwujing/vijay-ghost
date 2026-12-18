@@ -102,6 +102,71 @@ public class VncActivityTest {
         ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
     }
 
+    @Test public void insecurePhoneCanConnectOnceWithoutTouchingRecoveryRecord() {
+        open();
+        fixture.seed(ARD);
+        android.content.SharedPreferences prefs = owner.get().getSharedPreferences("desktop_credentials",0);
+        for (String name : prefs.getAll().keySet()) {
+            if (prefs.getString(name,"").startsWith(ARD.id())) prefs.edit().putString(name,"broken").commit();
+        }
+        assertEquals(RECOVERY_REQUIRED,fixture.vault.status(ARD));
+        shadowOf(owner.get().getSystemService(android.app.KeyguardManager.class)).setIsDeviceSecure(false);
+        send("credential-request:ARD");
+        View form = prompt();
+        assertFalse(form.findViewWithTag("desktop_save").isEnabled());
+        ((EditText)form.findViewWithTag("desktop_password")).setText("once");
+        submit();
+        assertNull(fixture.confirmation);
+        send("credential-accepted");
+        assertEquals(RECOVERY_REQUIRED,fixture.vault.status(ARD));
+    }
+
+    @Test public void insecurePhoneWithSavedMacCredentialStillSupportsOneTimeUse() {
+        open();
+        fixture.seed(ARD);
+        shadowOf(owner.get().getSystemService(android.app.KeyguardManager.class)).setIsDeviceSecure(false);
+        send("credential-request:ARD");
+        View form = prompt();
+        CheckBox save = form.findViewWithTag("desktop_save");
+        assertFalse(save.isEnabled());
+        assertFalse(save.isChecked());
+        assertFalse(shadowOf(ShadowAlertDialog.getLatestAlertDialog()).getMessage().toString().contains("新密码"));
+        ((EditText)form.findViewWithTag("desktop_password")).setText("once");
+        submit();
+        assertNull(fixture.confirmation);
+        assertEquals(1,ports[1].getReceivedMessages().size());
+        send("credential-rejected");
+        assertEquals(VALID,fixture.vault.status(ARD));
+    }
+
+    @Test public void explicitUpdatePromptsEvenForValidAndRejectDoesNotStaleOriginal() {
+        open();
+        fixture.seed(ARD);
+        owner.get().getIntent().putExtra("updateCredential",true).putExtra("credentialAuth","ARD");
+        send("credential-request:ARD");
+        View form = prompt();
+        assertTrue(((CheckBox)form.findViewWithTag("desktop_save")).isChecked());
+        ((EditText)form.findViewWithTag("desktop_password")).setText("new");
+        submit();
+        fixture.confirm();
+        send("credential-rejected");
+        assertEquals(VALID,fixture.vault.status(ARD));
+    }
+
+    @Test public void authSwitchDuringUpdateIsOneTimeOnly() {
+        open();
+        fixture.seed(ARD);
+        owner.get().getIntent().putExtra("updateCredential",true).putExtra("credentialAuth","ARD");
+        send("credential-request:VNC");
+        View form = prompt();
+        assertFalse(form.findViewWithTag("desktop_save").isEnabled());
+        ((EditText)form.findViewWithTag("desktop_password")).setText("new");
+        submit();
+        send("credential-accepted");
+        assertEquals(VALID,fixture.vault.status(ARD));
+        assertEquals(MISSING,fixture.vault.status(VNC));
+    }
+
     @Test public void savedArdRequiresPhoneConfirmationBeforeTheOnlyPortTransfer() {
         open();
         fixture.seed(ARD);

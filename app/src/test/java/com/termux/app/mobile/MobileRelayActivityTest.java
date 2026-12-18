@@ -5,6 +5,11 @@ import android.content.DialogInterface;
 import android.content.Intent;
 
 import com.termux.R;
+import com.termux.app.mobile.desktop.credential.*;
+import com.termux.app.mobile.shortcut.*;
+import android.widget.EditText;
+import android.view.View;
+import org.robolectric.util.ReflectionHelpers;
 import com.termux.app.mobile.enrollment.TotpEnrollmentActivity;
 
 import org.junit.Assert;
@@ -177,5 +182,67 @@ public class MobileRelayActivityTest {
         Assert.assertNotNull(started);
         Assert.assertEquals(TotpEnrollmentActivity.class.getName(),
             started.getComponent().getClassName());
+    }
+
+    private final ConnectionShortcut machine = new ConnectionShortcut("mac","Office","host","user");
+
+    private MobileRelayActivity home() {
+        new OnboardingStateRepository(RuntimeEnvironment.getApplication()).save(
+            new OnboardingState(OnboardingState.Step.COMPLETE, "tester", 0, true, true));
+        new ConnectionShortcutRepository(RuntimeEnvironment.getApplication()).save(machine);
+        return Robolectric.setupActivity(MobileRelayActivity.class);
+    }
+
+    @Test public void desktopSheetOpensCredentialSettingsForSelectedMachine() {
+        MobileRelayActivity activity = home();
+        activity.getWindow().getDecorView().findViewWithTag("desktop_mac").performClick();
+        ShadowAlertDialog.getLatestAlertDialog().getWindow().getDecorView()
+            .findViewWithTag("desktop_credentials").performClick();
+        Intent next = Shadows.shadowOf(activity).getNextStartedActivity();
+        Assert.assertTrue(next.getComponent().getClassName().endsWith(".DesktopCredentialSettingsActivity"));
+        Assert.assertEquals("mac",next.getStringExtra("shortcut"));
+    }
+
+    private boolean edit(MobileRelayActivity activity,String name,String host,String user) {
+        View card = activity.getWindow().getDecorView().findViewWithTag("machine_mac");
+        ((android.view.ViewGroup)((android.view.ViewGroup)card).getChildAt(0)).getChildAt(2).performClick();
+        AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+        View root = dialog.getWindow().getDecorView();
+        ((EditText)root.findViewWithTag("shortcut_name")).setText(name);
+        ((EditText)root.findViewWithTag("shortcut_host")).setText(host);
+        ((EditText)root.findViewWithTag("shortcut_user")).setText(user);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        boolean saved = !dialog.isShowing();
+        dialog.dismiss();
+        return saved;
+    }
+
+    @Test public void machineEditorCleansOnlyChangedIdentitiesAfterDurableSave() {
+        MobileRelayActivity activity = home();
+        CredentialFixture fixture = new CredentialFixture(activity);
+        DesktopCredentialScope web = DesktopCredentialScope.from(machine, DesktopCredentialType.WEBRTC,null);
+        DesktopCredentialScope mac = DesktopCredentialScope.from(machine, DesktopCredentialType.MAC_LOGIN,
+            DesktopCredentialScope.MacAuth.ARD);
+        fixture.seed(web);
+        fixture.seed(mac);
+        Assert.assertFalse(edit(activity,"Office","!invalid","user"));
+        Assert.assertTrue(edit(activity,"Home","host","user"));
+        Assert.assertEquals(DesktopCredentialStatus.VALID,fixture.vault.status(mac));
+        Assert.assertTrue(edit(activity,"Home","host","other"));
+        Assert.assertEquals(DesktopCredentialStatus.MISSING,fixture.vault.status(mac));
+        Assert.assertEquals(DesktopCredentialStatus.VALID,fixture.vault.status(web));
+        ConnectionShortcutRepository original = ReflectionHelpers.getField(activity,"shortcutRepository");
+        ReflectionHelpers.setField(activity,"shortcutRepository",new ConnectionShortcutRepository(
+            new ConnectionShortcutRepository.Storage() {
+                public String get(String key,String fallback) {
+                    return activity.getSharedPreferences("mobile_relay_shortcuts",0).getString(key,fallback);
+                }
+                public void put(String key,String value) { throw new IllegalStateException(); }
+            }));
+        Assert.assertFalse(edit(activity,"Home","other","other"));
+        Assert.assertEquals(DesktopCredentialStatus.VALID,fixture.vault.status(web));
+        ReflectionHelpers.setField(activity,"shortcutRepository",original);
+        Assert.assertTrue(edit(activity,"Home","other","other"));
+        Assert.assertEquals(DesktopCredentialStatus.MISSING,fixture.vault.status(web));
     }
 }
