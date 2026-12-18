@@ -36,7 +36,7 @@ function clearCredentials(){
   }
   rfb._rfbCredentials={};
 }
-let echo='', composing=false, paused=false;
+let echo='', composing=false, paused=true, inputEpoch=0, pointerMask=0;
 function resetEcho(mask=true){
   echo='';
   composing=false;
@@ -92,10 +92,49 @@ window.addEventListener('message',async event=>{
     const {initLogging}=await import('./novnc/core/util/logging.js');
     initLogging('none'); // Protocol failure details can include arbitrary remote text.
     const {default:RFB}=await import('./novnc/core/rfb.js');
+    const {default:GestureHandler}=await import('./novnc/core/input/gesturehandler.js');
+    const {releaseCapture}=await import('./novnc/core/util/events.js');
     const {default:keysyms}=await import('./novnc/core/input/keysymdef.js');
+    // 1.7 assumes every touchend belongs to this recognizer. An up/cancel
+    // from the old input epoch must not mutate the new tap state.
+    class SessionGestures extends GestureHandler {
+      _touchEnd(id,x,y){
+        if(this._ignored.includes(id) || this._tracked.some(t=>t.id===id))super._touchEnd(id,x,y);
+      }
+    }
     // RFB 3.7+ offers a list. Pick Apple Remote Desktop when present,
     // even when the server advertises classic VNC first. Never retry credentials.
     class Viewer extends RFB {
+      pauseInput(){
+        // noVNC 1.7 detach cancels the long-press and two-touch timers but
+        // retains tracked touches. Never reuse that recognizer on resume.
+        this._gestures.detach();
+        this._gestures=new SessionGestures();
+        clearTimeout(this._mouseMoveTimer);
+        this._mouseMoveTimer=null;
+        this._mouseLastMoveTime=0;
+        this._keyboard.ungrab();
+        if(pointerMask){
+          const {x=0,y=0}=this._mousePos;
+          this._sendMouse(x,y,0);
+        }
+        if(document.captureElement===this._canvas)releaseCapture();
+        this._mouseButtonMask=pointerMask=0;
+        this._mousePos={};
+        this._viewportDragPos={};
+        this._viewportDragging=this._viewportHasMoved=false;
+        this._gestureLastTapTime=this._gestureFirstDoubleTapEv=null;
+        this._gestureLastMagnitudeX=this._gestureLastMagnitudeY=0;
+        this._accumulatedWheelDeltaX=this._accumulatedWheelDeltaY=0;
+        this.viewOnly=true;
+      }
+      _handleMouse(event){
+        if(!paused)super._handleMouse(event);
+      }
+      _handleGesture(event){
+        if(!paused)super._handleGesture(event);
+      }
+
       _negotiateSecurity(){
         if(this._rfbVersion>=3.7){
           if(this._sock.rQwait('count',1))return false;
@@ -172,7 +211,22 @@ window.addEventListener('message',async event=>{
           if(!attempt || submitted){stop('PROTOCOL');return}
           submitted=true;
           port.postMessage('auth-response:'+attempt+':'+btoa(str));
-        }else port.postMessage('b:'+btoa(str));
+          return;
+        }
+        // Pinned RFB flushes one key/pointer message at a time. Ordinary
+        // zero-mask moves are input. Only a held button can require release.
+        let kind='protocol';
+        if(rfb?._rfbConnectionState==='connected'){
+          if(bytes[0]===4)kind=bytes[1]?'input':'release';
+          if(bytes[0]===255)kind=bytes[3]?'input':'release';
+          if(bytes[0]===5){
+            const mask=bytes[1];
+            kind=pointerMask&&!mask?'release':'input';
+            pointerMask=mask;
+          }
+        }
+        if(kind==='input' && (paused || !live || readOnly))return;
+        port.postMessage(kind+':'+inputEpoch+':'+btoa(str));
       },
       close(){
         this.readyState='closed';
@@ -181,7 +235,7 @@ window.addEventListener('message',async event=>{
     };
     rfb=new Viewer($('screen'),socket,{shared:true});
     rfb.scaleViewport=true;
-    rfb.viewOnly=readOnly;
+    rfb.viewOnly=true;
     rfb.qualityLevel=5;
     rfb.compressionLevel=6;
     rfb.addEventListener('credentialsrequired',()=>{
@@ -197,24 +251,23 @@ window.addEventListener('message',async event=>{
       if(data==='copied'){$('copy').textContent='已复制';return}
       if(ended)return;
       if(data==='dispose'){stop('CLOSED');return}
-      if(data==='pause-input'||data==='clear-input'){
-        paused=true;
-        if(!rfb.viewOnly){
-          rfb._keyboard.ungrab();
-          if(rfb._mouseButtonMask){
-            const {x=0,y=0}=rfb._mousePos;
-            rfb._handleMouseButton(x,y,0);
-          }
-          rfb._viewportDragging=false;
-          rfb.viewOnly=true;
+      const action=/^(pause-input|clear-input|resume-input):([0-9]{1,15})$/.exec(data);
+      if(action){
+        const epoch=Number(action[2]);
+        if(epoch<inputEpoch)return;
+        if(action[1]==='resume-input'){
+          if(!live || epoch===inputEpoch)return;
+          inputEpoch=epoch;
+          rfb._gestures.attach(rfb._canvas);
+          rfb.viewOnly=readOnly;
+          paused=false;
+        }else{
+          inputEpoch=epoch;
+          paused=true;
+          rfb.pauseInput();
+          $('input').blur();
+          resetEcho();
         }
-        $('input').blur();
-        resetEcho();
-        return;
-      }
-      if(data==='resume-input'){
-        paused=false;
-        rfb.viewOnly=readOnly;
         return;
       }
       if(data.startsWith('credential:')){

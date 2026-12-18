@@ -1,6 +1,8 @@
 package com.termux.app.mobile.desktop;
 
 import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
 import android.os.Bundle;
 import android.view.View;
 import android.view.WindowManager;
@@ -27,6 +29,19 @@ public final class RemoteDesktopActivity extends Activity {
         RemoteDesktopTransport create(Route route, long generation);
     }
 
+    // This marker is nonsecret and has no meaning outside the launching process.
+    private static final String PROCESS = java.util.UUID.randomUUID().toString();
+    private static final String LAUNCH_PROCESS = "desktopProcess";
+    private static final String STATE_ROUTE = "desktopRoute";
+    private static final String STATE_CONTROL = "desktopControl";
+
+    public static Intent intent(Context context, String shortcut, boolean control, Route route) {
+        Intent launch = new Intent(context, RemoteDesktopActivity.class)
+            .putExtra("shortcut", shortcut).putExtra("transport", route.name()).putExtra("control", control);
+        if (control) launch.putExtra(LAUNCH_PROCESS, PROCESS);
+        return launch;
+    }
+
     private static final AtomicLong GENERATIONS = new AtomicLong();
     TransportFactory factory = this::createTransport;
     private FrameLayout root;
@@ -36,6 +51,7 @@ public final class RemoteDesktopActivity extends Activity {
     private DesktopProgress progress;
     private RemoteDesktopTransport transport;
     private Session current;
+    private DesktopCredentialController.Failure pausedFailure;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -44,8 +60,27 @@ public final class RemoteDesktopActivity extends Activity {
         root.setSaveFromParentEnabled(false);
         root.setBackgroundColor(0xff0b1018);
         setContentView(root);
-        control = getIntent().getBooleanExtra("control", false);
-        route = "VNC".equals(getIntent().getStringExtra("transport")) ? Route.VNC : Route.WEBRTC;
+        Intent launch = getIntent();
+        String initial = launch.getStringExtra("transport");
+        String selected = state == null ? initial : state.getString(STATE_ROUTE);
+        boolean validRoute = Route.VNC.name().equals(selected) || Route.WEBRTC.name().equals(selected);
+        route = Route.VNC.name().equals(validRoute ? selected : initial) ? Route.VNC : Route.WEBRTC;
+        control = validRoute && launch.getBooleanExtra("control", false) &&
+            PROCESS.equals(launch.getStringExtra(LAUNCH_PROCESS)) &&
+            (state == null ? (launch.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+                : (PROCESS + route.name()).equals(state.getString(STATE_CONTROL)));
+        if (!route.name().equals(initial)) {
+            launch.removeExtra("updateCredential");
+            launch.removeExtra("credentialAuth");
+        }
+        launch.putExtra("control", control).putExtra("transport", route.name());
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString(STATE_ROUTE, route.name());
+        // Keep a downgrade sticky even when Android restores the original control Intent.
+        state.putString(STATE_CONTROL, control ? PROCESS + route.name() : "VIEW");
     }
 
     private RemoteDesktopTransport createTransport(Route selected, long generation) {
@@ -61,7 +96,7 @@ public final class RemoteDesktopActivity extends Activity {
         if (!resumed || isFinishing() || isDestroyed()) return;
         release();
         route = selected;
-        control = requestControl;
+        control = control && requestControl;
         getIntent().putExtra("transport", route.name()).putExtra("control", control);
         startSession();
     }
@@ -154,9 +189,14 @@ public final class RemoteDesktopActivity extends Activity {
             prompt = new DesktopCredentialPrompt(RemoteDesktopActivity.this, machine, control, auth, switched);
             credentials.request(scope, attempt, update || (auth != null && !prompt.secureDevice()), prompt,
                 (lease, save, failure) -> {
-                    if (!accepts(token) || !resumed) {
+                    if (!accepts(token)) {
                         if (lease != null) lease.close();
                         credentials.close();
+                        return;
+                    }
+                    if (!resumed) {
+                        pausedFailure = failure == null ? DesktopCredentialController.Failure.CANCELLED : failure;
+                        stop();
                         return;
                     }
                     active = lease;
@@ -167,10 +207,10 @@ public final class RemoteDesktopActivity extends Activity {
 
         @Override public boolean credentialResult(long token, DesktopCredentialLease lease, boolean accepted) {
             if (!accepts(token) || lease == null || lease != active || !lease.isCurrent()) return false;
-            if (accepted) credentials.authenticationSucceeded(scope, lease, saveRequested);
-            else credentials.authenticationRejected(scope, lease);
+            boolean consumed = accepted ? credentials.authenticationSucceeded(scope, lease, saveRequested)
+                : credentials.authenticationRejected(scope, lease);
             active = null;
-            return true;
+            return consumed;
         }
 
         void updateInput() {
@@ -209,11 +249,15 @@ public final class RemoteDesktopActivity extends Activity {
         resumed = true;
         super.onResume();
         if (isFinishing()) return;
-        if (current == null) startSession();
+        if (pausedFailure != null) {
+            progress.failure(this, pausedFailure.name(), pausedFailure.message);
+            pausedFailure = null;
+        } else if (current == null) startSession();
         else current.updateInput();
     }
 
     private void release() {
+        pausedFailure = null;
         if (current == null) return;
         current.stop();
         current = null;

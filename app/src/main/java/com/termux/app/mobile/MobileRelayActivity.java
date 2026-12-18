@@ -21,6 +21,8 @@ import com.termux.R;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialEdit;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialRepository;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialUnlock;
+import com.termux.app.mobile.desktop.RemoteDesktopActivity;
+import com.termux.app.mobile.desktop.DesktopRoutePlanner.Route;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialSettingsActivity;
 import com.termux.app.TermuxActivity;
 import com.termux.app.mobile.enrollment.TotpEnrollmentActivity;
@@ -328,11 +330,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
     }
 
     private void openDesktop(ConnectionShortcut shortcut, boolean control, boolean vnc) {
-        Intent intent = new Intent(this, com.termux.app.mobile.desktop.RemoteDesktopActivity.class);
-        intent.putExtra("transport", vnc ? "VNC" : "WEBRTC");
-        intent.putExtra("shortcut", shortcut.getId());
-        intent.putExtra("control", control);
-        startActivity(intent);
+        startActivity(RemoteDesktopActivity.intent(this, shortcut.getId(), control, vnc ? Route.VNC : Route.WEBRTC));
     }
 
     private void cancelEdit() {

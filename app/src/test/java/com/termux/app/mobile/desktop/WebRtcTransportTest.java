@@ -60,8 +60,7 @@ public class WebRtcTransportTest {
         Context context=RuntimeEnvironment.getApplication();
         new ConnectionShortcutRepository(context).save(new ConnectionShortcut("office","Office","host","tester"));
         for(boolean control:new boolean[]{false,true}) {
-            Intent intent=new Intent(context,RemoteDesktopActivity.class)
-                .putExtra("shortcut","office").putExtra("control",control);
+            Intent intent=RemoteDesktopActivity.intent(context, "office", control, DesktopRoutePlanner.Route.WEBRTC);
             org.robolectric.android.controller.ActivityController<RemoteDesktopActivity> activity=
                 Robolectric.buildActivity(RemoteDesktopActivity.class,intent).setup();
             CredentialFixture.awaitVault();
@@ -523,7 +522,7 @@ public class WebRtcTransportTest {
             assertEquals("VNC", vnc.getStringExtra("transport"));
             assertEquals("office", vnc.getStringExtra("shortcut"));
             assertEquals(control, vnc.getBooleanExtra("control", !control));
-            assertEquals(3, vnc.getExtras().size());
+            assertEquals(control ? 4 : 3, vnc.getExtras().size());
         }
     }
 
@@ -687,8 +686,7 @@ public class WebRtcTransportTest {
     private static ActivityController<RemoteDesktopActivity> openDesktop(boolean control) {
         Context context = RuntimeEnvironment.getApplication();
         new ConnectionShortcutRepository(context).save(new ConnectionShortcut("office", "Office", "host", "tester"));
-        Intent intent = new Intent(context, RemoteDesktopActivity.class)
-            .putExtra("shortcut", "office").putExtra("control", control);
+        Intent intent = RemoteDesktopActivity.intent(context, "office", control, DesktopRoutePlanner.Route.WEBRTC);
         ActivityController<RemoteDesktopActivity> controller = Robolectric.buildActivity(RemoteDesktopActivity.class, intent).setup();
         CredentialFixture.awaitVault();
         ShadowAlertDialog.getLatestAlertDialog().dismiss();
@@ -979,6 +977,51 @@ public class WebRtcTransportTest {
             transport.readServer(process, "test", false, () -> {});
             assertEquals(DesktopSshDiagnostic.HOST, ReflectionHelpers.getField(transport, "sshProblem"));
             assertFalse((boolean) ReflectionHelpers.getField(transport, "macAuthenticated"));
+        }
+    }
+
+    @Test public void controllerRefusalDuringVerificationOrSaveCannotStartViewer() throws Exception {
+        for (int check : new int[]{2, 3}) {
+            try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+                RemoteDesktopActivity activity = owner.get();
+                CredentialFixture fixture = afterProof(activity, false);
+                DesktopCredentialLease lease = ReflectionHelpers.getField(transport(activity), "password");
+                fixture.revokeOnCheck(lease, check);
+                macLine(activity, resultLine(false));
+                macLine(activity, "VG1 " + offer(false));
+                assertFalse((boolean) ReflectionHelpers.getField(transport(activity), "macAuthenticated"));
+                assertNull(ReflectionHelpers.getField(transport(activity), "viewer"));
+                assertTrue((boolean) ReflectionHelpers.getField(transport(activity), "closed"));
+                assertEquals(MISSING, fixture.vault.status(WEB));
+                assertThrows(IllegalStateException.class, lease::copy);
+            }
+        }
+    }
+
+    @Test public void originalControlIntentCannotUndoViewOnlyOrTheCurrentRouteAfterRestore() throws Exception {
+        android.os.Bundle state = new android.os.Bundle();
+        Intent original;
+        try (ActivityController<RemoteDesktopActivity> owner = openDesktop(true)) {
+            RemoteDesktopActivity activity = owner.get();
+            original = new Intent(activity.getIntent());
+            assertTrue((boolean) ReflectionHelpers.getField(transport(activity), "control"));
+            macLine(activity, "VG-ERROR 1 CONTROLLER_BUSY");
+            textViews(activity).stream().filter(view -> "改为仅查看".contentEquals(view.getText()))
+                .findFirst().get().performClick();
+            CredentialFixture.awaitVault();
+            assertFalse((boolean) ReflectionHelpers.getField(transport(activity), "control"));
+            ShadowAlertDialog.getLatestAlertDialog().dismiss();
+            macLine(activity, "VG-ERROR 1 USER_SESSION_LOCKED");
+            textViews(activity).stream().filter(view -> "使用 VNC 登录 Mac".contentEquals(view.getText()))
+                .findFirst().get().performClick();
+            owner.saveInstanceState(state);
+        }
+        assertTrue(original.getBooleanExtra("control", false));
+        try (ActivityController<RemoteDesktopActivity> restored = Robolectric.buildActivity(
+                RemoteDesktopActivity.class, new Intent(original)).setup(state)) {
+            Object transport = ReflectionHelpers.getField(restored.get(), "transport");
+            assertTrue(transport instanceof VncTransport);
+            assertFalse((boolean) ReflectionHelpers.getField(transport, "control"));
         }
     }
 }

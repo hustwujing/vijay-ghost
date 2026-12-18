@@ -57,7 +57,7 @@ def close(page):
     # Never print the DOM, messages, server reason, or password on failure.
     exposed=page.evaluate("""markers=>{
         const outputs=[document.body.innerText, location.href, JSON.stringify(localStorage),
-            JSON.stringify(sessionStorage), ...rx.filter(x=>!x.startsWith('b:'))];
+            JSON.stringify(sessionStorage), ...rx.filter(x=>!x.startsWith('protocol:'))];
         return outputs.some(v=>markers.some(m=>v.includes(m)));
     }""",LEAK_MARKERS)
     assert not exposed
@@ -87,9 +87,9 @@ def response(page,ack=True):
 
 
 def read(page):
-    wait(page,"rx.some(x=>x.startsWith('b:'))")
-    message=page.evaluate("rx.splice(rx.findIndex(x=>x.startsWith('b:')),1)[0]")
-    return base64.b64decode(message[2:])
+    wait(page,"rx.some(x=>x.startsWith('protocol:0:'))")
+    message=page.evaluate("rx.splice(rx.findIndex(x=>x.startsWith('protocol:0:')),1)[0]")
+    return base64.b64decode(message.split(":",2)[2])
 
 
 def handshake(page):
@@ -185,9 +185,37 @@ def assert_result(page, expected):
     }""",expected+':'+ATTEMPT if expected else None)
 
 
+def cancel_pending_gestures(page):
+    page.evaluate("""() => {
+        rx.length=0;
+        const target=rfb._canvas;
+        window.touch=(type,id)=>{
+            const finger=new Touch({identifier:id,target,clientX:110,clientY:130});
+            target.dispatchEvent(new TouchEvent(type,{changedTouches:[finger],bubbles:true,cancelable:true}));
+        };
+        touch('touchstart',81);
+        if (!rfb._gestures._longpressTimeoutId)throw Error('missing gesture timer');
+        rfb._mouseLastMoveTime=Date.now()+1000;
+        rfb._handleMouseMove(70,80);
+        if (!rfb._mouseMoveTimer)throw Error('missing motion timer');
+    }""")
+    send(page,'pause-input:4')
+    send(page,'clear-input:4')
+    send(page,'resume-input:5')
+    page.wait_for_timeout(1200)
+    assert page.evaluate("""!rfb.viewOnly && !rfb._mouseButtonMask && rfb._mouseMoveTimer==null &&
+        rfb._gestures._tracked.length===0 && !rfb._gestures._longpressTimeoutId &&
+        !rx.some(v=>v.startsWith('input:') || v.startsWith('release:') || v.startsWith('b:'))""")
+    page.evaluate("touch('touchend',81)")
+    page.evaluate("touch('touchstart',82);touch('touchend',82)")
+    wait(page, "rx.some(v=>v.startsWith('release:'))")
+    assert page.evaluate("""rx.filter(v=>v.startsWith('input:') &&
+        atob(v.split(':')[2]).charCodeAt(0)===5 && atob(v.split(':')[2]).charCodeAt(1)===1).length===1""")
+
+
 def connected(browser,mode,apple=False):
     page=viewer(browser,mode)
-    send(page,'pause-input')
+    send(page,'pause-input:0')
     wait(page,"rfb.viewOnly")
     if apple: apple_challenge(page)
     else: challenge(page)
@@ -197,11 +225,11 @@ def connected(browser,mode,apple=False):
     assert read(page)==b'\x01'
     assert_result(page,'credential-accepted')
     send(page,INIT)
-    wait(page,"rx.filter(x=>x.startsWith('b:')).length>0")
+    wait(page,"rx.filter(x=>x.startsWith('protocol:0:')).length>0")
     page.evaluate("rx.length=0")
     for i in range(0,len(FRAME),5000): send(page,FRAME[i:i+5000])
     wait(page,"rx.includes('live')")
-    send(page,'resume-input')
+    send(page,'resume-input:1')
     wait(page,"rfb.viewOnly" if mode=="view" else "!rfb.viewOnly")
     page.locator('#tools').wait_for(state="visible")
     assert page.locator('canvas').first.evaluate("e=>Array.from(e.getContext('2d').getImageData(10,10,1,1).data)")[:3]==[180,80,20]
@@ -228,30 +256,40 @@ def connected(browser,mode,apple=False):
         assert field.input_value()=='a中'
         page.locator('button[data-key="0xff0d"]').click()
         assert field.input_value()=='' and field.get_attribute('type')=='password'
-        wait(page,"rx.some(x=>x.startsWith('b:') && atob(x.slice(2)).charCodeAt(0)==4 && atob(x.slice(2)).charCodeAt(7)==13)")
-        packets=[base64.b64decode(s[2:]) for s in page.evaluate("rx") if s.startswith('b:')]
+        wait(page,"rx.some(x=>x.startsWith('input:') && atob(x.split(':')[2]).charCodeAt(0)==4 && atob(x.split(':')[2]).charCodeAt(7)==13)")
+        packets=[base64.b64decode(s.split(':')[2]) for s in page.evaluate("rx") if s.startswith('input:')]
         down=[int.from_bytes(s[4:8],'big') for s in packets if s[:2]==bytes([4,1])]
         assert down==[97,98,99,0xff08,0xff08,0x1004e2d,0xff0d],down
         field.fill('xyz')
-        send(page,'pause-input')
-        send(page,'clear-input')
+        page.mouse.move(195,394)
+        page.mouse.down()
+        page.keyboard.down('Shift')
+        wait(page, "rx.some(x=>x.startsWith('input:1:') && atob(x.split(':')[2]).charCodeAt(1)===1)")
+        send(page,'pause-input:2')
+        send(page,'clear-input:2')
+        wait(page, "rx.filter(x=>x.startsWith('release:2:')).length===2")
+        releases=[base64.b64decode(v.split(':')[2]) for v in page.evaluate('rx') if v.startswith('release:2:')]
+        assert sorted((frame[0],frame[1]) for frame in releases)==[(4,0),(5,0)]
+        page.keyboard.up('Shift')
+        page.mouse.up()
         wait(page,"rfb.viewOnly && !document.getElementById('input').value")
         page.evaluate("rx.length=0")
         page.locator('button[data-key="0xff0d"]').click()
         page.mouse.click(195,394)
-        assert not page.evaluate("rx.some(x=>x.startsWith('b:') && [4,5].includes(atob(x.slice(2)).charCodeAt(0)))")
-        send(page,'resume-input')
+        assert not page.evaluate("rx.some(x=>x.startsWith('input:') && [4,5].includes(atob(x.split(':')[2]).charCodeAt(0)))")
+        send(page,'resume-input:3')
         wait(page,'!rfb.viewOnly')
         page.mouse.click(195,394)
         page.locator('button[data-key="0xff0d"]').click()
-        wait(page,"rx.some(x=>x.startsWith('b:') && atob(x.slice(2)).charCodeAt(0)==4)")
+        wait(page,"rx.some(x=>x.startsWith('input:') && atob(x.split(':')[2]).charCodeAt(0)==4)")
         page.locator('#keyboard').click()
         assert field.input_value()==''
     else:
         assert not page.locator('#keyboard').is_visible()
-    events=[base64.b64decode(s[2:])[0] for s in page.evaluate("rx") if s.startswith('b:')]
+    events=[base64.b64decode(s.split(':')[2])[0] for s in page.evaluate("rx") if s.startswith('input:')]
     assert (5 in events)==(mode=='control'),events
     assert (4 in events)==(mode=='control'),events
+    if mode=='control':cancel_pending_gestures(page)
     page.locator('#exit').click()
     wait(page,"rx.includes('exit')")
     close(page)
@@ -332,7 +370,7 @@ if __name__=='__main__':
         send(page,struct.pack(">I",1))
         wait(page,"rx.includes('stop')")
         assert_result(page,None)
-        assert not page.evaluate("rx.some(x=>x.startsWith('b:'))")
+        assert not page.evaluate("rx.some(x=>x.startsWith('protocol:'))")
         close(page)
         # No security types. noVNC reports a security failure with status 1
         # without ever sending a password.
@@ -375,7 +413,7 @@ if __name__=='__main__':
         wait(page,"rx.includes('credential-request:VNC')")
         send(page,'credential:ARD:'+ATTEMPT+':'+ACCOUNT+'\n'+APPLE_SECRET)
         wait(page,"rx.includes('stop')")
-        assert not page.evaluate("rx.some(x=>x.startsWith('b:'))")
+        assert not page.evaluate("rx.some(x=>x.startsWith('protocol:'))")
         assert_result(page,None)
         close(page)
         page=viewer(browser,'view')

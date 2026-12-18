@@ -104,6 +104,16 @@ public final class CredentialFixture {
         confirmation.finish(DesktopCredentialUnlock.Failure.CANCELLED);
     }
 
+    /** Revoke after the outer result check, at verification or the subsequent copy. */
+    public void revokeOnCheck(DesktopCredentialLease lease, int check) {
+        java.util.concurrent.atomic.AtomicInteger remaining = new java.util.concurrent.atomic.AtomicInteger(check);
+        lease.restrict(() -> {
+            if (remaining.decrementAndGet() != 0) return true;
+            resetPhoneKey();
+            return false;
+        });
+    }
+
     public void resetPhoneKey() {
         assertTrue(vault.resetDeviceKey(() -> {}));
     }

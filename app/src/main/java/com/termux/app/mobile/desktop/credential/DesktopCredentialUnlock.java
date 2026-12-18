@@ -217,8 +217,11 @@ public final class DesktopCredentialUnlock implements AutoCloseable {
         @Override public void onActivityResult(int requestCode, int resultCode, Intent data) {
             if (pending == null || credentialRequest == 0 || requestCode != credentialRequest) return;
             credentialRequest = 0;
+            // A negative result is terminal even before the caller resumes. Only a
+            // successful confirmation must wait for a foreground owner.
+            if (resultCode != Activity.RESULT_OK) { end(Failure.CANCELLED); return; }
             credentialResult = resultCode;
-            if (isResumed()) finish(resultCode == Activity.RESULT_OK ? null : Failure.CANCELLED);
+            if (isResumed()) finish(null);
         }
 
         private void finish(Failure failure) {

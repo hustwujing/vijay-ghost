@@ -42,8 +42,7 @@ public class RemoteDesktopActivityTest {
 
     @Before public void target() {
         new ConnectionShortcutRepository(context).save(new ConnectionShortcut("office","Office","host","user"));
-        intent = new Intent(context, RemoteDesktopActivity.class).putExtra("shortcut","office")
-            .putExtra("control",true).putExtra("transport", "WEBRTC");
+        intent = RemoteDesktopActivity.intent(context, "office", true, Route.WEBRTC);
     }
 
     private static final class Fake implements RemoteDesktopTransport {
@@ -214,5 +213,42 @@ public class RemoteDesktopActivityTest {
             session.emit(Event.LIVE);
             assertTrue(session.enabled);
         }
+    }
+
+    private boolean control(Intent launch, Bundle state) {
+        ActivityController<RemoteDesktopActivity> owner = Robolectric.buildActivity(
+            RemoteDesktopActivity.class, new Intent(launch));
+        try {
+            if (state == null) owner.setup();
+            else owner.setup(new Bundle(state));
+            return org.robolectric.util.ReflectionHelpers.getField(owner.get(), "control");
+        } finally { owner.close(); }
+    }
+
+    @Test public void controlRequiresCurrentProcessAndUnambiguousSavedModeAndRoute() {
+        Intent launch = RemoteDesktopActivity.intent(context,"office",true,Route.VNC);
+        Bundle valid = new Bundle();
+        try (ActivityController<RemoteDesktopActivity> owner =
+                 Robolectric.buildActivity(RemoteDesktopActivity.class, new Intent(launch)).setup()) {
+            assertTrue((boolean) org.robolectric.util.ReflectionHelpers.getField(owner.get(), "control"));
+            owner.saveInstanceState(valid);
+        }
+        assertTrue(control(launch, valid));
+        assertFalse(control(launch, new Bundle()));
+        Intent missing = new Intent(launch);
+        missing.removeExtra("desktopProcess");
+        assertFalse(control(missing, null));
+        assertFalse(control(missing, valid));
+        Intent stale = new Intent(launch).putExtra("desktopProcess","another-process");
+        assertFalse(control(stale, null));
+        assertFalse(control(stale, valid));
+        Bundle broken = new Bundle(valid);
+        broken.putString("desktopRoute","unknown");
+        assertFalse(control(launch, broken));
+        broken = new Bundle(valid);
+        broken.remove("desktopControl");
+        assertFalse(control(launch, broken));
+        assertFalse(control(RemoteDesktopActivity.intent(context,"office",false,Route.VNC), valid));
+        assertFalse(control(new Intent(launch).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY), null));
     }
 }

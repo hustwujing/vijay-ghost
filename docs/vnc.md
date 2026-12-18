@@ -6,6 +6,12 @@
 
 查看器由 APK 通过虚拟 HTTPS 来源 `https://vnc.invalid/` 加载，拒绝其他页面和外部资源。Android WebMessagePort 传递二进制流的 Base64 编码，最多同时等待 8 个 32 KiB 数据块。SSH 标准错误单独处理，只映射到固定错误码。WebView 禁用文件访问、保存表单及自动填充，页面不写入浏览器存储。
 
+## 输入与暂停
+
+页面向 Android 发送的协议数据、用户输入和松键或松开鼠标分别带有 `protocol`、`input` 和 `release` 标签以及当前输入代次。认证应答使用独立的 `auth-response` 和本次认证标识。传输暂停时，Android 先关闭输入、推进代次并清空未发送的用户输入。写入线程只放行与已发送按键或鼠标按下动作匹配的释放操作，暂停中的鼠标释放沿用最后写出的坐标。协议流量仍可传输。
+
+noVNC 1.7 的 `GestureHandler.detach()` 会取消定时器，但会保留已跟踪的触点。应用在暂停时解绑旧识别器，清除延迟鼠标移动并重建识别器。恢复后，`SessionGestures` 忽略上一轮手势迟到的抬手事件，防止影响下一次点击。
+
 ## 凭据与认证结果
 
 查看器只接受 ARD（30）或独立 VNC 密码（2）。协商完成后，页面通过当前 WebMessagePort 发送一次 `credential-request:ARD` 或 `credential-request:VNC`。Android 原生对话框负责输入和保存选择。ARD 预填机器的用户名，改用其他账号时只允许本次连接。使用已保存的密码或选择保存新密码都需要本次会话的手机认证。未设置安全锁屏时仍可手动输入一次。
@@ -18,7 +24,7 @@
 
 完整性 `sha512-ucEJOx4T2avIRCleodk7YobZj5O2Ga2AeLfQ69A/yjG9HHba2+PDgwSkN3FttrmG+70ZGx21sElNFouK13RzyA==`
 
-解压后将 core、vendor、AUTHORS、LICENSE.txt、package.json 和 docs/LICENSE* 原样放入 app/src/main/assets/vnc/novnc。升级时检查 viewer.js 中依赖内部实现的安全类型筛选、`_handleSecurityResult`、凭据清理、首帧检测和断开处理。不得移除对 RFB 3.3 服务端指定认证方式的检查。
+解压后将 core、vendor、AUTHORS、LICENSE.txt、package.json 和 docs/LICENSE* 原样放入 app/src/main/assets/vnc/novnc。升级时检查 viewer.js 中依赖内部实现的安全类型筛选、`_handleSecurityResult`、凭据清理、首帧检测、手势识别器、按键与指针报文边界和断开处理。不得移除对 RFB 3.3 服务端指定认证方式的检查。
 
 ## 测试
 

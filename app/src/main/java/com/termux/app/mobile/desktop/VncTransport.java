@@ -26,6 +26,8 @@ import com.termux.shared.termux.TermuxConstants;
 
 import java.io.*;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
@@ -45,15 +47,58 @@ final class VncTransport implements RemoteDesktopTransport {
         boolean queued, acknowledged;
     }
 
+    private enum Traffic { PROTOCOL, AUTH, INPUT, RELEASE }
+
     private static final class Frame {
         final byte[] bytes;
         final Attempt response;
+        final Traffic traffic;
+        final long epoch;
 
-        Frame(byte[] bytes, Attempt response) {
+        Frame(byte[] bytes, Attempt response, Traffic traffic, long epoch) {
             this.bytes = bytes;
             this.response = response;
+            this.traffic = traffic;
+            this.epoch = epoch;
         }
+
+        int type() { return bytes[0] & 0xff; }
+        boolean inputType() { return type() == 4 || type() == 5 || type() == 255; }
+
+        // The pinned noVNC writer flushes exactly one RFB key, pointer or QEMU key per event.
+        boolean validInput() {
+            boolean release = traffic == Traffic.RELEASE;
+            switch (type()) {
+                case 4:
+                    return bytes.length == 8 && bytes[1] == (release ? 0 : 1);
+                case 255:
+                    return bytes.length == 12 && bytes[1] == 0 && bytes[2] == 0 && bytes[3] == (release ? 0 : 1);
+                case 5:
+                    if (bytes.length == 6 && bytes[1] >= 0) return !release || bytes[1] == 0;
+                    return !release && bytes.length == 7 && bytes[1] < 0 && (bytes[6] & 0xfc) == 0;
+                default: return false;
+            }
+        }
+
+        long key() {
+            // Distinguish ordinary keysyms from QEMU scancodes.
+            long id = type();
+            for (int i = bytes.length - 4; i < bytes.length; i++) id = (id << 8) | (bytes[i] & 0xff);
+            return id;
+        }
+
+        void wipe() { Arrays.fill(bytes, (byte) 0); }
     }
+
+    // Only the UI thread changes this gate. A writer which already dequeued an input
+    // checks the epoch again, even if the Activity has since resumed.
+    private volatile long inputEpoch;
+    private volatile boolean inputEnabled;
+    // Writer-owned state. A release for an input dropped on pause must not move
+    // the pointer or release a key belonging to a later foreground session.
+    private final Map<Long, Long> pressed = new HashMap<>();
+    private long pointerEpoch;
+    private final byte[] pointerPosition = new byte[4];
 
     private volatile Attempt attempt;
     private final BlockingQueue<Frame> outgoing = new ArrayBlockingQueue<>(256);
@@ -163,7 +208,7 @@ final class VncTransport implements RemoteDesktopTransport {
             case "start":
                 if(started)return;
                 started=true;
-                port.postMessage(new WebMessage("pause-input"));
+                port.postMessage(new WebMessage("pause-input:0"));
                 ui.removeCallbacks(timeout);
                 ui.postDelayed(timeout,35000);
                 io.execute(()->connect(machine));
@@ -185,16 +230,14 @@ final class VncTransport implements RemoteDesktopTransport {
             default:
                 if (!started) return;
                 Attempt active = attempt;
-                if (data.startsWith("b:")) {
-                    // The pinned viewer sends only a tagged auth-response between
-                    // credential-request and its matching SecurityResult.
+                if (data.startsWith("protocol:") || data.startsWith("input:") || data.startsWith("release:")) {
                     if (active != null) { error("PROTOCOL"); return; }
-                    enqueue(data.substring(2), null);
+                    receiveFrame(data);
                 } else if (active != null && password != null) {
                     String prefix = "auth-response:" + active.id + ":";
                     if (data.startsWith(prefix) && !active.queued) {
                         active.queued = true;
-                        enqueue(data.substring(prefix.length()), active);
+                        enqueue(data.substring(prefix.length()), active, Traffic.AUTH, 0);
                     } else if (active.acknowledged) {
                         boolean accepted = data.equals("credential-accepted:" + active.id);
                         if (!accepted && !data.equals("credential-rejected:" + active.id)) return;
@@ -214,16 +257,35 @@ final class VncTransport implements RemoteDesktopTransport {
         }
     }
 
-    private void enqueue(String encoded, Attempt response) {
+    private void receiveFrame(String data) {
+        int start = data.indexOf(':') + 1;
+        int end = data.indexOf(':', start);
+        if (end <= start || end - start > 18) { error("PROTOCOL"); return; }
+        long epoch;
+        try { epoch = Long.parseLong(data.substring(start, end)); }
+        catch (NumberFormatException invalid) { error("PROTOCOL"); return; }
+        if (epoch < 0 || epoch > inputEpoch) { error("PROTOCOL"); return; }
+        Traffic traffic = data.startsWith("protocol:") ? Traffic.PROTOCOL
+            : data.startsWith("release:") ? Traffic.RELEASE : Traffic.INPUT;
+        if (traffic != Traffic.PROTOCOL && (!control || !live || epoch == 0)) return;
+        if (traffic == Traffic.INPUT && (!inputEnabled || epoch != inputEpoch)) return;
+        enqueue(data.substring(end + 1), null, traffic, epoch);
+    }
+
+    private void enqueue(String encoded, Attempt response, Traffic traffic, long epoch) {
         try {
             byte[] bytes = Base64.decode(encoded, Base64.NO_WRAP);
             if (bytes.length == 0) { error("DATA"); return; }
-            if (response != null && !valid(response)) {
-                Arrays.fill(bytes, (byte) 0);
+            Frame frame = new Frame(bytes, response, traffic, epoch);
+            if ((traffic == Traffic.PROTOCOL && authenticated && frame.inputType()) ||
+                    ((traffic == Traffic.INPUT || traffic == Traffic.RELEASE) && !frame.validInput())) {
+                frame.wipe();
+                error("PROTOCOL");
                 return;
             }
-            if (!outgoing.offer(new Frame(bytes, response))) {
-                Arrays.fill(bytes, (byte)0);
+            if (response != null && !valid(response)) { frame.wipe(); return; }
+            if (!outgoing.offer(frame)) {
+                frame.wipe();
                 error("QUEUE");
             }
         } catch (IllegalArgumentException malformed) { error("DATA"); }
@@ -344,19 +406,43 @@ final class VncTransport implements RemoteDesktopTransport {
         return false;
     }
 
+    private boolean requiredRelease(Frame frame) {
+        if (frame.type() != 5) {
+            Long down = pressed.get(frame.key());
+            return down != null && down <= frame.epoch;
+        }
+        if (pointerEpoch == 0 || pointerEpoch > frame.epoch) return false;
+        if (!inputEnabled || frame.epoch != inputEpoch || frame.epoch != pointerEpoch) {
+            System.arraycopy(pointerPosition, 0, frame.bytes, 2, 4);
+        }
+        return true;
+    }
+
+    private void recordInput(Frame frame) {
+        if (frame.type() == 5) {
+            pointerEpoch = frame.bytes[1] == 0 ? 0 : frame.epoch;
+            System.arraycopy(frame.bytes, 2, pointerPosition, 0, 4);
+        } else if (frame.traffic == Traffic.INPUT) {
+            pressed.put(frame.key(), frame.epoch);
+        } else pressed.remove(frame.key());
+    }
+
     void writeNext(OutputStream out) throws IOException, InterruptedException {
         Frame frame = outgoing.take();
         try {
             if (closed || (frame.response != null && !valid(frame.response))) return;
+            if (frame.traffic == Traffic.RELEASE && !requiredRelease(frame)) return;
+            if (frame.traffic == Traffic.INPUT && (!inputEnabled || frame.epoch != inputEpoch)) return;
             out.write(frame.bytes);
             if (frame.response != null && !valid(frame.response)) return;
             out.flush();
+            if (frame.traffic == Traffic.INPUT || frame.traffic == Traffic.RELEASE) recordInput(frame);
             if (frame.response != null && valid(frame.response)) {
                 frame.response.flushed = true;
                 ui.post(() -> acknowledge(frame.response));
             }
         } finally {
-            Arrays.fill(frame.bytes, (byte)0);
+            frame.wipe();
         }
     }
 
@@ -421,12 +507,19 @@ final class VncTransport implements RemoteDesktopTransport {
 
     @Override public void setInputEnabled(boolean enabled) {
         if (viewer == null || closed || !live) return;
+        if (!enabled) inputEnabled = false;
+        long epoch = ++inputEpoch;
+        if (!enabled) {
+            for (Frame frame : outgoing) {
+                if (frame.traffic == Traffic.INPUT && outgoing.remove(frame)) frame.wipe();
+            }
+        } else inputEnabled = control;
         viewer.acceptInput(enabled);
-        if (port != null) port.postMessage(new WebMessage(enabled ? "resume-input" : "pause-input"));
+        if (port != null) port.postMessage(new WebMessage((enabled ? "resume-input:" : "pause-input:") + epoch));
     }
 
     @Override public void clearInputState() {
-        if (port != null && !closed) port.postMessage(new WebMessage("clear-input"));
+        if (port != null && !closed) port.postMessage(new WebMessage("clear-input:" + inputEpoch));
     }
 
     @Override public void close() {
@@ -437,7 +530,7 @@ final class VncTransport implements RemoteDesktopTransport {
         ui.removeCallbacksAndMessages(null);
         if (tunnel != null) tunnel.destroy();
         io.shutdownNow();
-        for (Frame frame; (frame = outgoing.poll()) != null;) Arrays.fill(frame.bytes, (byte)0);
+        for (Frame frame; (frame = outgoing.poll()) != null;) frame.wipe();
         if (failed && viewer != null) viewer.acceptInput(true); // error page only
         else detach();
     }

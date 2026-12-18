@@ -77,11 +77,13 @@ public class VncTransportTest {
     private CredentialFixture fixture;
     private RoboWebMessagePort[] ports;
 
-    private void open() {
+    private void open() { open(false); }
+
+    private void open(boolean control) {
         Context context = RuntimeEnvironment.getApplication();
         new ConnectionShortcutRepository(context).save(MACHINE);
         owner = Robolectric.buildActivity(RemoteDesktopActivity.class,
-            new Intent(context,RemoteDesktopActivity.class).putExtra("transport","VNC").putExtra("shortcut",MACHINE.getId())).setup();
+            RemoteDesktopActivity.intent(context, MACHINE.getId(), control, DesktopRoutePlanner.Route.VNC)).setup();
         session = ReflectionHelpers.getField(owner.get(), "current");
         transport = ReflectionHelpers.getField(owner.get(), "transport");
         VncTransport activity = transport;
@@ -597,7 +599,7 @@ public class VncTransportTest {
         send("live");
         owner.pause().resume();
         List<String> messages = ports[1].getReceivedMessages();
-        assertEquals(List.of("pause-input", "clear-input", "resume-input"),
+        assertEquals(List.of("pause-input:2", "clear-input:2", "resume-input:3"),
             messages.subList(messages.size() - 3, messages.size()));
         assertEquals(VALID, fixture.vault.status(VNC));
     }
@@ -616,7 +618,113 @@ public class VncTransportTest {
     @Test public void untaggedDataCannotBypassRevocationDuringAuthentication() {
         begin(ARD);
         fixture.resetPhoneKey();
-        send("b:AQIDBA==");
+        send("protocol:0:AQIDBA==");
+        java.util.Queue<?> frames = ReflectionHelpers.getField(transport, "outgoing");
+        assertTrue(frames.isEmpty());
+    }
+
+    @Test public void controllerRefusalCannotAuthorizeVncLive() {
+        begin(ARD);
+        flushResponse();
+        fixture.revokeOnCheck(ReflectionHelpers.getField(transport, "password"), 2);
+        send("credential-accepted:" + attempt());
+        send("live");
+        shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertFalse((boolean) ReflectionHelpers.getField(transport, "authenticated"));
+        assertTrue((boolean) ReflectionHelpers.getField(transport, "closed"));
+        assertEquals(NEEDS_UPDATE, fixture.vault.status(ARD));
+    }
+
+    @Test public void terminalSystemConfirmationWhilePausedClosesNowAndOffersImmediateRetry() {
+        for (boolean timeout : new boolean[]{true, false}) {
+            open();
+            fixture.legacy = true;
+            enterManual();
+            int code = shadowOf(owner.get()).getNextStartedActivityForResult().requestCode;
+            owner.pause().stop();
+            if (timeout) shadowOf(android.os.Looper.getMainLooper()).idleFor(60, TimeUnit.SECONDS);
+            else fixture.host.onActivityResult(code, android.app.Activity.RESULT_CANCELED, null);
+            assertTrue(ports[0].isClosed());
+            assertTrue((boolean) ReflectionHelpers.getField(transport, "closed"));
+            fixture.host.onActivityResult(code, android.app.Activity.RESULT_OK, null);
+            owner.restart().start().resume();
+            android.view.ViewGroup root = owner.get().findViewById(android.R.id.content);
+            java.util.ArrayList<View> retry = new java.util.ArrayList<>();
+            root.findViewsWithText(retry, "重新连接", View.FIND_VIEWS_WITH_TEXT);
+            retry.removeIf(view -> !(view instanceof android.widget.Button));
+            assertEquals(1, retry.size());
+            assertTrue(retry.get(0).isShown());
+            assertEquals(MISSING, fixture.vault.status(ARD));
+            assertFalse(ports[1].getReceivedMessages().stream().anyMatch(m -> m.startsWith("credential:")));
+            retry.get(0).performClick();
+            assertNotSame(transport, ReflectionHelpers.getField(owner.get(), "transport"));
+            owner.close();
+            owner = null;
+        }
+    }
+
+    private void inputSession(boolean control) {
+        open(control);
+        fixture.seed(VNC);
+        send("credential-request:VNC");
+        fixture.confirm();
+        flushResponse();
+        send("credential-accepted:" + attempt());
+        send("live");
+    }
+
+    private void packet(String type, int epoch, int... values) {
+        byte[] bytes = new byte[values.length];
+        for (int i = 0; i < values.length; i++) bytes[i] = (byte) values[i];
+        send(type + ":" + epoch + ":" + android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP));
+    }
+
+    @Test public void pausedWriterDropsAndWipesQueuedKeysAndPointerButPreservesProtocolAndReleases() throws Exception {
+        inputSession(true);
+        java.util.Queue<?> frames = ReflectionHelpers.getField(transport, "outgoing");
+        packet("input", 1, 4,1,0,0,0,0,0,97);
+        packet("input", 1, 5,1,0,7,0,8);
+        assertEquals(2, frames.size());
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        transport.writeNext(output);
+        transport.writeNext(output);
+        output.reset();
+
+        packet("protocol", 1, 3,1,0,0,0,0,0,42,0,38);
+        ProofOutput blocked = new ProofOutput(false);
+        FutureTask<Void> writer = new FutureTask<>(() -> { transport.writeNext(blocked); return null; });
+        new Thread(writer).start();
+        try {
+            assertTrue(blocked.blocked.await(5, TimeUnit.SECONDS));
+            packet("input", 1, 4,1,0,0,0,0,0,98);
+            packet("input", 1, 5,1,0,8,0,10);
+            assertEquals(2, frames.size());
+            Object[] pending = frames.toArray();
+            byte[] key = ReflectionHelpers.getField(pending[0], "bytes");
+            byte[] drag = ReflectionHelpers.getField(pending[1], "bytes");
+            owner.pause();
+            assertTrue(frames.isEmpty());
+            assertArrayEquals(new byte[8], key);
+            assertArrayEquals(new byte[6], drag);
+            packet("input", 1, 4,1,0,0,0,0,0,100);
+            packet("input", 2, 5,0,0,99,0,100);
+            packet("release", 2, 4,0,0,0,0,0,0,97);
+            packet("release", 2, 5,0,0,8,0,10);
+            packet("protocol", 2, 3,1,0,0,0,0,0,42,0,38);
+            owner.resume();
+            packet("input", 1, 4,1,0,0,0,0,0,101);
+            assertEquals(3, frames.size());
+        } finally { blocked.release.countDown(); }
+        writer.get(5, TimeUnit.SECONDS);
+        while (!frames.isEmpty()) transport.writeNext(output);
+        assertArrayEquals(new byte[]{4,0,0,0,0,0,0,97, 5,0,0,7,0,8, 3,1,0,0,0,0,0,42,0,38}, output.toByteArray());
+    }
+
+    @Test public void viewOnlyAndPausedInputCannotBeDisguisedAsProtocolOrRelease() {
+        inputSession(false);
+        packet("input", 1, 4,1,0,0,0,0,0,97);
+        packet("release", 1, 5,1,0,7,0,8);
+        packet("protocol", 1, 255,0,0,1,0,0,0,97,0,0,0,1);
         java.util.Queue<?> frames = ReflectionHelpers.getField(transport, "outgoing");
         assertTrue(frames.isEmpty());
     }

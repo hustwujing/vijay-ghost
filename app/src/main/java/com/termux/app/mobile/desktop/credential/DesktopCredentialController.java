@@ -220,14 +220,15 @@ public final class DesktopCredentialController implements AutoCloseable {
         return false;
     }
 
-    public void authenticationSucceeded(DesktopCredentialScope target, DesktopCredentialLease lease,
+    /** True only if this controller consumed this attempt's verified result. */
+    public boolean authenticationSucceeded(DesktopCredentialScope target, DesktopCredentialLease lease,
                                         boolean saveRequested) {
-        if (!verifying(target, lease)) return;
+        if (!verifying(target, lease)) return false;
         try {
             if (entered && save && saveRequested) {
                 char[] verified;
                 try { verified = lease.copy(); }
-                catch (IllegalStateException revoked) { return; }
+                catch (IllegalStateException revoked) { return false; }
                 io.execute(() -> {
                     try {
                         if (!vault.saveVerified(scope, verified, snapshot)) report(Failure.STORAGE);
@@ -238,13 +239,14 @@ public final class DesktopCredentialController implements AutoCloseable {
                     }
                 });
             }
+            return true;
         } finally {
             close();
         }
     }
 
-    public void authenticationRejected(DesktopCredentialScope target, DesktopCredentialLease lease) {
-        if (!verifying(target, lease)) return;
+    public boolean authenticationRejected(DesktopCredentialScope target, DesktopCredentialLease lease) {
+        if (!verifying(target, lease)) return false;
         close();
         if (!entered && snapshot.status == VALID) io.execute(() -> {
             try {
@@ -253,6 +255,7 @@ public final class DesktopCredentialController implements AutoCloseable {
                 report(Failure.STORAGE);
             }
         });
+        return true;
     }
 
     private void report(Failure failure) {
