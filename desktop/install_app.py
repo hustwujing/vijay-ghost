@@ -129,6 +129,23 @@ def inode(path):
     return path.lstat().st_ino if os.path.lexists(path) else None
 
 
+def inventory(path):
+    tree(path)
+    return {str(p.relative_to(path)): inode(p) for p in [path, *path.rglob("*")]}
+
+
+def audit(tx, records):
+    # A partial transaction may have moved entries out, never added unknown entries.
+    allowed = {".": records["root"], "journal": records["journal"],
+               ".local": records["local"], ".local/bin": records["bin"]}
+    for name, item in records["moves"].items():
+        for base, snapshot in ((name, item["old"]), ("failed-" + name, item["new"]),
+                               (item["stage"], item["new"])):
+            for relative, number in snapshot.items():
+                allowed[str(Path(base) / relative)] = number
+    require(inventory(tx).items() <= allowed.items(), "Recovery contents changed")
+
+
 def recover(tx, targets):
     if not inode(tx):
         return
@@ -137,19 +154,25 @@ def recover(tx, targets):
     journal = tx / "journal"
     require(journal.is_file(), "Unknown recovery directory")
     records = json.loads(journal.read_bytes())
-    require(set(records) == {b for _, b in targets}, "Unknown recovery journal")
+    require(set(records["moves"]) == {b for _, b in targets}, "Unknown recovery journal")
+    audit(tx, records)
     for target, backup in targets:
-        old, new = records[backup]
+        item = records["moves"][backup]
+        old, new = item["old"].get("."), item["new"]["."]
+        failed = tx / ("failed-" + backup)
         saved = tx / backup
         require(type(new) is int and new > 0, "Invalid recovery entry")
         if inode(target) == new:
-            tree(target)
-            require(not inode(tx / ("failed-" + backup)), "Recovery conflict")
-            rename_exclusive(target, tx / ("failed-" + backup))
+            require(inventory(target) == item["new"], "Changed recovery source")
+            rename_exclusive(target, failed)
+            require(inventory(failed) == item["new"], "Recovery source replaced")
         if inode(saved):
             require(inode(saved) == old and inode(target) is None, "Recovery conflict")
+            require(inventory(saved) == item["old"], "Changed backup")
             rename_exclusive(saved, target)
+            require(inventory(target) == item["old"], "Backup replaced")
         require(inode(target) == old, "Recovery destination changed")
+    audit(tx, records)
     shutil.rmtree(tx)
 
 
@@ -187,8 +210,14 @@ def install(home, source, pin):
                            env=dict(HOME=str(staging), PATH="/usr/bin:/bin"), check=True)
             prior = check_permissions(app) if previous is not None else None
             staged = [new, staging / ".local/bin/vijay-desktop"]
-            journal = {b: [old[b], inode(s)] for (_, b), s in zip(targets, staged)}
-            (staging / "journal").write_text(json.dumps(journal))
+            moves = {b: dict(old=inventory(p) if old[b] else {}, new=inventory(s),
+                             stage=str(s.relative_to(staging)))
+                     for (p, b), s in zip(targets, staged)}
+            journal = staging / "journal"
+            journal.touch()
+            records = dict(moves=moves, root=inode(staging), journal=inode(journal),
+                           local=inode(staging / ".local"), bin=inode(staging / ".local/bin"))
+            journal.write_text(json.dumps(records))
             rename_exclusive(staging, tx)
         try:
             staged = [tx / "candidate.app", tx / ".local/bin/vijay-desktop"]
@@ -198,7 +227,13 @@ def install(home, source, pin):
                     rename_exclusive(target, tx / backup)
                     require(inode(tx / backup) == old[backup], "Backup changed")
                 rename_exclusive(candidate, target)
+                require(inventory(target) == moves[backup]["new"], "Candidate changed")
             probe(app, prior)
+            audit(tx, records)
+            for target, backup in targets:
+                require(inventory(target) == moves[backup]["new"], "Installed files changed")
+                if old[backup]:
+                    require(inventory(tx / backup) == moves[backup]["old"], "Backup changed")
             # Atomic commit point. A crash during cleanup cannot trigger partial rollback.
             with tempfile.TemporaryDirectory(dir=apps) as cleanup:
                 rename_exclusive(tx, Path(cleanup) / "committed")

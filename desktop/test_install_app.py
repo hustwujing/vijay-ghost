@@ -140,6 +140,36 @@ class Install(unittest.TestCase):
         self.plist("9")
         self.rollback()
 
+    def test_replaced_recovery_source(self):
+        move = installer.rename_exclusive
+        failed = self.tx / "failed-previous-launcher"
+
+        def race(source, destination):
+            if destination == failed:
+                source.rename(self.home / "displaced")
+                source.write_text("unrelated")
+            move(source, destination)
+
+        self.failed = "runtime"
+        with patch.object(installer, "rename_exclusive", race):
+            with self.assertRaises(ValueError):
+                self.install()
+        for _ in range(2):
+            self.assertEqual(failed.read_text(), "unrelated")
+            self.assertEqual((self.tx / "previous-launcher").read_text(), self.old)
+            with self.assertRaises(ValueError):
+                self.install()
+
+    def test_unknown_recovery_file(self):
+        with patch.object(installer, "probe", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.install()
+        extra = self.tx / "previous.app/unrelated"
+        extra.write_text("preserve")
+        with self.assertRaises(ValueError):
+            self.install()
+        self.assertEqual(extra.read_text(), "preserve")
+
     def test_success(self):
         self.install()
         self.assertTrue(self.observed)
