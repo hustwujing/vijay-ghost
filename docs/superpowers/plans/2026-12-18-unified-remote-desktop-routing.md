@@ -84,11 +84,13 @@ git commit -m "feat: probe and select remote desktop transport"
 **Interfaces:**
 - `RemoteDesktopTransport` exposes `View view()`, `start(Listener)`, `setInputEnabled(boolean)`, `clearInputState()`, and `close()`.
 - `Listener` emits allowlisted `CONNECTING`, `AUTH_REQUIRED`, `AUTHENTICATED`, `DESKTOP_READY`, `FIRST_FRAME`, `LIVE`, `FAILED`, `CLOSED` events tagged with a monotonically increasing generation.
-- Old Activities become thin compatibility launchers for one release, forwarding intents to `RemoteDesktopActivity`.
+- Old Activities are removed as manifest entry points after their logic is extracted; this unpublished build keeps no forwarding compatibility layer.
 
 - [ ] **Step 1: Write failing fake-transport Activity tests**
 
 Assert one root Activity, one visible transport, generation filtering, exactly-once close, secure-window flag, lifecycle cleanup, no saved credential state, and rotation does not duplicate transport start or input.
+
+Also assert credential request generation is captured synchronously before worker enqueue, and each outbound WebRTC/VNC credential write revalidates a revocable repository attempt token so machine edits and phone device-key reset invalidate already delivered attempts.
 
 - [ ] **Step 2: Run and verify failure**
 
