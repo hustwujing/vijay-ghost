@@ -226,6 +226,10 @@ final class DesktopProgress extends ScrollView {
             case SCREEN_PERMISSION_REVOKED:
                 advice = "请在 Mac 系统设置中为远程桌面客户端授予录屏权限。";
                 break;
+            case ACCESSIBILITY_PERMISSION_REVOKED:
+                advice = "要控制 Mac，请在 Mac 系统设置中为远程桌面客户端授予辅助功能权限。也可以改为仅查看。";
+                recovery = Recovery.VIEW_ONLY;
+                break;
             case CAPTURE_START_FAILED:
                 advice = "Mac 无法启动屏幕采集，请重启 Mac 客户端后重试。";
                 recovery = Recovery.RETRY;

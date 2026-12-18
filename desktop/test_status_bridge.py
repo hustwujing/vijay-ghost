@@ -13,6 +13,8 @@ async def run():
     assert wire.getvalue() == "VG-STATUS 1 AUTHENTICATED\nVG-STATUS 1 DEVICE_ENROLLED\n"
     assert await reader.read() == b"frame"
     for header, expected in [(b"VG-ERROR 1 KEYCHAIN_LOCKED\n", "VG-ERROR 1 KEYCHAIN_LOCKED\n"),
+                             (b"VG-ERROR 1 ACCESSIBILITY_PERMISSION_REVOKED\n",
+                              "VG-ERROR 1 ACCESSIBILITY_PERMISSION_REVOKED\n"),
                              (b"VG-ERROR 1 PRIVATE_DETAIL\n", "VG-UPDATE-REQUIRED\n"),
                              (b"VG-STATUS 2 AUTHENTICATED\n", "VG-UPDATE-REQUIRED\n"),
                              (b"VG-UPDATE-REQUIRED\n", "VG-UPDATE-REQUIRED\n"),

@@ -26,6 +26,18 @@ public class DesktopProgressTest {
         }
     }
 
+    @Test public void missingAccessibilityOffersViewOnlyAndNamesTheRequiredPermission() {
+        try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
+            DesktopProgress progress = new DesktopProgress(controller.get(), true);
+            progress.failure(controller.get(), DesktopStatusProtocol.Failure.ACCESSIBILITY_PERMISSION_REVOKED);
+            ViewGroup column = (ViewGroup) progress.getChildAt(0);
+            TextView detail = (TextView) column.getChildAt(3);
+            assertTrue(detail.getText().toString().contains("辅助功能"));
+            ViewGroup actions = (ViewGroup) column.getChildAt(5);
+            assertEquals("改为仅查看", ((TextView) actions.getChildAt(1)).getText().toString());
+        }
+    }
+
     @Test public void firstFrameCompletesTheLastRow() {
         try (ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup()) {
             DesktopProgress progress = new DesktopProgress(controller.get(), false);

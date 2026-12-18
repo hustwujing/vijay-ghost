@@ -34,6 +34,7 @@ public class DesktopStatusProtocolTest {
         assertFailure("LID_CLOSED_NO_DISPLAY", Failure.LID_CLOSED_NO_DISPLAY);
         assertFailure("DISPLAY_UNAVAILABLE", Failure.DISPLAY_UNAVAILABLE);
         assertFailure("SCREEN_PERMISSION_REVOKED", Failure.SCREEN_PERMISSION_REVOKED);
+        assertFailure("ACCESSIBILITY_PERMISSION_REVOKED", Failure.ACCESSIBILITY_PERMISSION_REVOKED);
         assertFailure("CAPTURE_START_FAILED", Failure.CAPTURE_START_FAILED);
         assertFailure("RUNTIME_UNAVAILABLE", Failure.RUNTIME_UNAVAILABLE);
         assertFailure("ICE_DIRECT_FAILED", Failure.ICE_DIRECT_FAILED);

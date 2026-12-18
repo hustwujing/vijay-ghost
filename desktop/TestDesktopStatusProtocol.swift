@@ -37,6 +37,7 @@
             (.lidClosedNoDisplay, "LID_CLOSED_NO_DISPLAY"),
             (.displayUnavailable, "DISPLAY_UNAVAILABLE"),
             (.screenPermissionRevoked, "SCREEN_PERMISSION_REVOKED"),
+            (.accessibilityPermissionRevoked, "ACCESSIBILITY_PERMISSION_REVOKED"),
             (.captureStartFailed, "CAPTURE_START_FAILED"),
             (.runtimeUnavailable, "RUNTIME_UNAVAILABLE"),
             (.iceDirectFailed, "ICE_DIRECT_FAILED"),

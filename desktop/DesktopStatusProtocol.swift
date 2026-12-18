@@ -19,6 +19,7 @@ enum DesktopFailure: String {
     case lidClosedNoDisplay = "LID_CLOSED_NO_DISPLAY"
     case displayUnavailable = "DISPLAY_UNAVAILABLE"
     case screenPermissionRevoked = "SCREEN_PERMISSION_REVOKED"
+    case accessibilityPermissionRevoked = "ACCESSIBILITY_PERMISSION_REVOKED"
     case captureStartFailed = "CAPTURE_START_FAILED"
     case runtimeUnavailable = "RUNTIME_UNAVAILABLE"
     case iceDirectFailed = "ICE_DIRECT_FAILED"
