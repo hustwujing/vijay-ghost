@@ -133,10 +133,41 @@ PIPE = asyncio.subprocess.PIPE
 DIMENSIONS_TIMEOUT = 115
 
 
+class Quality:
+    profiles = ((640, 10, 400_000), (1024, 20, 850_000), (1440, 30, 1_500_000))
+
+    def __init__(self):
+        self.level = 1
+        self.good = self.bad = 0
+        self.last = self.report = None
+
+    @property
+    def limits(self):
+        return self.profiles[self.level]
+
+    def observe(self, now, report, rtt, loss, active):
+        # aiortc keeps the last receiver report between RTCP packets.
+        if report is None or not active or (self.last is not None and now - self.last > 2.5):
+            self.good = self.bad = 0
+        if report is None or (self.report is not None and report <= self.report):
+            return
+        self.last, self.report = now, report
+        if not active or rtt is None or loss is None or not (0 <= rtt and 0 <= loss <= 1):
+            self.good = self.bad = 0
+            return
+        self.bad = self.bad + 1 if rtt >= .25 or loss >= .05 else 0
+        self.good = self.good + 1 if rtt <= .12 and loss <= .01 else 0
+        if self.bad >= 2 or self.good >= 5:
+            self.level = max(0, min(2, self.level + (1 if self.good else -1)))
+            self.good = self.bad = 0
+
+
 class Screen(VideoStreamTrack):
     def __init__(self, reader, wire):
         super().__init__()
         self.reader, self.wire = reader, wire
+        self.quality = Quality()
+        self.updates = 0
         self.width = self.height = self.size = None
         self.ready = asyncio.Event()
         self.latest = None
@@ -144,8 +175,8 @@ class Screen(VideoStreamTrack):
 
     def configure(self, width, height):
         self.width, self.height = width, height
-        scale = min(1, 1024 / max(width, height))
-        self.size = (round(width * scale / 2) * 2, round(height * scale / 2) * 2)
+        scale = min(1, self.quality.limits[0] / max(width, height))
+        self.size = (max(2, round(width * scale / 2) * 2), max(2, round(height * scale / 2) * 2))
         self.scaler = av.video.reformatter.VideoReformatter()
 
     async def read(self):
@@ -178,13 +209,14 @@ class Screen(VideoStreamTrack):
             self.started = loop.time()
         else:
             # A slow encoder must never accumulate a queue of stale desktop frames.
-            await asyncio.sleep(max(0, self.last_sent + 1 / 20 - loop.time()))
+            await asyncio.sleep(max(0, self.last_sent + 1 / self.quality.limits[1] - loop.time()))
             if not self.ready.is_set():
                 try:
                     await asyncio.wait_for(self.ready.wait(), timeout=0.45)
                 except asyncio.TimeoutError:
                     pass  # Two refresh frames/s when ScreenCaptureKit stops delivering.
         self.last_sent = loop.time()
+        self.updates += int(self.ready.is_set())
         self.ready.clear()
         raw = self.latest
         pts = round((self.last_sent - self.started) * 90000)
@@ -241,8 +273,8 @@ def dimensions(header):
     match = re.fullmatch(rb"\[([1-9][0-9]{0,3}),([1-9][0-9]{0,3})\]\n", header)
     if match:
         width, height = map(int, match.groups())
-        # Swift emits even dimensions, with a 4 MiB maximum BGRA payload.
-        if width <= 1024 and height <= 1024 and not (width % 2 or height % 2):
+        # Swift emits even dimensions, with at most 8,294,400 BGRA bytes.
+        if width <= 1440 and height <= 1440 and not (width % 2 or height % 2):
             return width, height
     raise CaptureProtocolError("无效的采集帧尺寸。")
 
@@ -314,7 +346,7 @@ async def wait_for_end(tasks):
         task.result()
 
 
-async def send_stats(pc, capture):
+async def send_stats(pc, capture, track=None):
     """Report measured outgoing payload kbps and RTCP round-trip time."""
     loop = asyncio.get_running_loop()
     before, previous = loop.time(), 0
@@ -325,9 +357,20 @@ async def send_stats(pc, capture):
             continue
         stats = (await pc.getStats()).values()
         sent = sum(r.bytesSent for r in stats if r.type == "outbound-rtp" and r.kind == "video")
-        rtt = next((r.roundTripTime for r in stats if r.type == "remote-inbound-rtp"
-                    and r.kind == "video" and r.roundTripTime is not None), None)
+        remote = next((r for r in stats if r.type == "remote-inbound-rtp"
+                       and r.kind == "video"), None)
         now = loop.time()
+        rtt = remote.roundTripTime if remote else None
+        if track is not None:
+            quality = track.quality
+            old = quality.level
+            quality.observe(now, remote.timestamp if remote else None, rtt,
+                            remote.fractionLost if remote else None, track.updates >= 3)
+            track.updates = 0
+            if quality.level != old:
+                vpx.MAX_BITRATE = quality.limits[2]
+                if track.width:
+                    track.configure(track.width, track.height)
         data = dict(kind="stats", payloadBytes=max(0, sent-previous), x=(sent-previous)*8/1000/(now-before),
                     y=-1 if rtt is None else 1000*rtt)
         previous, before = sent, now
@@ -411,17 +454,17 @@ async def main(args):
             track = Screen(reader, wire=sys.__stdout__)
             frame_reader = asyncio.create_task(track.read())
             tasks.append(frame_reader)
-            tasks.append(asyncio.create_task(send_stats(pc, capture)))
+            tasks.append(asyncio.create_task(send_stats(pc, capture, track)))
         sender = pc.addTrack(track)
         if not args.demo:
             # aiortc 1.17.2 uses this process-wide ceiling when applying receiver feedback.
             # Each share runs in its own process. Keep RTX available for retransmissions.
-            vpx.MAX_BITRATE = 850_000
+            vpx.MAX_BITRATE = track.quality.limits[2]
             codecs = sender.getCapabilities("video").codecs
             pc.getTransceivers()[0].setCodecPreferences([
                 c for c in codecs if c.mimeType.lower() in ("video/vp8", "video/rtx")
             ])
-            print("发送尺寸", track.size or "随主屏调整", "20 fps / 850 kbps", flush=True)
+            print("发送尺寸", track.size or "随主屏调整", "自适应", flush=True)
         channel = pc.createDataChannel("desktop")
 
         if args.control and capture is not None:

@@ -42,3 +42,31 @@ async def run():
 
 
 asyncio.run(run())
+
+from share import Quality
+
+def test_quality():
+    q = Quality()
+    assert q.limits == (1024, 20, 850000)
+    for i in range(12):
+        q.observe(i, i, .03, 0, active=False)
+    assert q.level == 1
+    for i in range(12, 24):
+        q.observe(i, i, .03 if i%2 else .4, 0, True)
+    q.observe(24, 24, .4, 0, True)
+    q.observe(25, 24, .4, 0, True)
+    q.observe(30, 30, .4, 0, True)
+    assert q.level == 1
+    q.observe(31, 31, .03, .1, True)
+    assert q.limits == (640, 10, 400000)
+    for i in range(32, 36):
+        q.observe(i, i, .03, 0, True)
+    q.observe(36, 36, None, 0, True)
+    q.observe(37, 37, .03, 0, True)
+    assert q.level == 0
+    for i in range(38, 47):
+        q.observe(i, i, .03, 0, True)
+    assert q.limits == (1440, 30, 1500000)
+    assert Quality().level == 1
+
+test_quality()

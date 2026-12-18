@@ -291,19 +291,45 @@ pc.ondatachannel=e=>{
   channel=e.channel;
   channel.onopen=reportPlaying;
   reportPlaying();
+  let latency, lastPing=0, fps, previous, sampling=false;
+  function renderStats(){
+    const size=video.videoWidth ? video.videoWidth+'×'+video.videoHeight : '等待画面';
+    const delay=performance.now()-lastPing<3000 ? latency : undefined;
+    $('#stats').textContent=size+' · '+(fps??'—')+' fps · 往返 '+(delay??'—')+' ms';
+  }
+  async function sampleVideo(){
+    if(sampling)return;
+    sampling=true;
+    try{
+      const stats=await pc.getStats();
+      fps=undefined;
+      stats.forEach(r=>{
+        if(r.type!=='inbound-rtp'||r.kind!=='video')return;
+        const dt=r.timestamp-previous?.timestamp;
+        if(previous?.id===r.id && dt>0 && dt<3000 && r.framesReceived>=previous.framesReceived)
+          fps=Math.round(1000*(r.framesReceived-previous.framesReceived)/dt);
+        previous=r;
+      });
+    }catch{fps=undefined}
+    finally{sampling=false;renderStats()}
+  }
   channel.onmessage=m=>{
     if(typeof m.data!=='string')return;
     if(m.data.startsWith('clip:')){
       if(config.embedded && config.control && reported && !paused && !ended &&
          !iceFailed && m.data.length<=3010)post({type:'clipboard',value:m.data.slice(5)});
-    }else if(m.data.startsWith('ping:'))
-      $('#stats').textContent=Math.round(performance.now()-Number(m.data.slice(5)))+' ms';
+    }else if(m.data.startsWith('ping:')){
+      lastPing=performance.now();
+      latency=Math.round(lastPing-Number(m.data.slice(5)));
+      renderStats();
+    }
   };
   setTimeout(()=>{if(channel.readyState==='open' && video.getVideoPlaybackQuality)
     channel.send('frames:'+video.getVideoPlaybackQuality().totalVideoFrames)},5000);
   let nextCounts=performance.now()+5000;
   timer=setInterval(()=>{
     if(channel.readyState!=='open')return;
+    sampleVideo();
     channel.send('ping:'+performance.now());
     if(config.embedded && performance.now()>=nextCounts && (taps || keys || scrolls)){
       nextCounts=performance.now()+5000;

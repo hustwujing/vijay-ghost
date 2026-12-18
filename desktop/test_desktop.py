@@ -20,7 +20,7 @@ with sync_playwright() as pw:
         assert page.request.post(url, data='{"type":"stop"}', headers={"Origin":"https://example.org"}).status == 403
         page.goto(url)
         page.wait_for_function("document.querySelector('video').currentTime > 1", timeout=15000)
-        page.wait_for_function("document.querySelector('small').textContent.endsWith(' ms')", timeout=5000)
+        page.wait_for_function(r"/\d+×\d+ · [1-9]\d* fps · 往返 \d+ ms/.test(document.querySelector('#stats').textContent)", timeout=5000)
         assert page.locator("#keyboard").is_hidden()
         assert page.request.get(url).status == 404
         print(page.locator("video").evaluate("v=>[v.videoWidth,v.videoHeight,v.getVideoPlaybackQuality().totalVideoFrames]"),page.locator("small").inner_text())
@@ -72,7 +72,7 @@ with sync_playwright() as pw:
         assert "playing" not in signals
         assert not page.evaluate("desktopInput('resume-input',false)")
         page.evaluate("releaseFrame()")
-        page.wait_for_function("document.querySelector('small').textContent.endsWith(' ms')",timeout=10000)
+        page.wait_for_function(r"/\d+×\d+ · [1-9]\d* fps · 往返 \d+ ms/.test(document.querySelector('#stats').textContent)",timeout=10000)
         page.evaluate("""() => {
           window.messages=[];
           const send = RTCDataChannel.prototype.send;

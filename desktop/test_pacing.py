@@ -52,7 +52,7 @@ async def test_wire_frames():
 
     for bad in [b"VG-ERROR 1 PRIVATE_DETAIL\n", b"VG-STATUS 1 POWER_WAKING\n",
                 b"[]\n", b"[0,2]\n", b"[-2,2]\n", b"[2,3.5]\n", b"[2,true]\n",
-                b"[99999999,2]\n", b"[4096,4096]\n", b"x" * 258]:
+                b"[99999999,2]\n", b"[4096,4096]\n", b"[1442,2]\n", b"[2,1442]\n", b"x" * 258]:
         reader = asyncio.StreamReader()
         reader.feed_data(bad)
         wire = io.StringIO()
@@ -66,3 +66,13 @@ async def test_wire_frames():
 
 
 asyncio.run(test_wire_frames())
+
+from share import dimensions
+assert dimensions(b"[1440,1440]\n") == (1440,1440)
+for level, edge in enumerate((640,1024,1440)):
+    track = Screen(None, wire=io.StringIO())
+    track.quality.level = level
+    track.configure(900,1440)
+    assert track.size == (edge*5//8,edge)
+    track.configure(320,180)
+    assert track.size == (320,180)

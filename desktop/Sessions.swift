@@ -437,10 +437,10 @@ struct CaptureStartError: Error {
         let id = display.displayID
         let bounds = CGDisplayBounds(id)
         let cfg = SCStreamConfiguration()
-        let scale = min(1.0,1024.0 / Double(max(display.width,display.height)))
+        let scale = min(1.0,1440.0 / Double(max(display.width,display.height)))
         cfg.width = Int((Double(display.width)*scale/2).rounded())*2
         cfg.height = Int((Double(display.height)*scale/2).rounded())*2
-        cfg.minimumFrameInterval = CMTime(value:1,timescale:20)
+        cfg.minimumFrameInterval = CMTime(value:1,timescale:30)
         cfg.queueDepth = 3
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
         cfg.showsCursor = true
