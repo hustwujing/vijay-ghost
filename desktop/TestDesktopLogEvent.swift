@@ -9,7 +9,8 @@ import Foundation
     static let salt = Data(0..<32)
     static let tag = "dc6c0360f403a59f"
 
-    static func main() {
+    static func main() throws {
+        try testWireTokens()
         let base = Log(timeMs: 1704067200007, monoMs: 42, level: .info, component: .webrtc,
                        event: .stats, sessionId: session)
         let full = Log(timeMs: 1704067200007, monoMs: 42, level: .info, component: .webrtc,
@@ -27,7 +28,83 @@ import Foundation
         testNumbers()
         testTag()
         testPrivacy()
+        testEventFields()
         print(first + second, terminator: "")
+    }
+
+    static func testWireTokens() throws {
+        func tokens<T: CaseIterable & RawRepresentable>(_ type: T.Type) -> String where T.RawValue == String {
+            "\(type) " + type.allCases.map(\.rawValue).joined(separator: " ") + "\n"
+        }
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("DesktopLogV1.txt")
+        let expected = try String(contentsOf: fixture, encoding: .ascii)
+        let actual = tokens(Log.Level.self) + tokens(Log.Component.self) + tokens(Log.Event.self)
+            + tokens(Log.Stage.self) + tokens(Log.Outcome.self) + tokens(Log.Code.self)
+        precondition(actual == expected, "Desktop log enums differ from shared v1 fixture")
+    }
+
+    static func testEventFields() {
+        func accepts(_ component: Log.Component, _ event: Log.Event, stage: Log.Stage? = nil,
+                     outcome: Log.Outcome? = nil, code: Log.Code? = nil, duration: Int64? = nil,
+                     incoming: Int64? = nil, outgoing: Int64? = nil, frames: Int64? = nil,
+                     width: Int64? = nil, height: Int64? = nil, count: Int64? = nil) -> Bool {
+            Policy.encode(Log(timeMs: 0, monoMs: 0, level: .info, component: component, event: event,
+                              sessionId: session, targetTag: tag, stage: stage, outcome: outcome, code: code,
+                              durationMs: duration, bytesIn: incoming, bytesOut: outgoing, frames: frames,
+                              width: width, height: height, count: count)) != nil
+        }
+
+        for event in [Log.Event.offer, .answer, .candidate] {
+            precondition(accepts(.bridge, event, outcome: .success, duration: 12, incoming: 123, count: 4))
+            precondition(accepts(.bridge, event, outgoing: 0))
+            precondition(!accepts(.bridge, event))
+            precondition(!accepts(.input, event, incoming: 1))
+            precondition(!accepts(.bridge, event, incoming: 1, outgoing: 1))
+            precondition(!accepts(.bridge, event, stage: .connected, incoming: 1))
+            precondition(!accepts(.bridge, event, code: .passwordRejected, incoming: 1))
+            precondition(!accepts(.bridge, event, incoming: 1, frames: 1))
+            precondition(!accepts(.bridge, event, incoming: 1, width: 1))
+            precondition(!accepts(.bridge, event, incoming: 1, height: 1))
+        }
+        precondition(!accepts(.bridge, .stats, frames: 1))
+
+        for event in [Log.Event.tapCount, .keyCount, .scrollCount] {
+            precondition(accepts(.input, event, count: 0))
+            precondition(!accepts(.input, event))
+            precondition(!accepts(.bridge, event, count: 3))
+            precondition(!accepts(.input, event, width: 42, count: 3))
+            precondition(!accepts(.input, event, height: 51, count: 3))
+            precondition(!accepts(.input, event, frames: 1, count: 3))
+            precondition(!accepts(.input, event, incoming: 3, count: 3))
+            precondition(!accepts(.input, event, outgoing: 3, count: 3))
+            precondition(!accepts(.input, event, duration: 1, count: 3))
+            precondition(!accepts(.input, event, stage: .connected, count: 3))
+            precondition(!accepts(.input, event, outcome: .success, count: 3))
+            precondition(!accepts(.input, event, code: .controllerBusy, count: 3))
+        }
+        precondition(!accepts(.input, .stats, width: 1))
+        precondition(!accepts(.input, .firstFrame, height: 1))
+        precondition(!accepts(.input, .status, duration: 1))
+
+        for event in [Log.Event.start, .ready, .end, .route, .status, .credentialSaved, .credentialManual,
+                      .authentication, .proof, .trustRead, .trustWrite, .powerAssertion, .classification,
+                      .rebuild, .stop, .fallback, .handoff, .disconnect] {
+            precondition(accepts(.session, event, stage: .authenticating, outcome: .failure,
+                                 code: .passwordRejected, duration: 1))
+            precondition(!accepts(.session, event, incoming: 1))
+            precondition(!accepts(.session, event, outgoing: 1))
+            precondition(!accepts(.session, event, frames: 1))
+            precondition(!accepts(.session, event, width: 1))
+            precondition(!accepts(.session, event, height: 1))
+            precondition(!accepts(.session, event, count: 1))
+        }
+        precondition(accepts(.vnc, .firstFrame, duration: 4, width: 640, height: 480))
+        precondition(!accepts(.vnc, .firstFrame, incoming: 1))
+        precondition(!accepts(.vnc, .firstFrame, outgoing: 1))
+        precondition(!accepts(.vnc, .firstFrame, frames: 1))
+        precondition(!accepts(.vnc, .firstFrame, count: 1))
+        precondition(accepts(.webrtc, .stats, incoming: 5, outgoing: 9))
+        precondition(accepts(.capture, .stats, frames: 12, width: 640, height: 480))
     }
 
     static func testNumbers() {
@@ -89,7 +166,10 @@ import Foundation
         for secret in ["password=p@55w0rd", "v=0\r\no=- 172...", "a=ice-ufrag:private",
                        "candidate:1 1 udp 50 10.1.2.3 1234 typ host", "user@secret.example", "192.168.2.31",
                        "INFO\n{}", "typed 你好", #"{"key":"ArrowLeft"}"#, "TOTP=981377",
-                       "-----BEGIN PRIVATE KEY-----", "clipboard-text", "UNKNOWN"] {
+                       "-----BEGIN PRIVATE KEY-----", "clipboard-text", "UNKNOWN",
+                       "SHA256:XU7Vx6Z7N4QQ1hGCRR8788rL0qr/8r6gJONLhWCPfrU", "private-user", "desk.local",
+                       "10.1.2.3:5900", "ssh: Permission denied", "pixel=#deadbeef", "x=234,y=56",
+                       "file-content=private", "NSOSStatusErrorDomain -25300"] {
             rejectIdentifiers(secret)
             precondition(Log.Level(rawValue: secret) == nil && Log.Component(rawValue: secret) == nil)
             precondition(Log.Event(rawValue: secret) == nil && Log.Stage(rawValue: secret) == nil)

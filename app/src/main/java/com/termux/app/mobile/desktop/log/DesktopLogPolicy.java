@@ -52,11 +52,41 @@ public final class DesktopLogPolicy {
         return value != null && (value < 1 || value > 65535);
     }
 
+    // targetTag is common correlation metadata. All other optional fields depend on the event.
+    private static boolean allowsFields(DesktopLogEvent e) {
+        boolean media = e.component == DesktopLogEvent.Component.VNC
+            || e.component == DesktopLogEvent.Component.WEBRTC || e.component == DesktopLogEvent.Component.CAPTURE;
+        boolean noBytes = e.bytesIn == null && e.bytesOut == null;
+        boolean noDimensions = e.width == null && e.height == null;
+        switch (e.event) {
+            case TAP_COUNT: case KEY_COUNT: case SCROLL_COUNT:
+                return e.component == DesktopLogEvent.Component.INPUT && e.count != null
+                    && noBytes && noDimensions && e.frames == null && e.durationMs == null
+                    && e.stage == null && e.outcome == null && e.code == null;
+            case OFFER: case ANSWER: case CANDIDATE:
+                // One directional byte length, optional sequence (count), duration and outcome.
+                return e.component == DesktopLogEvent.Component.BRIDGE && (e.bytesIn == null) != (e.bytesOut == null)
+                    && noDimensions && e.frames == null && e.stage == null && e.code == null;
+            case STATS:
+                return media;
+            case FIRST_FRAME:
+                return media && noBytes && e.frames == null && e.count == null;
+            case START: case READY: case END: case ROUTE: case STATUS:
+            case CREDENTIAL_SAVED: case CREDENTIAL_MANUAL: case AUTHENTICATION: case PROOF:
+            case TRUST_READ: case TRUST_WRITE: case POWER_ASSERTION: case CLASSIFICATION:
+            case REBUILD: case STOP: case FALLBACK: case HANDOFF: case DISCONNECT:
+                return e.component != DesktopLogEvent.Component.INPUT
+                    && noBytes && noDimensions && e.frames == null && e.count == null;
+            default:
+                return false;
+        }
+    }
+
     public static String encode(DesktopLogEvent e) {
         // Restrict time to the Unix epoch through the last four-digit UTC year.
         if (e == null || e.timeMs < 0 || e.timeMs > 253402300799999L || e.monoMs < 0
             || e.level == null || e.component == null || e.event == null || !isSessionId(e.sessionId)
-            || (e.targetTag != null && !TAG.matcher(e.targetTag).matches())
+            || !allowsFields(e) || (e.targetTag != null && !TAG.matcher(e.targetTag).matches())
             || negative(e.durationMs) || negative(e.bytesIn) || negative(e.bytesOut) || negative(e.frames)
             || negative(e.count) || invalidDimension(e.width) || invalidDimension(e.height)) return null;
 

@@ -2,8 +2,14 @@ package com.termux.app.mobile.desktop.log;
 
 import org.junit.Test;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Arrays;
 import java.util.Locale;
+import java.util.stream.Collectors;
 
 import static com.termux.app.mobile.desktop.log.DesktopLogEvent.*;
 import static com.termux.app.mobile.desktop.log.DesktopLogPolicy.*;
@@ -32,6 +38,83 @@ public class DesktopLogPolicyTest {
 
     public static void main(String[] args) {
         System.out.print(full() + encode(fixture().build()));
+    }
+
+    private static Builder sample(Component component, Event event) {
+        return builder(0, 0, Level.INFO, component, event, SESSION);
+    }
+
+    @Test public void bridgeMessagesCarryOnlyOneDirectionLengthSequenceDurationAndResult() {
+        for (Event event : new Event[]{Event.OFFER, Event.ANSWER, Event.CANDIDATE}) {
+            assertNotNull(encode(sample(Component.BRIDGE, event).targetTag(TAG).bytesIn(123).count(4)
+                .durationMs(12).outcome(Outcome.SUCCESS).build()));
+            assertNotNull(encode(sample(Component.BRIDGE, event).bytesOut(0).build()));
+            assertNull(encode(sample(Component.BRIDGE, event).build()));
+            assertNull(encode(sample(Component.INPUT, event).bytesIn(1).build()));
+            assertNull(encode(sample(Component.BRIDGE, event).bytesIn(1).bytesOut(1).build()));
+            assertNull(encode(sample(Component.BRIDGE, event).bytesIn(1).stage(Stage.CONNECTED).build()));
+            assertNull(encode(sample(Component.BRIDGE, event).bytesIn(1).code(Code.PASSWORD_REJECTED).build()));
+            assertNull(encode(sample(Component.BRIDGE, event).bytesIn(1).frames(1).build()));
+            assertNull(encode(sample(Component.BRIDGE, event).bytesIn(1).width(1).build()));
+            assertNull(encode(sample(Component.BRIDGE, event).bytesIn(1).height(1).build()));
+        }
+        assertNull(encode(sample(Component.BRIDGE, Event.STATS).frames(1).build()));
+    }
+
+    @Test public void aggregateInputOnlyCarriesCount() {
+        for (Event event : new Event[]{Event.TAP_COUNT, Event.KEY_COUNT, Event.SCROLL_COUNT}) {
+            assertNotNull(encode(sample(Component.INPUT, event).targetTag(TAG).count(0).build()));
+            assertNull(encode(sample(Component.INPUT, event).build()));
+            assertNull(encode(sample(Component.BRIDGE, event).count(3).build()));
+            assertNull(encode(sample(Component.INPUT, event).count(3).width(42).build()));
+            assertNull(encode(sample(Component.INPUT, event).count(3).height(51).build()));
+            assertNull(encode(sample(Component.INPUT, event).count(3).frames(1).build()));
+            assertNull(encode(sample(Component.INPUT, event).count(3).bytesIn(3).build()));
+            assertNull(encode(sample(Component.INPUT, event).count(3).bytesOut(3).build()));
+            assertNull(encode(sample(Component.INPUT, event).count(3).durationMs(1).build()));
+            assertNull(encode(sample(Component.INPUT, event).count(3).stage(Stage.CONNECTED).build()));
+            assertNull(encode(sample(Component.INPUT, event).count(3).outcome(Outcome.SUCCESS).build()));
+            assertNull(encode(sample(Component.INPUT, event).count(3).code(Code.CONTROLLER_BUSY).build()));
+        }
+        assertNull(encode(sample(Component.INPUT, Event.STATS).width(1).build()));
+        assertNull(encode(sample(Component.INPUT, Event.FIRST_FRAME).height(1).build()));
+        assertNull(encode(sample(Component.INPUT, Event.STATUS).durationMs(1).build()));
+    }
+
+    @Test public void lifecycleAndMediaMetadataAreSeparate() {
+        for (Event event : new Event[]{Event.START, Event.READY, Event.END, Event.ROUTE, Event.STATUS,
+            Event.CREDENTIAL_SAVED, Event.CREDENTIAL_MANUAL, Event.AUTHENTICATION, Event.PROOF,
+            Event.TRUST_READ, Event.TRUST_WRITE, Event.POWER_ASSERTION, Event.CLASSIFICATION,
+            Event.REBUILD, Event.STOP, Event.FALLBACK, Event.HANDOFF, Event.DISCONNECT}) {
+            assertNotNull(encode(sample(Component.SESSION, event).stage(Stage.AUTHENTICATING)
+                .outcome(Outcome.FAILURE).code(Code.PASSWORD_REJECTED).durationMs(1).build()));
+            assertNull(encode(sample(Component.SESSION, event).bytesIn(1).build()));
+            assertNull(encode(sample(Component.SESSION, event).bytesOut(1).build()));
+            assertNull(encode(sample(Component.SESSION, event).frames(1).build()));
+            assertNull(encode(sample(Component.SESSION, event).width(1).build()));
+            assertNull(encode(sample(Component.SESSION, event).height(1).build()));
+            assertNull(encode(sample(Component.SESSION, event).count(1).build()));
+        }
+        assertNotNull(encode(sample(Component.VNC, Event.FIRST_FRAME).width(640).height(480).durationMs(4).build()));
+        assertNull(encode(sample(Component.VNC, Event.FIRST_FRAME).bytesIn(1).build()));
+        assertNull(encode(sample(Component.VNC, Event.FIRST_FRAME).bytesOut(1).build()));
+        assertNull(encode(sample(Component.VNC, Event.FIRST_FRAME).frames(1).build()));
+        assertNull(encode(sample(Component.VNC, Event.FIRST_FRAME).count(1).build()));
+        assertNotNull(encode(sample(Component.WEBRTC, Event.STATS).bytesIn(5).bytesOut(9).build()));
+        assertNotNull(encode(sample(Component.CAPTURE, Event.STATS).frames(12).width(640).height(480).build()));
+    }
+
+    private static String tokens(String name, Enum<?>[] values) {
+        return name + " " + Arrays.stream(values).map(Enum::name).collect(Collectors.joining(" ")) + "\n";
+    }
+
+    @Test public void allWireTokensMatchSharedFixture() throws IOException {
+        Path fixture = Paths.get("desktop", "DesktopLogV1.txt");
+        if (!Files.exists(fixture)) fixture = Paths.get("..").resolve(fixture);
+        String actual = tokens("Level", Level.values()) + tokens("Component", Component.values())
+            + tokens("Event", Event.values()) + tokens("Stage", Stage.values())
+            + tokens("Outcome", Outcome.values()) + tokens("Code", Code.values());
+        assertEquals(new String(Files.readAllBytes(fixture), StandardCharsets.US_ASCII), actual);
     }
 
     @Test public void canonicalJsonLinesAndOptionalFields() {
@@ -103,7 +186,10 @@ public class DesktopLogPolicyTest {
         for (String secret : new String[]{"password=p@55w0rd", "v=0\r\no=- 172...",
             "a=ice-ufrag:private", "candidate:1 1 udp 50 10.1.2.3 1234 typ host", "user@secret.example",
             "192.168.2.31", "INFO\n{}", "typed 你好", "{\"key\":\"ArrowLeft\"}", "TOTP=981377",
-            "-----BEGIN PRIVATE KEY-----", "clipboard-text", "UNKNOWN"}) {
+            "-----BEGIN PRIVATE KEY-----", "clipboard-text", "UNKNOWN",
+            "SHA256:XU7Vx6Z7N4QQ1hGCRR8788rL0qr/8r6gJONLhWCPfrU", "private-user", "desk.local",
+            "10.1.2.3:5900", "ssh: Permission denied", "pixel=#deadbeef", "x=234,y=56",
+            "file-content=private", "NSOSStatusErrorDomain -25300"}) {
             rejectIdentifiers(secret);
             assertThrows(IllegalArgumentException.class, () -> Level.valueOf(secret));
             assertThrows(IllegalArgumentException.class, () -> Component.valueOf(secret));

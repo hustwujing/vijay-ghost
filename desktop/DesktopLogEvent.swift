@@ -3,14 +3,14 @@ import Foundation
 
 /// Immutable v1 metadata. Only DesktopLogPolicy may serialize these values.
 struct DesktopLogEvent {
-    enum Level: String {
+    enum Level: String, CaseIterable {
         case debug = "DEBUG"
         case info = "INFO"
         case warn = "WARN"
         case error = "ERROR"
     }
 
-    enum Component: String {
+    enum Component: String, CaseIterable {
         case session = "SESSION"
         case router = "ROUTER"
         case ssh = "SSH"
@@ -28,7 +28,7 @@ struct DesktopLogEvent {
         case capture = "CAPTURE"
     }
 
-    enum Event: String {
+    enum Event: String, CaseIterable {
         case start = "START"
         case ready = "READY"
         case end = "END"
@@ -57,7 +57,7 @@ struct DesktopLogEvent {
         case disconnect = "DISCONNECT"
     }
 
-    enum Stage: String {
+    enum Stage: String, CaseIterable {
         case routing = "ROUTING"
         case sshConnecting = "SSH_CONNECTING"
         case authenticating = "AUTHENTICATING"
@@ -71,7 +71,7 @@ struct DesktopLogEvent {
         case disconnected = "DISCONNECTED"
     }
 
-    enum Outcome: String {
+    enum Outcome: String, CaseIterable {
         case started = "STARTED"
         case success = "SUCCESS"
         case failure = "FAILURE"
@@ -80,7 +80,7 @@ struct DesktopLogEvent {
         case skipped = "SKIPPED"
     }
 
-    enum Code: String {
+    enum Code: String, CaseIterable {
         case sshUnavailable = "SSH_UNAVAILABLE"
         case hostKeyRejected = "HOST_KEY_REJECTED"
         case keychainLocked = "KEYCHAIN_LOCKED"
@@ -170,9 +170,35 @@ enum DesktopLogPolicy {
         lowerHex(id, bytes: 32)
     }
 
+    // targetTag is common correlation metadata. All other optional fields depend on the event.
+    private static func allowsFields(_ e: DesktopLogEvent) -> Bool {
+        let media = e.component == .vnc || e.component == .webrtc || e.component == .capture
+        let noBytes = e.bytesIn == nil && e.bytesOut == nil
+        let noDimensions = e.width == nil && e.height == nil
+        switch e.event {
+        case .tapCount, .keyCount, .scrollCount:
+            return e.component == .input && e.count != nil
+                && noBytes && noDimensions && e.frames == nil && e.durationMs == nil
+                && e.stage == nil && e.outcome == nil && e.code == nil
+        case .offer, .answer, .candidate:
+            // One directional byte length, optional sequence (count), duration and outcome.
+            return e.component == .bridge && (e.bytesIn == nil) != (e.bytesOut == nil)
+                && noDimensions && e.frames == nil && e.stage == nil && e.code == nil
+        case .stats:
+            return media
+        case .firstFrame:
+            return media && noBytes && e.frames == nil && e.count == nil
+        case .start, .ready, .end, .route, .status,
+             .credentialSaved, .credentialManual, .authentication, .proof,
+             .trustRead, .trustWrite, .powerAssertion, .classification,
+             .rebuild, .stop, .fallback, .handoff, .disconnect:
+            return e.component != .input && noBytes && noDimensions && e.frames == nil && e.count == nil
+        }
+    }
+
     static func encode(_ e: DesktopLogEvent) -> String? {
         // Restrict time to the Unix epoch through the last four-digit UTC year.
-        guard (0...253402300799999).contains(e.timeMs), e.monoMs >= 0, isSessionId(e.sessionId),
+        guard (0...253402300799999).contains(e.timeMs), e.monoMs >= 0, isSessionId(e.sessionId), allowsFields(e),
               e.targetTag.map({ lowerHex($0, bytes: 16) }) ?? true,
               [e.durationMs, e.bytesIn, e.bytesOut, e.frames, e.count].allSatisfy({ ($0 ?? 0) >= 0 }),
               [e.width, e.height].allSatisfy({ (1...65535).contains($0 ?? 1) }) else { return nil }
