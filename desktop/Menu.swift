@@ -808,6 +808,9 @@ import UserNotifications
             peer.rate = kbps
             peer.latency = ms
             refresh()
+        } else if input.kind == "display", let value = input.value,
+                  sessions.acceptsInput(peer), allowControl, AXIsProcessTrusted() {
+            hub.displayCommand(peer, value, alone: sessions.all.count == 1)
         } else if sessions.acceptsInput(peer) && allowControl && AXIsProcessTrusted(),
                   let bounds = hub.inputBounds(for: peer) {
             if input.kind == "clipboard" {

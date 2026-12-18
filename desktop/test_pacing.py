@@ -76,3 +76,65 @@ for level, edge in enumerate((640,1024,1440)):
     assert track.size == (edge*5//8,edge)
     track.configure(320,180)
     assert track.size == (320,180)
+
+async def display_test():
+    reader = asyncio.StreamReader()
+    screen = Screen(reader, io.StringIO())
+    sent = []
+    screen.display = sent.append
+    class Sender:
+        _RTCRtpSender__rtp_timestamp = 321
+        def _send_keyframe(self): pass
+    screen.sender = Sender()
+    token = 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE'
+    pixels = b'[2,2]\n'+bytes(16)
+    reader.feed_data(pixels + f'VG-DISPLAY start:{token}\n'.encode())
+    task = asyncio.create_task(screen.read())
+    await asyncio.sleep(.02)
+    await screen.recv()
+    assert not sent
+    reader.feed_data(pixels)
+    await screen.recv()
+    assert not sent
+    screen.sender._RTCRtpSender__rtp_timestamp = 456
+    await screen.recv()
+    assert sent == [f'frame:{token}:456']
+    task.cancel()
+
+asyncio.run(display_test())
+
+
+async def display_loopback():
+    from share import RTCPeerConnection, RTCConfiguration
+    sender, receiver = (RTCPeerConnection(RTCConfiguration(iceServers=[])) for _ in range(2))
+    reader = asyncio.StreamReader()
+    screen = Screen(reader, io.StringIO())
+    screen.sender = sender.addTrack(screen)
+    signal = asyncio.Queue()
+    screen.display = signal.put_nowait
+    task = asyncio.create_task(screen.read())
+    try:
+        reader.feed_data(b'[64,64]\n' + bytes(64*64*4))
+        await sender.setLocalDescription(await sender.createOffer())
+        await receiver.setRemoteDescription(sender.localDescription)
+        await receiver.setLocalDescription(await receiver.createAnswer())
+        await sender.setRemoteDescription(receiver.localDescription)
+        incoming = receiver.getReceivers()[0].track
+        await incoming.recv()
+        token = 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE'
+        reader.feed_data(f'VG-DISPLAY start:{token}\n[64,64]\n'.encode() + bytes([255])*64*64*4)
+        message = await signal.get()
+        assert message.startswith(f'frame:{token}:')
+        assert 0 <= int(message.split(':')[-1]) < 2**32
+        while True:
+            frame = await incoming.recv()
+            if bytes(frame.planes[0])[0] > 200:
+                break
+        print("Selected display RTP marker and new pixels passed")
+    finally:
+        task.cancel()
+        await sender.close()
+        await receiver.close()
+
+
+asyncio.run(asyncio.wait_for(display_loopback(), 10))

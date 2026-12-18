@@ -27,6 +27,7 @@ input{min-width:0;flex:1;font-size:16px}form button{background:#96c6ff;color:#08
 const config=__CONFIG__, pc=new RTCPeerConnection({iceServers:[]});
 const $=q=>document.querySelector(q), video=$('video'), statusText=$('p');
 $('#mode').textContent=config.demo?'测试画面':config.control?'允许控制':'仅查看';
+let switching=null;
 let toolbar, channel, timer, ended=false, gesture, paused=!!config.embedded;
 let answered=false, iceFailed=false;
 function freezeFrame(){
@@ -116,7 +117,7 @@ $('#full').onclick=async()=>{
 };
 let taps=0, keys=0, scrolls=0;
 function send(obj){
-  if(paused || !config.control || channel?.readyState!=='open')return;
+  if(switching || paused || !config.control || channel?.readyState!=='open')return;
   channel.send(JSON.stringify(obj));
   if(obj.kind==='click' || obj.kind==='right')taps++;
   if(obj.kind==='double')taps+=2;
@@ -132,7 +133,7 @@ function point(e){
 if(config.embedded){
   const controls=installDesktopControls({
     source:video,
-    root:$('main'),control:config.control,enabled:()=>reported&&!paused&&!ended,send,
+    root:$('main'),control:config.control,enabled:()=>reported&&!paused&&!ended&&!switching,send,
     size:()=>[video.videoWidth,video.videoHeight],
     render(left,top,scale,geometry){
       fit=geometry==='fit';
@@ -150,7 +151,7 @@ function releasePointer(){
 if(config.control){
   const inside=p=>p.x>=0&&p.x<=1&&p.y>=0&&p.y<=1;
   // Standalone pages have no APK touchpad adapter.
-  const acceptPointer=e=>!paused&&e.isPrimary&&(!config.embedded||(reported&&e.pointerType!=='touch'));
+  const acceptPointer=e=>!switching&&!paused&&e.isPrimary&&(!config.embedded||(reported&&e.pointerType!=='touch'));
   video.oncontextmenu=e=>e.preventDefault();
   video.onpointerdown=e=>{
     if(!acceptPointer(e)||![0,2].includes(e.button))return;
@@ -215,8 +216,11 @@ if(config.control){
 }
 if(config.embedded){
   toolbar=installDesktopToolbar({
+    requestDisplays:video.requestVideoFrameCallback?()=>{
+      if(displayEnabled())channel.send('display:list');
+    }:null,
     clipboard:()=>post({type:'clipboard-menu'}),
-    controls:desktopControls,control:config.control,enabled:()=>reported&&!paused&&!ended,
+    controls:desktopControls,control:config.control,enabled:()=>reported&&!paused&&!ended&&!switching,
     editor:$('form'),exit:$('#end'),clear:()=>{$('form input').value=''},
     shortcut:(flags,key)=>send({kind:'shortcut',value:[...flags,key].join('+')})
   });
@@ -283,6 +287,37 @@ pc.onconnectionstatechange=()=>{
   }
   if(['failed','disconnected','closed'].includes(pc.connectionState))stop(config.embedded?'连接已断开，请在手机上重试。':'连接已断开，请从 Mac 重新发起。');
 };
+function displayEnabled(){
+  return config.embedded && config.control && reported && !paused && !ended && !iceFailed &&
+         !switching && channel?.readyState==='open';
+}
+function displayMessage(value){
+  const [kind,token,count,index]=value.split(':');
+  if(kind==='denied'){
+    switching=null;
+    if(displayEnabled())toolbar.displays(0);
+  }else if(kind==='none' && displayEnabled())toolbar.displays(0);
+  else if(kind==='list' && displayEnabled() && /^[2-8]$/.test(count) && +index<=+count){
+    toolbar.displays(+count,+index,i=>{
+      if(!displayEnabled())return;
+      desktopControls.reset();releasePointer();
+      switching=token;
+      channel.send('display:'+token+':'+i);
+      setTimeout(()=>{if(switching===token&&!ended)stop('切换显示器超时，请重新连接。')},15000);
+    });
+  }else if(kind==='frame' && switching===token && Number.isInteger(+count)){
+    const verify=(_,meta)=>{
+      if(ended || switching!==token || channel.readyState!=='open')return;
+      // RTP clocks wrap at 32 bits. Reject queued frames from the old display.
+      if(!Number.isInteger(meta.rtpTimestamp) || ((meta.rtpTimestamp-count)>>>0)>=0x80000000)
+        return video.requestVideoFrameCallback(verify);
+      desktopControls.reset();releasePointer();
+      channel.send('display:seen:'+token);
+      switching=null;
+    };
+    video.requestVideoFrameCallback(verify);
+  }
+}
 function desktopClipboard(value){
   if(config.embedded && config.control && reported && !paused && !ended &&
      !iceFailed && channel?.readyState==='open' && channel.bufferedAmount<105000)
@@ -316,7 +351,8 @@ pc.ondatachannel=e=>{
   }
   channel.onmessage=m=>{
     if(typeof m.data!=='string')return;
-    if(m.data.startsWith('clip:')){
+    if(m.data.startsWith('display:'))displayMessage(m.data.slice(8));
+    else if(m.data.startsWith('clip:')){
       if(config.embedded && config.control && reported && !paused && !ended &&
          !iceFailed && m.data.length<=3010)post({type:'clipboard',value:m.data.slice(5)});
     }else if(m.data.startsWith('ping:')){

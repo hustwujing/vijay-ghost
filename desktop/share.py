@@ -162,6 +162,9 @@ class Quality:
             self.good = self.bad = 0
 
 
+TOKEN = r"[A-F0-9]{8}(?:-[A-F0-9]{4}){3}-[A-F0-9]{12}"
+
+
 class Screen(VideoStreamTrack):
     def __init__(self, reader, wire):
         super().__init__()
@@ -171,6 +174,8 @@ class Screen(VideoStreamTrack):
         self.width = self.height = self.size = None
         self.ready = asyncio.Event()
         self.latest = None
+        self.next_display = self.fresh_display = self.before_switch = None
+        self.seen_token = None
         self.started = self.last_sent = None
 
     def configure(self, width, height):
@@ -182,6 +187,15 @@ class Screen(VideoStreamTrack):
     async def read(self):
         while True:
             header = await frame_header(self.reader)
+            display = re.fullmatch(
+                rf"VG-DISPLAY (none|denied|list:{TOKEN}:[2-8]:[1-8]|start:{TOKEN})\n".encode(), header)
+            if display:
+                value = display[1].decode("ascii")
+                if value.startswith("start:"):
+                    self.next_display = value[6:]
+                else:
+                    self.display(value)
+                continue
             match = re.fullmatch(rb"VG-CLIP ([0-9]{1,5})\n", header)
             if match:
                 length = int(match[1])
@@ -200,6 +214,8 @@ class Screen(VideoStreamTrack):
             if (width, height) != (self.width, self.height):
                 self.configure(width, height)
             self.latest = raw
+            if self.next_display:
+                self.fresh_display, self.next_display = self.next_display, None
             self.ready.set()
 
     async def recv(self):
@@ -218,6 +234,17 @@ class Screen(VideoStreamTrack):
         self.last_sent = loop.time()
         self.updates += int(self.ready.is_set())
         self.ready.clear()
+        # aiortc pulls serially. At the next pull its last RTP timestamp
+        # advances only if the preceding encoded frame was actually sent.
+        if self.fresh_display:
+            timestamp = self.sender._RTCRtpSender__rtp_timestamp
+            if self.before_switch is None:
+                self.before_switch = timestamp
+                self.sender._send_keyframe()
+            elif timestamp != self.before_switch:
+                self.seen_token = self.fresh_display
+                self.display(f"frame:{self.seen_token}:{timestamp}")
+                self.fresh_display = self.before_switch = None
         raw = self.latest
         pts = round((self.last_sent - self.started) * 90000)
         return await asyncio.to_thread(self.convert, raw, pts, self.width, self.height, self.size, self.scaler)
@@ -473,6 +500,14 @@ async def main(args):
                     for part in clip_chunks(data):
                         channel.send(part)
             track.clipboard = clipboard
+            track.sender = sender
+
+            def display(value):
+                if channel.readyState == "open" and channel.bufferedAmount < 108192:
+                    channel.send("display:" + value)
+                else:
+                    stop.set()
+            track.display = display
 
         @channel.on("open")
         def input_ready():
@@ -494,6 +529,19 @@ async def main(args):
             elif raw.startswith("ping:"):
                 channel.send(raw)
             elif args.control and "\n" not in raw and "\r" not in raw:
+                if raw.startswith("display:"):
+                    value = raw[8:]
+                    if capture is None or not re.fullmatch(rf"list|{TOKEN}:[1-8]|seen:{TOKEN}", value):
+                        return
+                    if value.startswith("seen:"):
+                        if track.seen_token != value[5:]:
+                            return
+                        track.seen_token = None
+                    if capture.transport.get_write_buffer_size() >= 108192:
+                        stop.set()
+                    else:
+                        capture.write((json.dumps(dict(kind="display", value=value)) + "\n").encode())
+                    return
                 if raw.startswith("clip:"):
                     if (re.fullmatch(r"clip:[0-9]{1,17}:-?[0-9]{1,17}:[0-9]{1,2}:[01]:[A-Za-z0-9+/=]{0,3000}", raw)
                             and capture.transport.get_write_buffer_size() < 100000):

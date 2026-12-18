@@ -77,6 +77,16 @@ final class FrameSink: @unchecked Sendable {
     }
     private let clipboardSlot = DispatchSemaphore(value: 1)
     private let resetSlot = DispatchSemaphore(value: 1)
+    private let displaySlot = DispatchSemaphore(value: 1)
+    func display(_ value: String) {
+        guard displaySlot.wait(timeout: .now()) == .success else { stop(); return }
+        queue.async { [self] in
+            defer { displaySlot.signal() }
+            do { try file.write(contentsOf: Data("VG-DISPLAY \(value)\n".utf8)) }
+            catch { stop() }
+        }
+    }
+
     func sendClipboard(_ value: String) {
         let slot = value == "0:0:-" ? resetSlot : clipboardSlot
         guard slot.wait(timeout: .now()) == .success else { return }
@@ -143,8 +153,56 @@ struct CaptureStartError: Error {
     private let lease: DesktopPowerLease
     private let now: () -> ContinuousClock.Instant
     private let sleep: (Duration) async throws -> Void
-    private let geometry: () -> (CGDirectDisplayID, CGRect)
-    private let discover: @MainActor () async throws -> StartCapture?
+    private var selected: CGDirectDisplayID?
+    private var waiting: String?
+    private var offered: (String, [CGDirectDisplayID])?
+    private let displays: () -> [CGDirectDisplayID]
+
+    private static func activeDisplays() -> [CGDirectDisplayID] {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 9)
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(9, &ids, &count) == .success, count <= 8 else { return [] }
+        return Array(ids.prefix(Int(count)))
+    }
+
+    func options(_ peer: DesktopSession, alone: Bool) -> String {
+        offered = nil
+        let ids = displays()
+        guard alone, peer.control, viewers.count == 1, viewers[peer.id] != nil,
+              pending.isEmpty, starting == nil, waiting == nil, ids.count > 1,
+              let source, let index = ids.firstIndex(of: source.display) else { return "none" }
+        let token = UUID().uuidString
+        offered = (token, ids)
+        return "list:\(token):\(ids.count):\(index + 1)"
+    }
+
+    func select(_ peer: DesktopSession, _ value: String, alone: Bool) -> Bool {
+        guard alone, peer.control, viewers.count == 1, viewers[peer.id] != nil,
+              pending.isEmpty, starting == nil, waiting == nil,
+              let (token, ids) = offered, ids == displays(),
+              let index = ids.indices.first(where: { value == "\(token):\($0 + 1)" }),
+              ids[index] != source?.display else { return false }
+        offered = nil
+        selected = ids[index]
+        waiting = token
+        peer.inputDevice.release()
+        start()
+        return true
+    }
+
+    func presented(_ peer: DesktopSession, _ token: String) {
+        if viewers[peer.id] != nil, peer.control, starting == nil, waiting == token { waiting = nil }
+    }
+
+    func displayCommand(_ peer: DesktopSession, _ value: String, alone: Bool) {
+        guard let sink = viewers[peer.id]?.sink else { return }
+        if value == "list" { sink.display(options(peer, alone: alone)) }
+        else if value.hasPrefix("seen:") { presented(peer, String(value.dropFirst(5))) }
+        else if !select(peer, value, alone: alone) { sink.display("denied") }
+    }
+
+    private var geometry: () -> (CGDirectDisplayID, CGRect)
+    private var discover: @MainActor () async throws -> StartCapture?
     private let waitUntil: @MainActor (ContinuousClock.Instant) async throws -> Void
     private var pending: [UUID: Pending] = [:]
     func sendClipboard(_ value: String, to peer: DesktopSession) {
@@ -164,23 +222,31 @@ struct CaptureStartError: Error {
          waitUntil: @escaping @MainActor (ContinuousClock.Instant) async throws -> Void = {
              try await Task.sleep(until: $0, clock: .continuous)
          },
-         geometry: @escaping () -> (CGDirectDisplayID, CGRect) = {
-             let id = CGMainDisplayID()
-             return (id, CGDisplayBounds(id))
-         },
+         geometry: (() -> (CGDirectDisplayID, CGRect))? = nil,
+         displays: (() -> [CGDirectDisplayID])? = nil,
          discover: (@MainActor () async throws -> StartCapture?)? = nil) {
         self.environment = environment
         self.lease = lease ?? DesktopPowerLease()
         self.now = now
         self.sleep = sleep
-        self.geometry = geometry
+        self.displays = displays ?? { Self.activeDisplays() }
+        self.geometry = geometry ?? { (0, .zero) }
         self.waitUntil = waitUntil
-        self.discover = discover ?? Self.discoverMainDisplay
+        self.discover = discover ?? { nil }
+        if geometry == nil {
+            self.geometry = { [unowned self] in
+                let id = self.selected ?? CGMainDisplayID()
+                return (id, CGDisplayBounds(id))
+            }
+        }
+        if discover == nil {
+            self.discover = { [unowned self] in try await Self.discoverDisplay(self.geometry().0) }
+        }
     }
 
     func attach(_ session: DesktopSession) async throws(CaptureStartError) -> Source {
         guard session.phone != nil else { throw CaptureStartError(.deviceProofRejected) }
-        guard !Task.isCancelled, !session.stopping, session.output.awaitingCapture,
+        guard selected == nil, !Task.isCancelled, !session.stopping, session.output.awaitingCapture,
               pending[session.id] == nil, viewers[session.id] == nil else {
             throw CaptureStartError(.captureStartFailed)
         }
@@ -277,6 +343,9 @@ struct CaptureStartError: Error {
             expiry = nil
             captureAnnounced = false
             source?.stop()
+            selected = nil
+            waiting = nil
+            offered = nil
             source = nil
             lease.close()
         }
@@ -311,6 +380,11 @@ struct CaptureStartError: Error {
         let state = environment.snapshot()
         check(state)
         guard let source, starting == nil else { return }
+        if let selected, !displays().contains(selected) || geometry() != (source.display, source.bounds) ||
+            source.screen.stopReason != nil || state.displayCount == 0 {
+            failAll(.displayUnavailable)
+            return
+        }
         // ScreenCaptureKit can lose the old source before WindowServer updates its geometry.
         if state.displayCount == 0 || source.screen.stopReason != nil ||
             geometry() != (source.display, source.bounds) {
@@ -320,7 +394,7 @@ struct CaptureStartError: Error {
     }
 
     func inputBounds(for session: DesktopSession) -> CGRect? {
-        guard let source, viewers[session.id] != nil, starting == nil,
+        guard waiting == nil, let source, viewers[session.id] != nil, starting == nil,
               source.screen.stopReason == nil, geometry() == (source.display, source.bounds) else { return nil }
         return source.bounds
     }
@@ -406,10 +480,16 @@ struct CaptureStartError: Error {
         starting = nil
         expiry?.cancel()
         expiry = nil
+        if let selected, next.display != selected || !displays().contains(selected) {
+            next.stop()
+            failAll(.displayUnavailable)
+            return
+        }
         if let previous = source {
             for (id, viewer) in viewers {
                 viewer.session.diagnostics?.record(.info, .capture, .rebuild, outcome: .success)
                 previous.screen.detach(id)
+                if let waiting { viewer.sink.display("start:" + waiting) }
                 next.screen.attach(id, viewer: viewer.sink)
             }
             previous.stop()
@@ -425,9 +505,8 @@ struct CaptureStartError: Error {
         for id in pending.keys { connect(id, to: next) }
     }
 
-    private static func discoverMainDisplay() async throws -> StartCapture? {
+    private static func discoverDisplay(_ id: CGDirectDisplayID) async throws -> StartCapture? {
         let content = try await SCShareableContent.excludingDesktopWindows(false,onScreenWindowsOnly:false)
-        let id = CGMainDisplayID()
         guard let display = content.displays.first(where: { $0.displayID == id }),
               display.width > 0, display.height > 0 else { return nil }
         return { try await makeSource(display) }

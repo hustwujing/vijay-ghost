@@ -106,6 +106,7 @@ private final class Hardware: DesktopEnvironmentReading, PowerManaging {
     var starts = 0, stops = 0
     var display: CGDirectDisplayID = 1
     var bounds = CGRect(x: 0, y: 0, width: 4, height: 2)
+    var ids: [CGDirectDisplayID] = [1, 72]
     var screens = [Screen]()
     lazy var hub = CaptureHub(
         environment: hardware, lease: DesktopPowerLease(power: hardware),
@@ -131,6 +132,7 @@ private final class Hardware: DesktopEnvironmentReading, PowerManaging {
             self.now = .seconds(8)
         },
         geometry: { [unowned self] in (self.display, self.bounds) },
+        displays: { [unowned self] in self.ids },
         discover: { [unowned self] in
             if self.now >= .seconds(8) { self.deadlineLookups += 1 }
             if self.stall == .lookup { await withCheckedContinuation { self.unblock = $0 } }
@@ -170,6 +172,27 @@ private final class Hardware: DesktopEnvironmentReading, PowerManaging {
     static func main() async throws {
         signal(SIGPIPE, SIG_IGN)
         alarm(15)
+        let f = Fixture(), a = Peer(control: true), b = Peer()
+        _ = try await f.hub.attach(a.session)
+        _ = try await f.hub.attach(b.session)
+        precondition(f.hub.options(a.session, alone: false) == "none")
+        precondition(f.hub.options(b.session, alone: true) == "none")
+        f.hub.detach(b.session.id)
+        let token = String(f.hub.options(a.session, alone: true).split(separator: ":")[1])
+        precondition(!f.hub.select(a.session, "old:2", alone: true))
+        precondition(!f.hub.select(a.session, token+":2", alone: false))
+        precondition(f.hub.select(a.session, token+":2", alone: true))
+        f.display = 72
+        f.bounds.origin.x = -4
+        while f.stops == 0 { await Task.yield() }
+        f.hub.presented(a.session, "old")
+        precondition(f.hub.inputBounds(for:a.session) == nil)
+        f.hub.presented(a.session, token)
+        precondition(f.hub.inputBounds(for:a.session)?.minX == -4)
+        do { _ = try await f.hub.attach(b.session); preconditionFailure() } catch {}
+        f.ids = [1]
+        f.hub.reconfigureIfNeeded()
+        precondition(a.session.stopping)
         try await immediateAndShared()
         try await earlyInterruption()
         try await polling()

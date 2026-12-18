@@ -261,7 +261,7 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
 };
 
 // Both embedded transports keep their own IME editor and packet encoding.
-window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,clear,exit,pan,clipboard}){
+window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,clear,exit,pan,clipboard,requestDisplays}){
   const get=id=>document.getElementById(id);
   const header=document.querySelector('header'), footer=document.querySelector('footer');
   const input=editor.querySelector('input');
@@ -378,6 +378,9 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
       menu.append(notice);
     }
   }
+  const screens=document.createElement('div');
+  if(control && requestDisplays)button(menu,'选择显示器',requestDisplays);
+  if(control)menu.append(screens);
   menu.append(details,exit);
   if(get('stats'))menu.append(get('stats'));
   menu.onclick=e=>{
@@ -412,6 +415,14 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   footer.hidden=true;
   return {
     pause,
+    displays(count,current,choose){
+      if(!control)return;
+      screens.replaceChildren();
+      if(!count)screens.textContent='当前无法切换显示器';
+      for(let i=1;i<=count;i++)
+        button(screens,'显示器 '+i+(current===i?'（当前）':''),()=>{screens.replaceChildren();choose(i)}).disabled=current===i;
+      menu.hidden=false;place();
+    },
     live(){
       launcher.hidden=false;
       header.hidden=true;
