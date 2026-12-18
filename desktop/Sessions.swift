@@ -126,6 +126,7 @@ struct CaptureStartError: Error {
     private var viewers: [UUID: Viewer] = [:]
     private var starting: Task<Void, Never>?
     private var expiry: Task<Void, Never>?
+    private var awaitingPoll = false
     private var captureAnnounced = false
     private var source: Source?
 
@@ -314,16 +315,23 @@ struct CaptureStartError: Error {
 
     private func start() {
         let deadline = now().advanced(by: .seconds(8))
+        awaitingPoll = true
         // An OS lookup may ignore cancellation. Expire the waiters and assertions
         // independently, then discard any eventual result from that cancelled task.
         expiry = Task { [weak self, waitUntil] in
             guard !Task.isCancelled else { return }
             do { try await waitUntil(deadline) } catch { return }
+            // Both sleepers can wake at the same instant. Let the polling task
+            // take its inclusive final turn, but never wait for a suspended lookup.
+            while !Task.isCancelled, self?.awaitingPoll == true, self?.now() == deadline {
+                await Task.yield()
+            }
             if !Task.isCancelled { self?.failAll(.displayUnavailable) }
         }
         starting = Task {
             do {
                 while withinDeadline(deadline) {
+                    awaitingPoll = false
                     let state = environment.snapshot()
                     check(state)
                     guard withinDeadline(deadline) else { return }
@@ -343,6 +351,7 @@ struct CaptureStartError: Error {
                     guard !Task.isCancelled else { return }
                     let remaining = now().duration(to: deadline)
                     guard remaining > .zero else { failAll(.displayUnavailable); return }
+                    awaitingPoll = true
                     try await sleep(min(remaining, .milliseconds(250)))
                 }
             } catch {

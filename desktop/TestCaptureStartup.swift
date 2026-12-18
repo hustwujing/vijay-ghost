@@ -60,6 +60,29 @@ private final class Hardware: DesktopEnvironmentReading, PowerManaging {
     }
 }
 
+// Both sleepers become runnable at one virtual instant. Select which resumes
+// first without moving the clock or substituting a later watchdog deadline.
+@MainActor private final class DeadlineRace {
+    enum Wake { case watchdog, poll }
+    let first: Wake
+    private var sleepers: [Wake: CheckedContinuation<Void, Never>] = [:]
+    var order: [Wake] = []
+
+    init(_ first: Wake) { self.first = first }
+
+    func wake(_ side: Wake) async {
+        await withCheckedContinuation { continuation in
+            sleepers[side] = continuation
+            if sleepers.count == 2 { sleepers.removeValue(forKey: first)!.resume() }
+        }
+        order.append(side)
+        if side == first {
+            sleepers.values.first!.resume()
+            sleepers.removeAll()
+        }
+    }
+}
+
 @MainActor private final class Fixture {
     let hardware = Hardware()
     let origin = ContinuousClock.now
@@ -68,6 +91,8 @@ private final class Hardware: DesktopEnvironmentReading, PowerManaging {
     var shareableAt: Duration = .zero
     var blockSleep = false
     var oversleep: Duration = .zero
+    var race: DeadlineRace?
+    var deadlineLookups = 0
     enum Stall { case lookup, start }
     var stall: Stall?
     var unblock: CheckedContinuation<Void, Never>?
@@ -92,8 +117,14 @@ private final class Hardware: DesktopEnvironmentReading, PowerManaging {
             self.now += delay + self.oversleep
             if let bounds = self.switchedBounds { self.bounds = bounds }
             if let at = self.displayAt, self.now >= at { self.hardware.state.displayCount = 1 }
+            if self.now >= .seconds(8) { await self.race?.wake(.poll) }
         },
         waitUntil: { [unowned self] deadline in
+            if let race = self.race {
+                precondition(deadline == self.origin.advanced(by: .seconds(8)))
+                await race.wake(.watchdog)
+                return
+            }
             guard self.stall != nil else { return try await Task.sleep(for: .seconds(60)) }
             precondition(deadline == self.origin.advanced(by: .seconds(8)))
             while self.unblock == nil { try Task.checkCancellation(); await Task.yield() }
@@ -101,6 +132,7 @@ private final class Hardware: DesktopEnvironmentReading, PowerManaging {
         },
         geometry: { [unowned self] in (self.display, self.bounds) },
         discover: { [unowned self] in
+            if self.now >= .seconds(8) { self.deadlineLookups += 1 }
             if self.stall == .lookup { await withCheckedContinuation { self.unblock = $0 } }
             self.now += self.lookupDelay
             self.lookupReturned = true
@@ -141,6 +173,7 @@ private final class Hardware: DesktopEnvironmentReading, PowerManaging {
         try await immediateAndShared()
         try await earlyInterruption()
         try await polling()
+        try await finalPollRace()
         await suspendedDiscovery()
         await failures()
         try await cancellation()
@@ -219,6 +252,38 @@ private final class Hardware: DesktopEnvironmentReading, PowerManaging {
         late.oversleep = .seconds(8)
         await late.rejected(.displayUnavailable)
         precondition(late.starts == 0 && late.now > .seconds(8))
+    }
+
+    static func finalPollRace() async throws {
+        enum Outcome { case ready, overslept, suspended }
+        for first in [DeadlineRace.Wake.watchdog, .poll] {
+            for outcome in [Outcome.ready, .overslept, .suspended] {
+                let f = Fixture(), peer = Peer(), race = DeadlineRace(first)
+                f.race = race
+                f.hardware.state.displayCount = 0
+                f.displayAt = .seconds(8)
+                switch outcome {
+                case .ready:
+                    _ = try await f.hub.attach(peer.session)
+                    peer.started()
+                    precondition(f.now == .seconds(8) && f.deadlineLookups == 1 && f.starts == 1)
+                    f.hub.detach(peer.session.id)
+                case .overslept:
+                    f.oversleep = .seconds(8)
+                    await f.rejected(.displayUnavailable, peer: peer)
+                    precondition(f.now > .seconds(8) && f.deadlineLookups == 0 && f.starts == 0)
+                case .suspended:
+                    f.stall = .lookup
+                    await f.rejected(.displayUnavailable, peer: peer)
+                    precondition(f.now == .seconds(8) && f.deadlineLookups == 1)
+                    f.unblock!.resume()
+                    while !f.lookupReturned { await Task.yield() }
+                    precondition(f.starts == 0)
+                }
+                while race.order.count < 2 { await Task.yield() }
+                precondition(race.order.first == first && f.hardware.live.isEmpty)
+            }
+        }
     }
 
     static func suspendedDiscovery() async {
