@@ -40,7 +40,7 @@
 - Modify: `desktop/build-mac.sh`
 
 **Interfaces:**
-- Typed schema fields: `v`, `time`, `monoMs`, `level`, `component`, `event`, `sessionId`, optional `stage`, `outcome`, `code`, `durationMs`, `bytesIn`, `bytesOut`, `frames`, `width`, `height`, `count`.
+- Typed schema fields: `v`, `time`, `monoMs`, `level`, `component`, `event`, `sessionId`, optional `targetTag`, `stage`, `outcome`, `code`, `durationMs`, `bytesIn`, `bytesOut`, `frames`, `width`, `height`, `count`.
 - Event/component/stage/outcome/code values are enums or allowlists; arbitrary maps/messages are forbidden.
 - `DesktopLogPolicy.encode(event)` returns one bounded JSON line or rejects the event.
 - `targetTag(installSalt, shortcutId)` returns a short HMAC-derived pseudonym without persisting shortcut/host/user text.
