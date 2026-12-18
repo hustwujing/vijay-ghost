@@ -76,8 +76,8 @@ function desktopInput(command,geometry){
 
   if(command==='clear-input'||command==='pause-input'){
     window.desktopControls?.reset();
+    releasePointer();
     if(command==='pause-input')paused=true;
-    gesture=null;
     toolbar?.pause();
     $('form input').blur();
     $('form input').value='';
@@ -142,24 +142,55 @@ if(config.embedded){
   });
   video.onresize=()=>{controls.reset();controls.layout()};
 }
+function releasePointer(){
+  if(gesture?.dragging)send({kind:'up',...gesture.last});
+  gesture=null;
+}
 if(config.control){
+  const inside=p=>p.x>=0&&p.x<=1&&p.y>=0&&p.y<=1;
+  const physical=e=>!paused&&e.isPrimary&&e.pointerType!=='touch'&&(!config.embedded||reported);
   video.oncontextmenu=e=>e.preventDefault();
   video.onpointerdown=e=>{
-    if(config.embedded&&e.pointerType==='touch')return;
-    gesture=!paused&&e.isPrimary?{x:e.clientX,y:e.clientY,time:performance.now(),scroll:false}:null;
+    if(!physical(e)||![0,2].includes(e.button))return;
+    releasePointer();
+    const start=point(e);
+    if(!inside(start))return;
+    video.setPointerCapture(e.pointerId);
+    gesture={id:e.pointerId,start,button:e.button,x:e.clientX,y:e.clientY};
   };
-  video.onpointercancel=()=>gesture=null;
+  video.onpointercancel=video.onlostpointercapture=e=>{
+    if(gesture?.id===e.pointerId)releasePointer();
+  };
+  window.addEventListener('blur',releasePointer);
   video.onpointerup=e=>{
-    if(!gesture||(config.embedded&&e.pointerType==='touch'))return;
-    const g=gesture;gesture=null;
+    if(!physical(e)||gesture?.id!==e.pointerId)return;
+    const g=gesture;
+    releasePointer();
     const pos=point(e);
-    if(!g.scroll&&Math.hypot(e.clientX-g.x,e.clientY-g.y)<10&&pos.x>=0&&pos.x<=1&&pos.y>=0&&pos.y<=1)
-      send({kind:performance.now()-g.time>550?'right':'click',...pos});
+    if(!g.dragging&&inside(pos))send({kind:g.button===2?'right':'click',...pos});
   };
   video.onpointermove=e=>{
-    if(!gesture||(config.embedded&&e.pointerType==='touch'))return;
-    const y=e.clientY-gesture.y;
-    if(Math.abs(y)>8){gesture.scroll=true;gesture.y=e.clientY;send({kind:'scroll',y:Math.round(y*2)})}
+    if(!physical(e))return;
+    const pos=point(e);
+    if(!gesture){
+      if(!e.buttons&&inside(pos))send({kind:'move',...pos});
+      return;
+    }
+    if(gesture.id!==e.pointerId||gesture.button!==0)return;
+    if(!gesture.dragging){
+      if(Math.hypot(e.clientX-gesture.x,e.clientY-gesture.y)<3)return;
+      gesture.dragging=true;
+      send({kind:'down',...gesture.start});
+    }
+    const clamp=v=>Math.min(1,Math.max(0,v));
+    gesture.last={x:clamp(pos.x),y:clamp(pos.y)};
+    send({kind:'drag',...gesture.last});
+  };
+  video.onwheel=e=>{
+    e.preventDefault();
+    if(paused||!inside(point(e)))return;
+    const factor=e.deltaMode===1?16:e.deltaMode===2?video.clientHeight:1;
+    send({kind:'scroll',x:-e.deltaX*factor,y:-e.deltaY*factor});
   };
   $('#keyboard').hidden=false;
   $('#keyboard').onclick=()=>{const f=$('form');f.hidden=!f.hidden;if(!f.hidden)$('form input').focus()};

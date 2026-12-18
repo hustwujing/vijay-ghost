@@ -99,6 +99,7 @@ with sync_playwright() as pw:
         original = page.locator("video").bounding_box()
         page.mouse.click(75, original['y']+84)
         events = page.evaluate("messages.splice(0)")
+        events=[m for m in events if m["kind"]!="move"]
         assert len(events)==1 and events[0]["kind"]=="click"
         assert abs(events[0]["x"]-(75-original["x"])/original["width"]) < .005
         assert abs(events[0]["y"]-84/original["height"]) < .005
@@ -109,6 +110,7 @@ with sync_playwright() as pw:
         x,y = box['x']+box['width']/2,box['y']+box['height']/2
         assert page.evaluate("desktopInput('resume-input')") is True
         page.mouse.move(x,y)
+        assert page.evaluate("messages.splice(0).at(-1)?.kind==='move'")
         page.mouse.down()
         page.evaluate("desktopInput('pause-input')")
         page.evaluate("desktopInput('clear-input')")
@@ -118,11 +120,13 @@ with sync_playwright() as pw:
         assert not page.evaluate("window.messages")
         page.mouse.click(x,box['y']+5)
         page.mouse.click(x,y)
-        page.mouse.click(x,y,delay=600)
+        page.mouse.click(x,y,button='right')
         page.mouse.move(x,y)
         page.mouse.down()
         page.mouse.move(x,y-30)
         page.mouse.up()
+        page.mouse.wheel(12,48)
+        page.wait_for_function("messages.some(m=>m.kind==='scroll')")
         page.locator("#launcher").click()
         if os.environ.get('VG_TOOLBAR_SCREENSHOTS'):
             page.screenshot(path=root/'.build/toolbar.png')
@@ -132,14 +136,23 @@ with sync_playwright() as pw:
         page.locator("form input").fill("你好 Mac")
         page.locator("form button").click()
         page.locator('[data-key="Enter"]').click()
-        messages = page.evaluate("window.messages")
-        assert [m["kind"] for m in messages] == ["click","right","scroll","text","key"], messages
+        messages = page.evaluate("messages.filter(m=>m.kind!=='move')")
+        assert [m["kind"] for m in messages] == ["click","right","down","drag","up","scroll","text","key"], messages
+        assert messages[5]==dict(kind="scroll",x=-12,y=-48)
         assert abs(messages[0]['x']-.5)<.01 and abs(messages[0]['y']-.5)<.01
         assert messages[-2]["value"]=="你好 Mac" and messages[-1]["value"]=="Enter"
         page.wait_for_timeout(6300)
         assert counts and all(set(c) == {"type","taps","keys","scrolls"} for c in counts), counts
         assert [sum(c[k] for c in counts) for k in ("taps","keys","scrolls")] == [3,2,1], counts
         page.evaluate('messages.length=0')
+        page.mouse.move(x,y)
+        page.mouse.down()
+        page.mouse.move(x+40,y)
+        page.evaluate("desktopInput('pause-input');desktopInput('resume-input')")
+        page.mouse.up()
+        assert page.evaluate("messages.splice(0).map(m=>m.kind)")==['move','down','drag','up']
+        page.locator('#launcher').click()
+        page.locator('#keyboard').click()
         page.set_viewport_size(dict(width=320,height=568))
         assert page.evaluate('''document.documentElement.scrollWidth===320 &&
           [...document.querySelectorAll('#keyDock button')].every(b=>b.offsetWidth>=48&&b.offsetHeight>=48)''')
