@@ -214,13 +214,81 @@ def cancel_pending_gestures(page):
         atob(v.split(':')[2]).charCodeAt(0)===5 && atob(v.split(':')[2]).charCodeAt(1)===1).length===1""")
 
 
-def delayed_first_update(browser, cancel=False):
+def pending_desktop(browser):
     page=viewer(browser,'control')
     challenge(page)
     send(page,bytes(4))
     assert read(page)==b'\x01'
     send(page,INIT)
     wait(page,"rx.some(x=>x.startsWith('protocol:0:'))")
+    page.evaluate("rx.length=0")
+    return page
+
+
+def verify_first_pixels(browser,case):
+    page=pending_desktop(browser)
+    def rect(codec,data=b'',width=96,height=60):
+        return struct.pack(">HHHHi",0,0,width,height,codec)+data
+    def update(*rectangles):
+        return struct.pack(">BBH",0,0,len(rectangles))+b''.join(rectangles)
+    def before_live():
+        send(page,'resume-input:1')
+        page.wait_for_timeout(140)
+        assert page.evaluate("""!live && !ended && paused && rfb.viewOnly && !rx.includes('live') &&
+            !rx.some(x=>x.startsWith('input:')) && !$('panel').hidden && $('tools').hidden"""),case
+    def h264(data,flag):
+        return rect(50,struct.pack(">II",len(data),flag)+data)
+    copy=rect(1,struct.pack(">HH",0,0))
+    fill=rect(7,bytes([0x80,40,120,80]))
+
+    if case=='h264':
+        # 96x60 gray IDR encoded with libx264 baseline. Only SPS, PPS and IDR units.
+        frame=base64.b64decode('AAAAAWdCwAraGJ+4QAAAAwBAAAAMo8SJqAAAAAFozg/IAAAAAWWIhDomKAAIb0nJycnJ1111111111111111114=')
+        send(page,update(h264(b'',1)))
+        wait(page,"rx.includes('ack')")
+        before_live()
+        send(page,update(h264(frame[:33],2)))
+        before_live()
+        send(page,update(h264(frame,0)))
+        expected=[191,191,191]
+    elif case=='copy':
+        send(page,update(copy))
+        wait(page,"rx.includes('ack')")
+        before_live()
+        send(page,FRAME)
+        expected=[180,80,20]
+    elif case=='resize':
+        # A reset after a scheduled fill invalidates that same update, and a
+        # resize before the next paint invalidates a queued first-frame signal.
+        send(page,update(fill,rect(-223,width=108)))
+        wait(page,"rfb._fbWidth===108")
+        before_live()
+        send(page,update(fill)+update(rect(-223))+update(copy))
+        wait(page,"rfb._fbWidth===96")
+        before_live()
+        send(page,update(fill))
+        expected=[40,120,80]
+    else:
+        raise AssertionError(case)
+    wait(page,"rx.includes('live')")
+    pixels=page.evaluate("Array.from(rfb._canvas.getContext('2d').getImageData(10,10,1,1).data)")
+    assert all(abs(a-b)<6 for a,b in zip(pixels,expected)), (case,pixels)
+    assert page.evaluate("paused && rfb.viewOnly")
+    send(page,'resume-input:1')
+    wait(page,"!paused && !rfb.viewOnly")
+    if case=='resize':
+        send(page,update(rect(-223,width=100))+update(copy))
+        wait(page,"rfb._fbWidth===100")
+        page.wait_for_timeout(140)
+        assert page.evaluate("paused && rfb.viewOnly")
+        send(page,update(fill))
+        wait(page,"!paused && !rfb.viewOnly")
+    assert page.evaluate("rx.filter(x=>x==='live').length===1")
+    close(page)
+
+
+def delayed_first_update(browser, cancel=False):
+    page=pending_desktop(browser)
     # Defer loading an actual Tight JPEG. The pinned decoder must wait for
     # the image before it can flip the entire backbuffer onto the visible canvas.
     encoded=page.evaluate("""() => {
@@ -364,6 +432,9 @@ def connected(browser,mode,apple=False):
 if __name__=='__main__':
     with sync_playwright() as pw:
         browser=pw.chromium.launch(channel="chrome")
+        for case in ('h264','copy','resize'):
+            verify_first_pixels(browser,case)
+            print("First pixel and input gate passed:",case)
         delayed_first_update(browser)
         delayed_first_update(browser,cancel=True)
         print("Complete first update, delayed JPEG flush, both canvas regions and cancellation passed")

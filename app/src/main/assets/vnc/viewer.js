@@ -36,7 +36,7 @@ function clearCredentials(){
   }
   rfb._rfbCredentials={};
 }
-let echo='', composing=false, paused=true, inputEpoch=0, pointerMask=0;
+let echo='', composing=false, paused=true, wantsInput=false, inputEpoch=0, pointerMask=0;
 function resetEcho(mask=true){
   echo='';
   composing=false;
@@ -106,7 +106,40 @@ window.addEventListener('message',async event=>{
     // RFB 3.7+ offers a list. Pick Apple Remote Desktop when present,
     // even when the server advertises classic VNC first. Never retry credentials.
     class Viewer extends RFB {
+      constructor(...args){
+        super(...args);
+        // Observe this viewer's pinned Display at the decoder boundary. A
+        // CopyRect can reuse trusted pixels but never creates initial content.
+        // H.264 reset and context-only packets don't schedule videoFrame.
+        const display=this._display;
+        for(const name of ['fillRect','blitImage','imageRect','videoFrame']){
+          const draw=display[name].bind(display);
+          display[name]=(...params)=>{
+            draw(...params);
+            if(!this.decoding || this.frameReady)return;
+            const [x,y,w,h]=params;
+            if(w>0 && h>0 && x<this._fbWidth && y<this._fbHeight)this.updatePixels=true;
+          };
+        }
+      }
+      _resize(width,height){
+        // Invalidate even a flushed update awaiting its animation callback.
+        this.pendingFrame=null;
+        this.updatePixels=false;
+        this.frameReady=false;
+        if(!paused)this.pauseInput();
+        super._resize(width,height);
+      }
+      resumeIfReady(){
+        if(!this.frameReady || !wantsInput || !paused || ended)return;
+        this._gestures.attach(this._canvas);
+        this.viewOnly=readOnly;
+        paused=false;
+      }
       pauseInput(){
+        paused=true;
+        $('input').blur();
+        resetEcho();
         // noVNC 1.7 detach cancels the long-press and two-touch timers but
         // retains tracked touches. Never reuse that recognizer on resume.
         this._gestures.detach();
@@ -192,19 +225,28 @@ window.addEventListener('message',async event=>{
         catch(e){stop('PROTOCOL')}
         finally{this.ardPending=false;if(ended)clearCredentials()}
       }
-      _handleDataRect(){
-        const complete=super._handleDataRect();
-        if(complete && this._FBU.width && this._FBU.height)this.hasPixels=true;
-        return complete;
-      }
       _framebufferUpdate(){
-        // The pinned decoder can consume a rectangle long before it flips
-        // the complete update. Tight JPEG decoding can delay even that flip.
-        const complete=super._framebufferUpdate();
-        if(complete && this.hasPixels && !this.firstUpdate){
-          this.firstUpdate=true;
+        // An update may span many socket reads. Mark only draws scheduled
+        // by the decoder, never asynchronous render-queue replays.
+        if(this._FBU.rects===0)this.updatePixels=false;
+        let complete;
+        this.decoding=true;
+        try{complete=super._framebufferUpdate()}
+        finally{this.decoding=false}
+        if(complete && this.updatePixels && !this.frameReady && !this.pendingFrame){
+          const frame=this.pendingFrame={};
+          const current=()=>!ended && rfb===this && this.pendingFrame===frame &&
+            this._rfbConnectionState==='connected';
+          // The pinned flip can still be queued behind JPEG/video decode.
           this._display.flush().then(()=>{
-            if(!ended && rfb===this && this._rfbConnectionState==='connected')showDesktop(this);
+            if(!current())return;
+            requestAnimationFrame(()=>{
+              if(!current())return;
+              this.pendingFrame=null;
+              this.frameReady=true;
+              if(!live)showDesktop();
+              this.resumeIfReady();
+            });
           });
         }
         return complete;
@@ -268,15 +310,12 @@ window.addEventListener('message',async event=>{
         if(action[1]==='resume-input'){
           if(!live || epoch===inputEpoch)return;
           inputEpoch=epoch;
-          rfb._gestures.attach(rfb._canvas);
-          rfb.viewOnly=readOnly;
-          paused=false;
+          wantsInput=true;
+          rfb.resumeIfReady();
         }else{
           inputEpoch=epoch;
-          paused=true;
+          wantsInput=false;
           rfb.pauseInput();
-          $('input').blur();
-          resetEcho();
         }
         return;
       }
@@ -405,15 +444,12 @@ window.addEventListener('message',async event=>{
     port.postMessage('start');
   }catch(e){stop('CLIENT')}
 },{once:true});
-function showDesktop(viewer){
+function showDesktop(){
   stage(5,'已连接');
   $('title').textContent='连接成功';
   $('panel').hidden=true;
   $('tools').hidden=false;
   $('close').textContent='断开';
-  requestAnimationFrame(()=>{
-    if(ended || rfb!==viewer || viewer._rfbConnectionState!=='connected')return;
-    live=true;
-    port.postMessage('live');
-  });
+  live=true;
+  port.postMessage('live');
 }

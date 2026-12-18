@@ -679,6 +679,25 @@ public class VncTransportTest {
         send(type + ":" + epoch + ":" + android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP));
     }
 
+    @Test public void credentialAcceptanceAndForegroundingCannotEnableInputBeforeTheRenderedFrame() {
+        open(true);
+        fixture.seed(VNC);
+        send("credential-request:VNC");
+        fixture.confirm();
+        flushResponse();
+        send("credential-accepted:" + attempt());
+        owner.pause().resume();
+        java.util.Queue<?> pending = ReflectionHelpers.getField(transport, "outgoing");
+        assertTrue(pending.isEmpty());
+        packet("input", 0, 4,1,0,0,0,0,0,97);
+        assertTrue(pending.isEmpty());
+        assertFalse(ports[1].getReceivedMessages().stream().anyMatch(value -> value.startsWith("resume-input:")));
+        send("live");
+        assertTrue(ports[1].getReceivedMessages().contains("resume-input:1"));
+        packet("input", 1, 4,1,0,0,0,0,0,97);
+        assertEquals(1, pending.size());
+    }
+
     @Test public void pausedWriterDropsAndWipesQueuedKeysAndPointerButPreservesProtocolAndReleases() throws Exception {
         inputSession(true);
         java.util.Queue<?> frames = ReflectionHelpers.getField(transport, "outgoing");
