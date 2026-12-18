@@ -1,5 +1,6 @@
 package com.termux.app.mobile.desktop.credential;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
 
@@ -35,6 +36,10 @@ public final class DesktopCredentialRepository {
     private final TransactionGuard guard;
     private final CredentialCipher cipher;
 
+    public DesktopCredentialRepository(Context context) {
+        this(context, new DesktopCredentialCrypto(context));
+    }
+
     DesktopCredentialRepository(Context context, CredentialCipher cipher) {
         this(new Preferences(context.getSharedPreferences("desktop_credentials", Context.MODE_PRIVATE)), cipher);
     }
@@ -66,17 +71,76 @@ public final class DesktopCredentialRepository {
         }
     }
 
+    // Compare the entire slot on completion. A different auth scheme shares the same
+    // storage key, and a late protocol result must not replace or stale another attempt.
+    static final class Snapshot {
+        final DesktopCredentialStatus status;
+        private final String value;
+        private final String ciphertext;
+
+        Snapshot(String value, Record record) {
+            this.value = value;
+            status = record == null ? MISSING : record.status;
+            ciphertext = record == null ? null : record.ciphertext;
+        }
+    }
+
+    Snapshot snapshot(DesktopCredentialScope scope) {
+        synchronized (guard) {
+            if (recoveryRequired()) return null;
+            String value = persistence.get(scope.storageKey());
+            return new Snapshot(value, parse(scope, value));
+        }
+    }
+
+    private boolean matches(DesktopCredentialScope scope, Snapshot snapshot) {
+        return snapshot == null || java.util.Objects.equals(snapshot.value, persistence.get(scope.storageKey()));
+    }
+
+    private boolean current(DesktopCredentialScope scope, Snapshot snapshot) {
+        synchronized (guard) {
+            return !recoveryRequired() && matches(scope, snapshot);
+        }
+    }
+
+    // Recheck after the system prompt and after Keystore returns. Never hold the
+    // preference lock across a slow decryption. A null lease means the record changed.
+    DesktopCredentialLease open(Activity owner, String id, DesktopCredentialScope scope,
+                                DesktopCredentialUnlock.Session session, Snapshot snapshot)
+            throws GeneralSecurityException {
+        if (snapshot.status != VALID || !current(scope, snapshot)) return null;
+        if (scope.type() == MAC_LOGIN && session == null) throw new GeneralSecurityException();
+        DesktopCredentialLease lease = scope.type() == WEBRTC
+            ? new DesktopCredentialLease(cipher.decrypt(scope, snapshot.ciphertext))
+            : session.open(owner, id, scope, cipher, snapshot.ciphertext);
+        try {
+            if (!current(scope, snapshot)) return null;
+            DesktopCredentialLease result = lease;
+            lease = null;
+            return result;
+        } finally {
+            if (lease != null) lease.close();
+        }
+    }
+
     /** Call only after protocol authentication succeeds. The caller still owns password. */
     public boolean saveVerified(DesktopCredentialScope scope, char[] password) {
+        try {
+            return saveVerified(scope, password, null);
+        } catch (GeneralSecurityException | RuntimeException failure) {
+            return false;
+        }
+    }
+
+    boolean saveVerified(DesktopCredentialScope scope, char[] password, Snapshot expected)
+            throws GeneralSecurityException {
         if (password == null || password.length == 0) return false;
         synchronized (guard) {
-            if (!recover()) return false;
+            if (!recover() || !matches(scope, expected)) return false;
             String ciphertext;
             char[] copy = password.clone();
             try {
                 ciphertext = cipher.encrypt(scope, copy);
-            } catch (GeneralSecurityException | RuntimeException failure) {
-                return false;
             } finally {
                 Arrays.fill(copy, '\0');
             }
@@ -86,7 +150,12 @@ public final class DesktopCredentialRepository {
     }
 
     public boolean markRejected(DesktopCredentialScope scope) {
+        return markRejected(scope, null);
+    }
+
+    boolean markRejected(DesktopCredentialScope scope, Snapshot expected) {
         synchronized (guard) {
+            if (expected != null && (!recover() || !matches(scope, expected))) return false;
             Record record = read(scope);
             return record != null && (record.status == NEEDS_UPDATE ||
                 write(scope, NEEDS_UPDATE, record.ciphertext));
@@ -131,6 +200,10 @@ public final class DesktopCredentialRepository {
         Map<String, String> previous = guard.pendingRestore;
         // A null value in the snapshot records a missing key before the failed write.
         String value = previous != null && previous.containsKey(key) ? previous.get(key) : persistence.get(key);
+        return parse(scope, value);
+    }
+
+    private static Record parse(DesktopCredentialScope scope, String value) {
         if (value == null) return null;
         String[] parts = value.split(":", 3);
         if (parts.length != 3 || !scope.id().equals(parts[0]) || parts[2].isEmpty()) return null;

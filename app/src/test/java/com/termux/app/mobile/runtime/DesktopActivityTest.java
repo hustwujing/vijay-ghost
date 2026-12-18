@@ -9,6 +9,11 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.WebView;
 import android.widget.Button;
+import android.widget.CheckBox;
+import android.view.WindowManager;
+import com.termux.app.mobile.desktop.credential.*;
+
+import static com.termux.app.mobile.desktop.credential.DesktopCredentialStatus.*;
 import android.widget.EditText;
 import android.widget.TextView;
 import com.termux.app.mobile.shortcut.ConnectionShortcut;
@@ -40,17 +45,108 @@ public class DesktopActivityTest {
                 .putExtra("shortcut","office").putExtra("control",control);
             org.robolectric.android.controller.ActivityController<DesktopActivity> activity=
                 Robolectric.buildActivity(DesktopActivity.class,intent).setup();
+            CredentialFixture.awaitVault();
             AlertDialog dialog=ShadowAlertDialog.getLatestAlertDialog();
             assertTrue(dialog.isShowing());
             EditText field=dialog.getWindow().getDecorView().findViewWithTag("desktop_password");
             assertNotNull(field);
             assertFalse(field.isSaveEnabled());
+            assertEquals(View.IMPORTANT_FOR_AUTOFILL_NO,field.getImportantForAutofill());
+            assertTrue((dialog.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE)!=0);
+            CheckBox save=dialog.getWindow().getDecorView().findViewWithTag("desktop_save");
+            assertNotNull(save);
+            assertFalse(save.isChecked());
             assertEquals(0,field.length());
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
             assertTrue(dialog.isShowing());
             assertNotNull(field.getError());
             dialog.cancel();
             activity.pause().stop().destroy();
+        }
+    }
+
+    private static final DesktopCredentialScope WEB = new DesktopCredentialScope(
+        "office", "host", "tester", DesktopCredentialType.WEBRTC);
+
+    @Test public void staleDesktopStartsWithUpdateOnAndCancellingClearsTheField() {
+        Context context = RuntimeEnvironment.getApplication();
+        new ConnectionShortcutRepository(context).save(new ConnectionShortcut("office","Office","host","tester"));
+        CredentialFixture fixture = new CredentialFixture(Robolectric.setupActivity(android.app.Activity.class));
+        fixture.seed(WEB);
+        assertTrue(fixture.vault.markRejected(WEB));
+        try (ActivityController<DesktopActivity> owner = Robolectric.buildActivity(DesktopActivity.class,
+                new Intent(context, DesktopActivity.class).putExtra("shortcut","office")).setup()) {
+            CredentialFixture.awaitVault();
+            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            CheckBox save = dialog.getWindow().getDecorView().findViewWithTag("desktop_save");
+            assertNotNull(save);
+            assertTrue(save.isChecked());
+            EditText field = dialog.getWindow().getDecorView().findViewWithTag("desktop_password");
+            assertEquals(0, field.length());
+            field.setText("test-value");
+            dialog.cancel();
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(0, field.length());
+            assertEquals(NEEDS_UPDATE, fixture.vault.status(WEB));
+        }
+    }
+
+    private CredentialFixture afterProof(DesktopActivity activity, boolean saved) {
+        DesktopCredentialController previous = ReflectionHelpers.getField(activity,"credentials");
+        previous.close();
+        CredentialFixture fixture = new CredentialFixture(activity);
+        if (saved) fixture.seed(WEB);
+        ReflectionHelpers.setField(activity,"credentials",fixture.controller);
+        fixture.controller.request(WEB, "0123456789abcdef0123456789abcdef",
+            (update, entry) -> entry.submit(new char[]{'x'}, true), (lease, save, failure) -> {
+                assertNull(failure);
+                ReflectionHelpers.setField(activity,"password",lease);
+                ReflectionHelpers.setField(activity,"saveRequested",save);
+            });
+        ReflectionHelpers.setField(activity,"proofSent",true);
+        return fixture;
+    }
+
+    @Test public void onlyTypedRejectionAfterProofStalesTheSavedCredential() throws Exception {
+        for (String value : new String[]{"SSH_UNAVAILABLE","HOST_KEY_REJECTED","DEVICE_PROOF_REJECTED",
+                "KEYCHAIN_LOCKED","POWER_WAKE_FAILED","SYSTEM_ASLEEP","SCREEN_PERMISSION_REVOKED",
+                "CAPTURE_START_FAILED","ICE_DIRECT_FAILED","PASSWORD_REJECTED","legacy","timeout"}) {
+            try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
+                DesktopActivity activity = owner.get();
+                CredentialFixture fixture = afterProof(activity, true);
+                DesktopCredentialLease lease = ReflectionHelpers.getField(activity,"password");
+                macLine(activity,"VG-SSH");
+                if (value.equals("timeout")) shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(130));
+                else macLine(activity,value.equals("legacy") ? "ERROR proof" : "VG-ERROR 1 " + value);
+                assertEquals(value.equals("PASSWORD_REJECTED") ? NEEDS_UPDATE : VALID, fixture.vault.status(WEB));
+                assertThrows(IllegalStateException.class, lease::copy);
+                assertTrue(fixture.vault.delete(WEB));
+            }
+        }
+    }
+
+    @Test public void legacyOfferDiscardsPasswordEvenWithoutTypedResult() throws Exception {
+        try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
+            DesktopActivity activity = owner.get();
+            CredentialFixture fixture = afterProof(activity, false);
+            DesktopCredentialLease lease = ReflectionHelpers.getField(activity,"password");
+            macLine(activity, "VG1 " + offer(false));
+            assertThrows(IllegalStateException.class, lease::copy);
+            assertEquals(MISSING, fixture.vault.status(WEB));
+        }
+    }
+
+    @Test public void onlyTypedAuthenticationCommitsOptedInDesktopPassword() throws Exception {
+        try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
+            DesktopActivity activity = owner.get();
+            CredentialFixture fixture = afterProof(activity, false);
+            macLine(activity, "VG-SSH");
+            macLine(activity, "VG-VERIFIED");
+            assertEquals(MISSING, fixture.vault.status(WEB));
+            macLine(activity, "VG-STATUS 1 AUTHENTICATED");
+            assertEquals(VALID, fixture.vault.status(WEB));
+            macLine(activity,"VG-ERROR 1 PASSWORD_REJECTED");
+            assertEquals(VALID, fixture.vault.status(WEB));
         }
     }
 
@@ -277,6 +373,7 @@ public class DesktopActivityTest {
         Intent intent = new Intent(context, DesktopActivity.class)
             .putExtra("shortcut", "office").putExtra("control", control);
         ActivityController<DesktopActivity> controller = Robolectric.buildActivity(DesktopActivity.class, intent).setup();
+        CredentialFixture.awaitVault();
         ShadowAlertDialog.getLatestAlertDialog().dismiss();
         return controller;
     }

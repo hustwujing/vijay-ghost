@@ -1,0 +1,56 @@
+package com.termux.app.mobile.desktop.credential;
+
+import android.app.Activity;
+import android.app.KeyguardManager;
+import android.os.Looper;
+import org.robolectric.util.ReflectionHelpers;
+
+import java.util.Arrays;
+import java.util.concurrent.Executor;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import javax.crypto.spec.SecretKeySpec;
+
+import static org.junit.Assert.*;
+import static org.robolectric.Shadows.shadowOf;
+
+/** Exercise the real vault and Android gate using an in-memory key and system response. */
+public final class CredentialFixture {
+    public final DesktopCredentialController controller;
+    public final DesktopCredentialRepository vault;
+    public DesktopCredentialUnlock.Completion confirmation;
+    public DesktopCredentialController.Failure error;
+
+    public CredentialFixture(Activity activity) {
+        shadowOf(activity.getSystemService(KeyguardManager.class)).setIsDeviceSecure(true);
+        vault = new DesktopCredentialRepository(activity, new DesktopCredentialCrypto(activity,
+            (spec, create) -> new SecretKeySpec(new byte[32], "AES")));
+        controller = new DesktopCredentialController(activity, vault, new DesktopCredentialUnlock(
+            (host, signal, done) -> confirmation = done), Runnable::run, failure -> error = failure);
+    }
+
+    public void seed(DesktopCredentialScope scope) {
+        char[] password = {'a', 'b'};
+        try { assertTrue(vault.saveVerified(scope, password)); }
+        finally { Arrays.fill(password, '\0'); }
+    }
+
+    public void cancel() {
+        assertNotNull(confirmation);
+        confirmation.finish(DesktopCredentialUnlock.Failure.CANCELLED);
+    }
+
+    public void confirm() {
+        assertNotNull(confirmation);
+        confirmation.finish(null);
+    }
+
+    public static void awaitVault() {
+        CountDownLatch read = new CountDownLatch(1);
+        Executor io = ReflectionHelpers.getStaticField(DesktopCredentialController.class, "IO");
+        io.execute(read::countDown);
+        try { assertTrue(read.await(5, TimeUnit.SECONDS)); }
+        catch (InterruptedException interrupted) { throw new AssertionError(interrupted); }
+        shadowOf(Looper.getMainLooper()).idle();
+    }
+}

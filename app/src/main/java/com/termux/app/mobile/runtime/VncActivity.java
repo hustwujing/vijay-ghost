@@ -10,6 +10,13 @@ import android.util.Base64;
 import android.view.*;
 import android.webkit.*;
 import android.widget.TextView;
+import android.widget.Toast;
+import com.termux.app.mobile.desktop.credential.DesktopCredentialController;
+import com.termux.app.mobile.desktop.credential.DesktopCredentialLease;
+import com.termux.app.mobile.desktop.credential.DesktopCredentialScope;
+import com.termux.app.mobile.desktop.credential.DesktopCredentialScope.MacAuth;
+import com.termux.app.mobile.desktop.credential.DesktopCredentialType;
+import java.util.Arrays;
 import com.termux.app.mobile.OnboardingState;
 import com.termux.app.mobile.OnboardingStateRepository;
 import com.termux.app.mobile.shortcut.ConnectionShortcut;
@@ -24,7 +31,9 @@ import java.util.regex.Pattern;
 /** A local-only noVNC page. The binary stream travels over SSH stdio, with no listening port. */
 public final class VncActivity extends Activity {
     static final String ORIGIN = "https://vnc.invalid/";
-    private static final Pattern COPY_CODE = Pattern.compile("copy:VNC-[1-5]-[A-Z]{2,12}");
+    private static final Pattern COPY_CODE = Pattern.compile("copy:VNC-[1-5]-(?:"
+        + "SETUP|RELAY|SSH|KEY|HOST|POLICY|SERVICE|AUTH|ACCOUNT|CANCELLED|INSECURE|EXPIRED|LOCKED|"
+        + "UNAVAILABLE|RECOVERY|STORAGE|SCHEME|PROTOCOL|CLOSED|CLIENT|DATA|QUEUE|TIMEOUT)");
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newFixedThreadPool(3);
     private final Semaphore window = new Semaphore(8);
@@ -35,6 +44,12 @@ public final class VncActivity extends Activity {
     private WebView viewer;
     private WebMessagePort port;
     private boolean started;
+    private boolean draining;
+    private DesktopCredentialController credentials;
+    private DesktopCredentialPrompt prompt;
+    private DesktopCredentialScope scope;
+    private DesktopCredentialLease password;
+    private boolean saveRequested;
     private final Runnable timeout = () -> error("TIMEOUT");
 
     @Override protected void onCreate(Bundle state) {
@@ -67,6 +82,8 @@ public final class VncActivity extends Activity {
     }
 
     private void load(ConnectionShortcut machine) {
+        credentials = new DesktopCredentialController(this,
+            problem -> Toast.makeText(this, problem.message, Toast.LENGTH_LONG).show());
         viewer = new WebView(this);
         viewer.setBackgroundColor(0xff0b1018);
         viewer.setSaveEnabled(false);
@@ -75,6 +92,7 @@ public final class VncActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(false);
         settings.setSaveFormData(false);
         settings.setSavePassword(false);
         settings.setSupportMultipleWindows(false);
@@ -95,7 +113,7 @@ public final class VncActivity extends Activity {
                 port=pair[0];
                 port.setWebMessageCallback(new WebMessagePort.WebMessageCallback(){
                     @Override public void onMessage(WebMessagePort p, WebMessage message) {
-                        receive(machine,message.getData());
+                        if (p == port && !isFinishing() && !isDestroyed()) receive(machine,message.getData());
                     }
                 });
                 String mode=getIntent().getBooleanExtra("control",false)?"control":"view";
@@ -125,12 +143,26 @@ public final class VncActivity extends Activity {
                 started=true;
                 ui.removeCallbacks(timeout);
                 ui.postDelayed(timeout,35000);
-                post("user:"+machine.getUser());
                 io.execute(()->connect(machine));
                 break;
-            case "ack": if(window.availablePermits()<8)window.release(); break;
-            case "credentials": ui.removeCallbacks(timeout);ui.postDelayed(timeout,120000); break;
-            case "auth": ui.removeCallbacks(timeout);ui.postDelayed(timeout,40000); break;
+            case "ack":
+                if (window.availablePermits() < 8) window.release();
+                if (draining && window.availablePermits() == 8) shutdown();
+                break;
+            case "credential-request:ARD": request(machine, MacAuth.ARD); break;
+            case "credential-request:VNC": request(machine, MacAuth.VNC); break;
+            case "credential-accepted":
+                if (password != null) {
+                    credentials.authenticationSucceeded(scope, password, saveRequested);
+                    password = null;
+                }
+                break;
+            case "credential-rejected":
+                if (password != null) {
+                    credentials.authenticationRejected(scope, password);
+                    password = null;
+                }
+                break;
             case "live": ui.removeCallbacks(timeout);break;
             case "stop": shutdown();break;
             default:
@@ -139,6 +171,49 @@ public final class VncActivity extends Activity {
                         if(!outgoing.offer(Base64.decode(data.substring(2), Base64.NO_WRAP)))error("QUEUE");
                     } catch(IllegalArgumentException malformed){error("DATA");}
                 }
+        }
+    }
+
+    private void request(ConnectionShortcut machine, MacAuth auth) {
+        if (!started || scope != null) return;
+        ui.removeCallbacks(timeout);
+        ui.postDelayed(timeout, 120000);
+        scope = DesktopCredentialScope.from(machine, DesktopCredentialType.MAC_LOGIN, auth);
+        prompt = new DesktopCredentialPrompt(this, machine, getIntent().getBooleanExtra("control", false), auth);
+        WebMessagePort channel = port;
+        credentials.request(scope, java.util.UUID.randomUUID().toString().replace("-", ""), prompt,
+            (lease, save, failure) -> {
+                if (closed || port != channel) { credentials.close(); return; }
+                if (failure != null) {
+                    error(failure == DesktopCredentialController.Failure.INSECURE_DEVICE
+                        ? "INSECURE" : failure.name());
+                    return;
+                }
+                ui.removeCallbacks(timeout);
+                ui.postDelayed(timeout, 40000);
+                password = lease;
+                saveRequested = save;
+                sendCredential(channel, auth, lease);
+            });
+    }
+
+    private void sendCredential(WebMessagePort channel, MacAuth auth, DesktopCredentialLease lease) {
+        // WebMessage requires a string. Build only the final message, never a separate password string.
+        String prefix = auth == MacAuth.ARD ? "credential:ARD:" + prompt.username() + "\n" : "credential:VNC:";
+        char[] copy = null, payload = null;
+        try {
+            copy = lease.copy();
+            payload = new char[prefix.length() + copy.length];
+            prefix.getChars(0, prefix.length(), payload, 0);
+            System.arraycopy(copy, 0, payload, prefix.length(), copy.length);
+            channel.postMessage(new WebMessage(new String(payload)));
+        } catch (RuntimeException unavailable) {
+            credentials.close();
+            password = null;
+            error("CLIENT");
+        } finally {
+            if (copy != null) Arrays.fill(copy, '\0');
+            if (payload != null) Arrays.fill(payload, '\0');
         }
     }
 
@@ -224,14 +299,25 @@ public final class VncActivity extends Activity {
     private void error(String code) {
         ui.post(()->{
             if(closed)return;
-            if(port!=null && started)port.postMessage(new WebMessage("error:"+code));
-            else unavailable();
+            if (port != null && started) {
+                port.postMessage(new WebMessage("error:" + code));
+                // SSH may reach EOF before the WebView decodes the last SecurityResult.
+                // Messages on this port are ordered. Drain up to the final ack or stop,
+                // still bounded by the authentication timeout.
+                if ("CLOSED".equals(code) && password != null && window.availablePermits() < 8) {
+                    draining = true;
+                    return;
+                }
+            } else unavailable();
             shutdown();
         });
     }
 
     private void shutdown() {
         closed=true;
+        if (prompt != null) prompt.close();
+        if (credentials != null) credentials.close();
+        password = null;
         ui.removeCallbacks(timeout);
         if(tunnel!=null)tunnel.destroy();
         io.shutdownNow();
@@ -240,7 +326,12 @@ public final class VncActivity extends Activity {
 
     @Override protected void onDestroy() {
         shutdown();
-        if(port!=null)port.close();
+        if (port != null) {
+            try { port.postMessage(new WebMessage("dispose")); }
+            catch (IllegalStateException disconnected) { /* The page has already gone away. */ }
+            port.close();
+            port = null;
+        }
         if(viewer!=null) {
             if(viewer.getParent() instanceof ViewGroup)((ViewGroup)viewer.getParent()).removeView(viewer);
             viewer.destroy();

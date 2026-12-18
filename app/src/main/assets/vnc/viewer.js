@@ -11,6 +11,13 @@ const errors = {
   SERVICE:'无法访问屏幕共享。请在 Mac 的「系统设置 → 通用 → 共享」中检查屏幕共享是否已开启。',
   AUTH:'VNC 密码未通过，请核对 Mac 屏幕共享设置中的独立密码。',
   ACCOUNT:'Mac 账号认证失败，请检查用户名、登录密码和屏幕共享的用户权限。',
+  CANCELLED:'已取消密码输入或手机认证。',
+  INSECURE:'请先设置安全锁屏，再使用保存的密码。',
+  EXPIRED:'手机认证已超时，请重新连接并验证身份。',
+  LOCKED:'手机认证暂时锁定，请稍后重试。',
+  UNAVAILABLE:'手机认证或密钥库暂不可用，请稍后重试。',
+  RECOVERY:'密码密钥或密文不可用，需要恢复。原记录已保留。',
+  STORAGE:'密码记录无法读取或更新，请检查存储空间并重启应用。',
   SCHEME:'服务器未提供 Mac 账号或标准 VNC 密码认证。',
   PROTOCOL:'屏幕共享协议协商失败，请确认目标是兼容的 VNC 服务。',
   CLOSED:'共享已结束或网络已断开。可从手机重新连接。',
@@ -19,7 +26,16 @@ const errors = {
   QUEUE:'当前网络传输过慢，请重新连接。',
   TIMEOUT:'等待响应超时，请检查网络和 Mac 共享状态。'
 };
-let appleLogin=false;
+let scheme, submitted=false;
+function clearCredentials(){
+  if(!rfb)return;
+  const credentials=rfb._rfbCredentials;
+  for(const key of Object.keys(credentials)){
+    if(credentials[key] instanceof Uint8Array)credentials[key].fill(0);
+    delete credentials[key];
+  }
+  rfb._rfbCredentials={};
+}
 let echo='', composing=false;
 function resetEcho(mask=true){
   echo='';
@@ -32,7 +48,7 @@ function resetEcho(mask=true){
   }
 }
 document.addEventListener('visibilitychange',()=>{if(document.hidden)resetEcho()});
-window.addEventListener('pagehide',()=>resetEcho());
+window.addEventListener('pagehide',()=>stop('CLOSED'));
 let port, rfb, ended=false, index=0, live=false, readOnly=true, firstRect=false;
 function stage(n,hint) {
   index=n;
@@ -43,16 +59,15 @@ stage(0,'正在检查 Relay 通道…');
 function stop(code) {
   if(ended)return;
   ended=true;
-  $('secret').value='';
+  clearCredentials();
   resetEcho();
-  $('login').hidden=$('tools').hidden=true;
+  $('tools').hidden=true;
   $('panel').hidden=false;
   document.querySelector('header').hidden=false;
   $('close').textContent='返回';
   $('title').textContent=live?'连接已结束':'连接未完成';
   if(index<steps.length)steps[index].className='bad';
-  if(appleLogin && code==='AUTH')code='ACCOUNT';
-  if(rfb)rfb._rfbCredentials={};
+  if(scheme==='ARD' && code==='AUTH')code='ACCOUNT';
   $('note').textContent=errors[code] || errors.PROTOCOL;
   $('failure').hidden=false;
   $('code').textContent='VNC-'+Math.min(index+1,5)+'-'+code;
@@ -72,6 +87,8 @@ window.addEventListener('message',async event=>{
   $('mode').textContent=readOnly?'VNC · 仅查看':'VNC · 控制';
   if(readOnly)document.querySelectorAll('[data-key],#keyboard').forEach(b=>b.hidden=true);
   try {
+    const {initLogging}=await import('./novnc/core/util/logging.js');
+    initLogging('none'); // Protocol failure details can include arbitrary remote text.
     const {default:RFB}=await import('./novnc/core/rfb.js');
     const {default:keysyms}=await import('./novnc/core/input/keysymdef.js');
     // RFB 3.7+ offers a list. Pick Apple Remote Desktop when present,
@@ -90,11 +107,32 @@ window.addEventListener('message',async event=>{
       _negotiateAuthentication(){
         // RFB 3.3 allows the server to pick the scheme.
         if(![2,30].includes(this._rfbAuthScheme)){stop('SCHEME');return false}
-        return super._negotiateAuthentication();
+        if(ended)return false;
+        const result=super._negotiateAuthentication();
+        if(this._rfbInitState==='SecurityResult')clearCredentials();
+        return result;
+      }
+      _handleSecurityResult(){
+        // securityfailure can also mean pre-auth negotiation failed. Only a
+        // complete SecurityResult after we sent a response can update the vault.
+        if(ended || this._sock.rQwait('security result',4))return false;
+        if(!submitted){stop('PROTOCOL');return false}
+        submitted=false;
+        const status=new DataView(this._sock.rQpeekBytes(4).buffer).getUint32(0);
+        clearCredentials();
+        if(status===0){
+          port.postMessage('credential-accepted');
+          stage(4,'密码已通过，等待首帧…');
+          return super._handleSecurityResult();
+        }
+        if(status===1)port.postMessage('credential-rejected');
+        stop(status===1?'AUTH':'PROTOCOL');
+        return false;
       }
       async _negotiateARDAuthAsync(...args){
         try{await super._negotiateARDAuthAsync(...args)}
         catch(e){stop('PROTOCOL')}
+        finally{if(ended)clearCredentials()}
       }
       _handleDataRect(){
         const complete=super._handleDataRect();
@@ -124,49 +162,35 @@ window.addEventListener('message',async event=>{
     rfb.viewOnly=readOnly;
     rfb.qualityLevel=5;
     rfb.compressionLevel=6;
-    rfb.addEventListener('credentialsrequired',event=>{
-      appleLogin=event.detail.types.includes('username');
-      $('account').hidden=!appleLogin;
-      $('username').required=appleLogin;
-      $('title').textContent=appleLogin?'登录 Mac':'验证 VNC 密码';
-      $('secretLabel').textContent=appleLogin?'Mac 登录密码':'独立 VNC 密码';
-      $('secret').placeholder=appleLogin?'输入此 Mac 的登录密码':'输入屏幕共享设置中的密码';
-      stage(3,appleLogin?'使用获准共享屏幕的 Mac 本机账号。密码仅用于本次连接。':
-          '这台机器只提供 VNC 密码验证。请勿使用 Mac 登录密码或 Relay 密码。');
-      $('login').hidden=false;
-      port.postMessage('credentials');
-      $(appleLogin&&!$('username').value?'username':'secret').focus();
+    rfb.addEventListener('credentialsrequired',()=>{
+      if(ended || scheme)return;
+      scheme=rfb._rfbAuthScheme===30?'ARD':'VNC';
+      $('title').textContent=scheme==='ARD'?'登录 Mac':'验证 VNC 密码';
+      stage(3,'正在等待手机验证登录身份…');
+      port.postMessage('credential-request:'+scheme);
     });
-    $('login').onsubmit=e=>{
-      e.preventDefault();
-      const password=$('secret').value;
-      const username=$('username').value.trim();
-      if(appleLogin){
-        const length=value=>new TextEncoder().encode(value).length;
-        if(!username || !password || length(username)>63 || length(password)>63){
-          $('note').textContent='Mac 用户名和密码不能为空，每项最多 63 个 UTF-8 字节。';
-          return;
-        }
-      }else if(!/^[\x20-\x7e]{1,8}$/.test(password)){
-        $('note').textContent='独立 VNC 密码限 1 至 8 个可打印 ASCII 字符。';
-        return;
-      }
-      $('secret').value='';
-      $('login').hidden=true;
-      $('note').textContent='正在验证…';
-      port.postMessage('auth');
-      rfb.sendCredentials(appleLogin?{username,password}:{password});
-    };
-    rfb.addEventListener('securityfailure',()=>stop('AUTH'));
-    rfb.addEventListener('connect',()=>{
-      rfb._rfbCredentials={};
-      stage(4,'密码已通过，等待首帧…');
-    });
-    rfb.addEventListener('disconnect',()=>stop(index===2?'SCHEME':index===3?'AUTH':live?'CLOSED':'PROTOCOL'));
+    rfb.addEventListener('securityfailure',()=>stop('PROTOCOL'));
+    rfb.addEventListener('disconnect',()=>stop(index===2?'SCHEME':live?'CLOSED':'PROTOCOL'));
     port.onmessage=({data})=>{
       if(data==='copied'){$('copy').textContent='已复制';return}
       if(ended)return;
-      if(data.startsWith('user:') && !$('username').value)$('username').value=data.slice(5);
+      if(data==='dispose'){stop('CLOSED');return}
+      if(data.startsWith('credential:')){
+        const prefix='credential:'+scheme+':';
+        if(!scheme || submitted || rfb._rfbInitState!=='Authentication' ||
+           !data.startsWith(prefix)){stop('PROTOCOL');return}
+        const split=scheme==='ARD'?data.indexOf('\n',prefix.length):prefix.length-1;
+        if((scheme==='ARD' && split<=prefix.length) || split+1>=data.length){stop('PROTOCOL');return}
+        submitted=true;
+        $('note').textContent='正在验证…';
+        try{
+          const credentials={password:data.slice(split+1)};
+          if(scheme==='ARD')credentials.username=data.slice(prefix.length,split);
+          rfb.sendCredentials(credentials);
+        }catch(e){stop('PROTOCOL')}
+        finally{data=''}
+        return;
+      }
       if(data==='relay')stage(1,'正在通过 SSH 访问这台 Mac 的屏幕共享…');
       if(data==='server')stage(2,'已收到 Mac 的响应，正在协商 VNC 协议…');
       if(data.startsWith('error:'))stop(data.slice(6));

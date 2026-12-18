@@ -9,6 +9,11 @@ from Crypto.Cipher import DES
 ASSETS = Path(__file__).resolve().parents[1] / "app/src/main/assets/vnc"
 CHALLENGE = bytes(range(16))
 SECRET = 'test1234'
+ACCOUNT = 'test-user'
+APPLE_SECRET = 'example-only-测试'
+REMOTE_REASON = b'private-server-text'
+LEAK_MARKERS = (SECRET, ACCOUNT, APPLE_SECRET, REMOTE_REASON.decode())
+issues = set()
 INIT = (struct.pack(">HHBBBBHHHBBBxxxI", 96, 60, 32, 24, 0, 1, 255,255,255,16,8,0,4)+b'Test')
 FRAME = struct.pack(">BBHHHHHi",0,0,1,0,0,96,60,0)+bytes([180,80,20,0])*96*60
 
@@ -17,15 +22,16 @@ def wait(page, condition):
     deadline=time.monotonic()+10
     while not page.evaluate(condition):
         if time.monotonic()>deadline:
-            raise AssertionError((condition,page.locator('body').inner_text()))
+            raise AssertionError(condition)
         time.sleep(.04)
 
 
 def viewer(browser, mode):
     page=browser.new_page(viewport={"width":390,"height":844})
     page.set_default_timeout(25000)
-    page.on("pageerror",lambda e: print("Script error",e))
-    page.on("console",lambda m: print("Error",m.text) if m.type=="error" else None)
+    page.on("pageerror",lambda e: issues.add("unexpected script error"))
+    page.on("console",lambda m: issues.add("unexpected console output") if
+            any(token in m.text for token in LEAK_MARKERS) else None)
     def intercept(route):
         path=route.request.url.partition('https://vnc.invalid/')[2] or "index.html"
         file=ASSETS/path
@@ -43,6 +49,18 @@ def viewer(browser, mode):
     }""",mode)
     wait(page,"rx.includes('start')")
     return page
+
+
+def close(page):
+    # Never print the DOM, messages, server reason, or password on failure.
+    exposed=page.evaluate("""markers=>{
+        const outputs=[document.body.innerText, location.href, JSON.stringify(localStorage),
+            JSON.stringify(sessionStorage), ...rx.filter(x=>!x.startsWith('b:'))];
+        return outputs.some(v=>markers.some(m=>v.includes(m)));
+    }""",LEAK_MARKERS)
+    assert not exposed
+    assert not issues
+    page.close()
 
 
 def send(page,data):
@@ -68,9 +86,9 @@ def challenge(page, secret=SECRET):
     send(page,bytes([2,1,2]))
     assert read(page)==bytes([2])
     send(page,CHALLENGE)
-    assert page.locator("#username").is_hidden()
-    page.locator('#secret').fill(secret)
-    page.locator('#login button').click()
+    wait(page,"rx.includes('credential-request:VNC')")
+    assert page.locator("form").count()==0
+    send(page,'credential:VNC:'+secret)
     answer=read(page)
     expected=DES.new(bytes(int(f'{b:08b}'[::-1],2) for b in SECRET.encode()),DES.MODE_ECB).encrypt(CHALLENGE)
     assert (answer==expected)==(secret==SECRET)
@@ -78,7 +96,6 @@ def challenge(page, secret=SECRET):
 
 def apple_challenge(page):
     handshake(page)
-    send(page,'user:office')
     # Password-only VNC is offered first. ARD should still be preferred.
     send(page,bytes([3,2]))
     send(page,bytes([1,30]))
@@ -87,22 +104,30 @@ def apple_challenge(page):
     from Crypto.Util.number import getPrime
     prime=getPrime(512)
     send(page,struct.pack(">HH",2,64)+prime.to_bytes(64,'big')+pow(2,1234567,prime).to_bytes(64,'big'))
-    page.locator('#username').wait_for(state='visible')
-    assert page.locator('#username').input_value()=='office'
-    page.locator('#username').fill('test-user')
-    page.locator('#secret').fill('example-only-测试')
-    page.locator('#login button').click()
+    wait(page,"rx.includes('credential-request:ARD')")
+    send(page,'credential:ARD:'+ACCOUNT+'\n'+APPLE_SECRET)
     response=read(page)
-    assert len(response)==192 and b'test-user' not in response and b'example-only' not in response
-    assert page.locator('#secret').input_value()==''
+    assert len(response)==192 and ACCOUNT.encode() not in response and APPLE_SECRET.encode() not in response
+
+
+def assert_result(page, expected):
+    assert page.evaluate("""expected=>{
+        const results=rx.filter(x=>x==='credential-accepted'||x==='credential-rejected');
+        return (expected ? results.length===1 && results[0]===expected : !results.length)
+            && Object.keys(rfb._rfbCredentials).length===0
+            && rx.filter(x=>x.startsWith('credential-request:')).length<=1;
+    }""",expected)
 
 
 def connected(browser,mode,apple=False):
     page=viewer(browser,mode)
     if apple: apple_challenge(page)
     else: challenge(page)
-    send(page,bytes(4))
+    send(page,bytes(2))
+    assert_result(page,None)
+    send(page,bytes(2))
     assert read(page)==b'\x01'
+    assert_result(page,'credential-accepted')
     send(page,INIT)
     wait(page,"rx.filter(x=>x.startsWith('b:')).length>0")
     page.evaluate("rx.length=0")
@@ -147,7 +172,7 @@ def connected(browser,mode,apple=False):
     assert (4 in events)==(mode=='control'),events
     page.locator('#exit').click()
     wait(page,"rx.includes('exit')")
-    page.close()
+    close(page)
 
 
 if __name__=='__main__':
@@ -162,13 +187,73 @@ if __name__=='__main__':
         handshake(page)
         send(page,b'\x01\x01')
         wait(page,"document.querySelector('#code').textContent.endsWith('SCHEME')")
-        page.close()
+        assert_result(page,None)
+        close(page)
+        # RFB 3.3 allows a server to pick a scheme. Never allow "None".
         page=viewer(browser,'view')
-        challenge(page,'incorrect'[:8])
-        send(page,struct.pack(">II",1,4)+b'Nope')
-        wait(page,"document.querySelector('#code').textContent.endsWith('AUTH')")
-        page.locator('#retry').click()
-        wait(page,"rx.includes('retry')")
-        page.close()
-        print("Password failure, no unauthenticated access, retry passed")
+        send(page,b'RFB 003.003\n')
+        assert read(page)==b'RFB 003.003\n'
+        send(page,struct.pack(">I",1))
+        wait(page,"rx.includes('stop')")
+        assert_result(page,None)
+        assert not page.evaluate("rx.some(x=>x.startsWith('b:'))")
+        close(page)
+        # No security types. noVNC reports a security failure with status 1
+        # without ever sending a password.
+        page=viewer(browser,'view')
+        handshake(page)
+        send(page,struct.pack(">BI",0,len(REMOTE_REASON))+REMOTE_REASON)
+        wait(page,"rx.includes('stop')")
+        assert_result(page,None)
+        close(page)
+        for status in (1,2,255):
+            page=viewer(browser,'view')
+            challenge(page)
+            send(page,struct.pack(">II",status,len(REMOTE_REASON))+REMOTE_REASON)
+            wait(page,"rx.includes('stop')")
+            assert_result(page,'credential-rejected' if status==1 else None)
+            if status==1:
+                assert page.evaluate("document.querySelector('#code').textContent.endsWith('AUTH')")
+                page.locator('#retry').click()
+                wait(page,"rx.includes('retry')")
+            close(page)
+        page=viewer(browser,'control')
+        apple_challenge(page)
+        send(page,struct.pack(">I",1))
+        wait(page,"rx.includes('stop')")
+        assert_result(page,'credential-rejected')
+        assert page.evaluate("document.querySelector('#code').textContent.endsWith('ACCOUNT')")
+        close(page)
+        for failure in ('error:TIMEOUT','error:SERVICE','dispose'):
+            page=viewer(browser,'view')
+            challenge(page)
+            send(page,failure)
+            wait(page,"ended")
+            assert_result(page,None)
+            close(page)
+        page=viewer(browser,'view')
+        handshake(page)
+        send(page,bytes([1,2]))
+        assert read(page)==bytes([2])
+        send(page,CHALLENGE)
+        wait(page,"rx.includes('credential-request:VNC')")
+        send(page,'credential:ARD:'+ACCOUNT+'\n'+APPLE_SECRET)
+        wait(page,"rx.includes('stop')")
+        assert not page.evaluate("rx.some(x=>x.startsWith('b:'))")
+        assert_result(page,None)
+        close(page)
+        page=viewer(browser,'view')
+        handshake(page)
+        send(page,bytes([1,30]))
+        assert read(page)==bytes([30])
+        send(page,bytes([0]))
+        wait(page,"rx.includes('credential-request:ARD')")
+        # Even with an incomplete ARD challenge, disposal drops the plaintext.
+        send(page,'credential:ARD:'+ACCOUNT+'\n'+APPLE_SECRET)
+        wait(page,"submitted")
+        send(page,'dispose')
+        wait(page,"ended")
+        assert_result(page,None)
+        close(page)
+        print("Explicit results, negotiation failures, wrong scope, disconnect and privacy checks passed")
         browser.close()

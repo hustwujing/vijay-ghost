@@ -2,10 +2,11 @@ package com.termux.app.mobile.runtime;
 
 import android.app.Activity;
 import android.os.Bundle;
-import android.os.Build;
-import android.app.AlertDialog;
-import android.widget.EditText;
-import android.text.InputType;
+import android.widget.Toast;
+import com.termux.app.mobile.desktop.credential.DesktopCredentialController;
+import com.termux.app.mobile.desktop.credential.DesktopCredentialLease;
+import com.termux.app.mobile.desktop.credential.DesktopCredentialScope;
+import com.termux.app.mobile.desktop.credential.DesktopCredentialType;
 import com.termux.app.mobile.sshkey.DeviceSshKeyManager;
 import android.os.Handler;
 import android.os.Looper;
@@ -38,8 +39,11 @@ public final class DesktopActivity extends Activity {
     private static final String ORIGIN = "https://desktop.invalid/";
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService signals = Executors.newSingleThreadExecutor();
-    private AlertDialog passwordDialog;
-    private char[] pendingPassword;
+    private DesktopCredentialController credentials;
+    private DesktopCredentialPrompt prompt;
+    private DesktopCredentialScope scope;
+    private DesktopCredentialLease password;
+    private boolean saveRequested;
     private boolean waitingForChallenge;
     private boolean macAuthenticated;
     private boolean deviceEnrolled;
@@ -182,6 +186,11 @@ public final class DesktopActivity extends Activity {
                 String page = buildPage(event.offer, control);
                 runOnUiThread(() -> {
                     if (closed || viewer != null) return;
+                    // A legacy offer does not authorize saving. Release any outstanding value.
+                    if (password != null) {
+                        credentials.close();
+                        password = null;
+                    }
                     advance(Step.MEDIA);
                     showViewer(page);
                 });
@@ -207,7 +216,13 @@ public final class DesktopActivity extends Activity {
 
     private void showMacStage(Stage stage) {
         if (closed) return;
-        if (stage == Stage.AUTHENTICATED) macAuthenticated = true;
+        if (stage == Stage.AUTHENTICATED) {
+            macAuthenticated = true;
+            if (proofSent && password != null) {
+                credentials.authenticationSucceeded(scope, password, saveRequested);
+                password = null;
+            }
+        }
         if (stage == Stage.DEVICE_ENROLLED) deviceEnrolled = true;
         Step previous = progress.current;
         progress.showStage(stage);
@@ -247,56 +262,34 @@ public final class DesktopActivity extends Activity {
 
     private void requestPassword(ConnectionShortcut machine, boolean control) {
         progress.setVisibility(View.INVISIBLE);
-        EditText input=new EditText(this);
-        input.setHint("桌面连接密码");
-        input.setTag("desktop_password");
-        input.setSingleLine(true);
-        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO |
-            android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        input.setSaveEnabled(false);
-        if(Build.VERSION.SDK_INT>=26) input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        FrameLayout box=new FrameLayout(this);
-        int pad=(int)(22*getResources().getDisplayMetrics().density);
-        box.setPadding(pad,0,pad,0);
-        box.addView(input);
-        passwordDialog=new AlertDialog.Builder(this)
-            .setTitle(control?"验证密码 · 申请控制":"验证密码 · 仅查看")
-            .setMessage("连接 "+machine.getName()+"，请输入 Mac 上设置的桌面连接密码。手机不会保存密码。")
-            .setView(box).setNegativeButton("取消",(d,w)->finish())
-            .setOnCancelListener(d->finish()).setPositiveButton("连接",null).create();
-        passwordDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        passwordDialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
-        passwordDialog.setOnDismissListener(d -> input.getText().clear());
-        passwordDialog.show();
-        input.setOnEditorActionListener((view, action, event) -> {
-            if(action!=android.view.inputmethod.EditorInfo.IME_ACTION_GO)return false;
-            return passwordDialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
-        });
-        input.requestFocus();
-        passwordDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            if(input.length()==0 || input.length()>128){input.setError("请输入连接密码");return;}
-            pendingPassword=new char[input.length()];
-            input.getText().getChars(0,pendingPassword.length,pendingPassword,0);
-            input.getText().clear();
-            passwordDialog.dismiss();
-            progress.setVisibility(View.VISIBLE);
-            advance(Step.SSH);
-            new Thread(() -> connect(machine, control), "desktop-session").start();
-        });
+        scope = DesktopCredentialScope.from(machine, DesktopCredentialType.WEBRTC, null);
+        credentials = new DesktopCredentialController(this,
+            problem -> Toast.makeText(this, problem.message, Toast.LENGTH_LONG).show());
+        prompt = new DesktopCredentialPrompt(this, machine, control, null);
+        credentials.request(scope, java.util.UUID.randomUUID().toString().replace("-", ""), prompt,
+            (lease, save, failure) -> {
+                if (failure == DesktopCredentialController.Failure.CANCELLED) { finish(); return; }
+                if (failure != null) { fail(failure.name(), failure.message); return; }
+                password = lease;
+                saveRequested = save;
+                progress.setVisibility(View.VISIBLE);
+                advance(Step.SSH);
+                new Thread(() -> connect(machine, control), "desktop-session").start();
+            });
     }
 
     private void verifyPassword(String identity, String challenge, boolean control) {
         if(closed)return;
         waitingForChallenge=false;
         ui.removeCallbacks(waitingHint);
-        if(pendingPassword==null){fail("AUTH","请重新连接并输入桌面连接密码。");return;}
+        DesktopCredentialLease lease = password;
+        if(lease==null){fail("AUTH","请重新连接并输入桌面连接密码。");return;}
         advance(Step.AUTH);
-        char[] password=pendingPassword;
-        pendingPassword=null;
         signals.execute(()->{
+            char[] copy = null;
             try {
-                DesktopIdentity.Proof proof=DesktopIdentity.sign(identity,challenge,control,password);
+                copy = lease.copy();
+                DesktopIdentity.Proof proof=DesktopIdentity.sign(identity,challenge,control,copy);
                 ui.post(()->{
                     if(closed)return;
                     pairingCode=proof.code;
@@ -306,7 +299,7 @@ public final class DesktopActivity extends Activity {
                 });
             } catch(Exception invalid){
                 ui.post(()->fail("SIGN","本机无法生成验证信息，请检查系统密钥库。"));
-            } finally { java.util.Arrays.fill(password,'\0'); }
+            } finally { if (copy != null) java.util.Arrays.fill(copy,'\0'); }
         });
     }
 
@@ -437,17 +430,17 @@ public final class DesktopActivity extends Activity {
 
     private void fail(Failure failure) {
         if (closed) return;
+        if (failure == Failure.PASSWORD_REJECTED && proofSent && password != null)
+            credentials.authenticationRejected(scope, password);
         closeSession();
         progress.failure(this, failure);
     }
 
     private void closeSession() {
         closed = true;
-        if(passwordDialog!=null)passwordDialog.dismiss();
-        if(pendingPassword!=null) {
-            java.util.Arrays.fill(pendingPassword,'\0');
-            pendingPassword=null;
-        }
+        if (prompt != null) prompt.close();
+        if (credentials != null) credentials.close();
+        password = null;
         ui.removeCallbacks(waitingHint);
         ui.removeCallbacks(timeout);
         signals.shutdownNow();

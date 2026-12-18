@@ -1,10 +1,36 @@
 package com.termux.app.mobile.runtime;
 
 import org.junit.Test;
+import org.junit.After;
+import org.junit.runner.RunWith;
+import org.robolectric.*;
+import org.robolectric.annotation.Config;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.fakes.RoboWebMessagePort;
+import org.robolectric.shadows.ShadowAlertDialog;
+import org.robolectric.util.ReflectionHelpers;
+
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.Intent;
+import android.view.View;
+import android.view.WindowManager;
+import android.webkit.WebView;
+import android.webkit.WebMessage;
+import android.widget.CheckBox;
+import android.widget.EditText;
+
+import com.termux.app.mobile.desktop.credential.*;
+import com.termux.app.mobile.shortcut.ConnectionShortcut;
+import com.termux.app.mobile.shortcut.ConnectionShortcutRepository;
+import static com.termux.app.mobile.desktop.credential.DesktopCredentialStatus.*;
+import static org.robolectric.Shadows.shadowOf;
 import java.io.File;
 import java.util.List;
 import static org.junit.Assert.*;
 
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk=28,application=android.app.Application.class)
 public class VncActivityTest {
     @Test public void onlyApkAssetsAreServed() {
         assertEquals("vnc/index.html",VncActivity.assetPath("https://vnc.invalid/"));
@@ -30,5 +56,195 @@ public class VncActivityTest {
         assertEquals("KEY",VncActivity.classify("Permission denied (publickey)"));
         assertEquals("HOST",VncActivity.classify("Host key verification failed."));
         assertNull(VncActivity.classify("unrecognized diagnostic"));
+    }
+
+    private static final ConnectionShortcut MACHINE = new ConnectionShortcut("office","Office","host","tester");
+    private static final DesktopCredentialScope ARD = DesktopCredentialScope.from(
+        MACHINE, DesktopCredentialType.MAC_LOGIN, DesktopCredentialScope.MacAuth.ARD);
+    private static final DesktopCredentialScope VNC = DesktopCredentialScope.from(
+        MACHINE, DesktopCredentialType.MAC_LOGIN, DesktopCredentialScope.MacAuth.VNC);
+
+    private ActivityController<VncActivity> owner;
+    private CredentialFixture fixture;
+    private RoboWebMessagePort[] ports;
+
+    private void open() {
+        Context context = RuntimeEnvironment.getApplication();
+        new ConnectionShortcutRepository(context).save(MACHINE);
+        owner = Robolectric.buildActivity(VncActivity.class,
+            new Intent(context,VncActivity.class).putExtra("shortcut",MACHINE.getId())).setup();
+        VncActivity activity = owner.get();
+        fixture = new CredentialFixture(activity);
+        ReflectionHelpers.setField(activity, "credentials", fixture.controller);
+        WebView view = ReflectionHelpers.getField(activity, "viewer");
+        view.getWebViewClient().onPageFinished(view, VncActivity.ORIGIN);
+        ports = shadowOf(view).getCreatedPorts().get(0);
+        ReflectionHelpers.setField(activity, "started", true);
+    }
+
+    @After public void close() {
+        if (owner != null) owner.close();
+    }
+
+    private void send(String message) {
+        ports[0].getWebMessageCallback().onMessage(ports[0], new WebMessage(message));
+    }
+
+    private View prompt() {
+        AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+        assertNotNull(dialog);
+        assertTrue(dialog.isShowing());
+        assertTrue((dialog.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE)!=0);
+        return dialog.getWindow().getDecorView();
+    }
+
+    private void submit() {
+        ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+    }
+
+    @Test public void savedArdRequiresPhoneConfirmationBeforeTheOnlyPortTransfer() {
+        open();
+        fixture.seed(ARD);
+        send("credential-request:ARD");
+        assertTrue(ports[1].getReceivedMessages().isEmpty());
+        fixture.confirm();
+        assertEquals(1, ports[1].getReceivedMessages().size());
+        assertTrue(ports[1].getReceivedMessages().get(0).startsWith("credential:ARD:tester\n"));
+        send("credential-request:VNC");
+        assertEquals(1, ports[1].getReceivedMessages().size());
+        send("credential-rejected");
+        assertEquals(NEEDS_UPDATE, fixture.vault.status(ARD));
+        assertEquals(MISSING, fixture.vault.status(VNC));
+        send("credential-accepted");
+        assertEquals(NEEDS_UPDATE, fixture.vault.status(ARD));
+    }
+
+    @Test public void immediateServerCloseWaitsForTheFinalQueuedSecurityResult() {
+        open();
+        fixture.seed(VNC);
+        send("credential-request:VNC");
+        fixture.confirm();
+        java.util.concurrent.Semaphore window = ReflectionHelpers.getField(owner.get(), "window");
+        window.acquireUninterruptibly();
+        ReflectionHelpers.callInstanceMethod(owner.get(), "error",
+            ReflectionHelpers.ClassParameter.from(String.class, "CLOSED"));
+        shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertEquals(VALID, fixture.vault.status(VNC));
+        // The WebView runs independently. Its last chunk may be decoded after SSH EOF.
+        send("credential-rejected");
+        send("ack");
+        assertEquals(NEEDS_UPDATE, fixture.vault.status(VNC));
+        assertTrue((boolean)ReflectionHelpers.getField(owner.get(), "closed"));
+    }
+
+    @Test public void disconnectDoesNotStaleAnIndependentPassword() {
+        open();
+        fixture.seed(VNC);
+        send("credential-request:VNC");
+        fixture.confirm();
+        assertTrue(ports[1].getReceivedMessages().get(0).startsWith("credential:VNC:"));
+        send("stop");
+        send("credential-rejected");
+        assertEquals(VALID, fixture.vault.status(VNC));
+    }
+
+    @Test public void anotherMacAccountCanOnlyConnectOnceAndNeverUpdatesTheConfiguredAccount() {
+        open();
+        fixture.seed(ARD);
+        fixture.vault.markRejected(ARD);
+        send("credential-request:ARD");
+        View form = prompt();
+        EditText user = form.findViewWithTag("desktop_user");
+        EditText password = form.findViewWithTag("desktop_password");
+        CheckBox save = form.findViewWithTag("desktop_save");
+        assertTrue("tester".contentEquals(user.getText()));
+        assertTrue(save.isChecked());
+        assertFalse(password.isSaveEnabled());
+        assertEquals(View.IMPORTANT_FOR_AUTOFILL_NO,password.getImportantForAutofill());
+        user.setText("other");
+        assertFalse(save.isEnabled());
+        assertFalse(save.isChecked());
+        password.setText("sample");
+        submit();
+        assertEquals(0,password.length());
+        assertNull(fixture.confirmation);
+        assertTrue(ports[1].getReceivedMessages().get(0).startsWith("credential:ARD:other\n"));
+        send("credential-accepted");
+        assertEquals(NEEDS_UPDATE, fixture.vault.status(ARD));
+    }
+
+    @Test public void independentPasswordIsValidatedAndOnlySavedAfterAcceptance() {
+        open();
+        fixture.seed(ARD);
+        send("credential-request:VNC");
+        View form = prompt();
+        assertNull(form.findViewWithTag("desktop_user"));
+        EditText password = form.findViewWithTag("desktop_password");
+        CheckBox save = form.findViewWithTag("desktop_save");
+        assertFalse(save.isChecked());
+        save.setChecked(true);
+        password.setText("123456789");
+        submit();
+        assertNotNull(password.getError());
+        password.setText("sample");
+        submit();
+        fixture.confirm();
+        assertEquals(MISSING, fixture.vault.status(VNC));
+        assertEquals(VALID, fixture.vault.status(ARD));
+        send("credential-accepted");
+        assertEquals(VALID, fixture.vault.status(VNC));
+        assertEquals(MISSING, fixture.vault.status(ARD));
+    }
+
+    @Test public void cancelledUnlockPreservesRecordAndNeverSendsPassword() {
+        open();
+        fixture.seed(ARD);
+        send("credential-request:ARD");
+        fixture.cancel();
+        shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertEquals(VALID, fixture.vault.status(ARD));
+        assertEquals(1, ports[1].getReceivedMessages().size());
+        assertTrue("error:CANCELLED".equals(ports[1].getReceivedMessages().get(0)));
+    }
+
+    @Test public void diagnosticsOnlyAllowKnownCodesAndNoCredentialsReachStorageOrLogs() {
+        open();
+        Context context = owner.get();
+        android.content.ClipboardManager clipboard = context.getSystemService(android.content.ClipboardManager.class);
+        send("credential-request:VNC");
+        String marker = "SENTINEL";
+        EditText password = prompt().findViewWithTag("desktop_password");
+        password.setText(marker);
+        submit();
+        send("credential-rejected");
+        send("stop");
+        send("copy:VNC-4-" + marker);
+        assertFalse(clipboard.hasPrimaryClip());
+        send("copy:VNC-4-AUTH");
+        assertTrue(clipboard.hasPrimaryClip());
+        assertFalse(clipboard.getPrimaryClip().getItemAt(0).getText().toString().contains(marker));
+        assertFalse(owner.get().getIntent().toUri(0).contains(marker));
+        assertTrue(context.getSharedPreferences("desktop_credentials", Context.MODE_PRIVATE).getAll().isEmpty());
+        assertFalse(org.robolectric.shadows.ShadowLog.getLogs().stream()
+            .anyMatch(log -> log.msg != null && log.msg.contains(marker)));
+        WebView view = ReflectionHelpers.getField(owner.get(), "viewer");
+        assertFalse(view.getSettings().getDomStorageEnabled());
+        assertFalse(view.isSaveEnabled());
+        assertFalse(view.getUrl().contains(marker));
+    }
+
+    @Test public void teardownClearsInputAndRevokesThePort() {
+        open();
+        shadowOf(owner.get().getSystemService(android.app.KeyguardManager.class)).setIsDeviceSecure(false);
+        send("credential-request:VNC");
+        View form = prompt();
+        CheckBox save = form.findViewWithTag("desktop_save");
+        assertFalse(save.isEnabled());
+        EditText password = form.findViewWithTag("desktop_password");
+        password.setText("sample");
+        owner.close();
+        owner = null;
+        assertEquals(0,password.length());
+        assertTrue(ports[0].isClosed());
     }
 }

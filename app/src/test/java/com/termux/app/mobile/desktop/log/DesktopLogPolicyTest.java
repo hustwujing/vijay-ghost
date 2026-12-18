@@ -171,8 +171,8 @@ public class DesktopLogPolicyTest {
     }
 
     private static void rejectIdentifiers(String value) {
-        assertNull(encode(builder(0, 0, Level.INFO, Component.WEBRTC, Event.STATS, value).build()));
-        assertNull(encode(fixture().targetTag(value).build()));
+        assertTrue(encode(builder(0, 0, Level.INFO, Component.WEBRTC, Event.STATS, value).build()) == null);
+        assertTrue(encode(fixture().targetTag(value).build()) == null);
     }
 
     @Test public void strictLowercaseHexOnly() {
@@ -189,6 +189,7 @@ public class DesktopLogPolicyTest {
             "-----BEGIN PRIVATE KEY-----", "clipboard-text", "UNKNOWN",
             "SHA256:XU7Vx6Z7N4QQ1hGCRR8788rL0qr/8r6gJONLhWCPfrU", "private-user", "desk.local",
             "10.1.2.3:5900", "ssh: Permission denied", "pixel=#deadbeef", "x=234,y=56",
+            "credential:ARD:private-user\nsynthetic-only", "credential:VNC:sample",
             "file-content=private", "NSOSStatusErrorDomain -25300"}) {
             rejectIdentifiers(secret);
             assertThrows(IllegalArgumentException.class, () -> Level.valueOf(secret));

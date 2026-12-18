@@ -6,13 +6,19 @@
 
 查看器由 APK 通过虚拟 HTTPS 来源 `https://vnc.invalid/` 加载，拒绝其他页面和外部资源。Android WebMessagePort 传递二进制流的 Base64 编码，最多同时等待 8 个 32 KiB 数据块。SSH 标准错误单独处理，只映射到固定错误码。WebView 禁用文件访问、保存表单及自动填充，页面不写入浏览器存储。
 
+## 凭据与认证结果
+
+查看器只接受 ARD（30）或独立 VNC 密码（2）。协商完成后，页面通过当前 WebMessagePort 发送一次 `credential-request:ARD` 或 `credential-request:VNC`。Android 原生对话框负责输入和保存选择。ARD 预填机器的用户名，改用其他账号时只允许本次连接。使用已保存的密码或选择保存新密码都需要本次会话的手机认证。未设置安全锁屏时仍可手动输入一次。
+
+凭据只通过同一端口发给 APK 内的页面。页面在发出认证应答后清空 noVNC 的凭据对象。收到完整 RFB SecurityResult 后，状态码 0 触发 `credential-accepted`，状态码 1 触发 `credential-rejected`。前者允许提交用户勾选的保存或更新，后者将已使用的保存记录标为需要更新。其他状态、握手失败、网络断开和超时都保留原记录。服务端返回的失败原文不得写入日志或诊断。
+
 ## 依赖
 
 源包 `https://registry.npmjs.org/@novnc/novnc/-/novnc-1.7.0.tgz`
 
 完整性 `sha512-ucEJOx4T2avIRCleodk7YobZj5O2Ga2AeLfQ69A/yjG9HHba2+PDgwSkN3FttrmG+70ZGx21sElNFouK13RzyA==`
 
-解压后将 core、vendor、AUTHORS、LICENSE.txt、package.json 和 docs/LICENSE* 原样放入 app/src/main/assets/vnc/novnc。升级时检查 viewer.js 中依赖内部实现的安全类型筛选、首帧检测和断开处理。不得移除对 RFB 3.3 服务端指定认证方式的检查。
+解压后将 core、vendor、AUTHORS、LICENSE.txt、package.json 和 docs/LICENSE* 原样放入 app/src/main/assets/vnc/novnc。升级时检查 viewer.js 中依赖内部实现的安全类型筛选、`_handleSecurityResult`、凭据清理、首帧检测和断开处理。不得移除对 RFB 3.3 服务端指定认证方式的检查。
 
 ## 测试
 
@@ -22,6 +28,6 @@ python3 scripts/test-vnc.py
 uv run --python 3.12 scripts/test-vnc-transport.py
 ```
 
-Python 用例需要安装 Playwright、pycryptodome 和 Chrome。用固定测试数据模拟 RFB 003.889，检查 ARD 优先选择、用户名预填、加密应答、传统 VNC 密码应答、分片帧像素、只读和控制模式、密码错误、拒绝无验证服务和重试。不会读取真实桌面。
+Python 用例需要安装 Playwright、pycryptodome 和 Chrome。用固定测试数据模拟 RFB 003.889，检查 ARD 优先选择、加密应答、传统 VNC 密码应答、分片帧像素、只读和控制模式、密码错误、拒绝无验证服务、诊断脱敏和手动重试。不会读取真实桌面。用户名预填、切换账号和手机认证由 Android 测试覆盖。
 
 实机验收应覆盖 Mac 开启屏幕共享、服务关闭、输入错误密码、锁屏和显示器休眠、断线恢复、经公司网络授权的 SSH 转发及蜂窝网络体验。测试前先确认目标电脑和共享范围。客户端只读选项无法替代服务端权限设置。

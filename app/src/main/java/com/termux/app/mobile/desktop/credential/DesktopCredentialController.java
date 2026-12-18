@@ -1,0 +1,230 @@
+package com.termux.app.mobile.desktop.credential;
+
+import android.app.Activity;
+import android.security.keystore.UserNotAuthenticatedException;
+
+import com.termux.app.mobile.desktop.log.DesktopLogPolicy;
+
+import java.security.GeneralSecurityException;
+import java.util.Arrays;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+
+import static com.termux.app.mobile.desktop.credential.DesktopCredentialStatus.*;
+import static com.termux.app.mobile.desktop.credential.DesktopCredentialType.MAC_LOGIN;
+
+/** One protocol attempt per Activity. All public methods and callbacks run on the UI thread. */
+public final class DesktopCredentialController implements AutoCloseable {
+    public enum Failure {
+        CANCELLED("已取消密码输入或手机认证。"),
+        INSECURE_DEVICE("请先设置安全锁屏，再保存或使用 Mac 登录密码或独立 VNC 密码。"),
+        EXPIRED("手机认证已超时，请重新连接并验证身份。"),
+        LOCKED("手机认证暂时锁定，请稍后重试。"),
+        UNAVAILABLE("手机认证或密钥库暂不可用，请稍后重试。"),
+        RECOVERY("密码密钥或密文不可用，需要恢复。原记录已保留。"),
+        STORAGE("密码记录无法读取或更新，请检查存储空间并重启应用。");
+
+        public final String message;
+        Failure(String message) { this.message = message; }
+    }
+
+    public interface Prompt {
+        void show(boolean update, Entry entry);
+    }
+
+    public interface Entry {
+        /** Transfers ownership of the input. A null input means cancellation. */
+        void submit(char[] password, boolean save);
+    }
+
+    public interface Callback {
+        void ready(DesktopCredentialLease lease, boolean saveRequested, Failure failure);
+    }
+
+    // Queue protocol results ahead of a subsequent user-initiated retry, even across recreation.
+    private static final Executor IO = Executors.newSingleThreadExecutor();
+    private final Activity owner;
+    private final DesktopCredentialRepository vault;
+    private final DesktopCredentialUnlock gate;
+    private final Executor io;
+    private final Consumer<Failure> writeFailure;
+    private DesktopCredentialScope scope;
+    private DesktopCredentialRepository.Snapshot snapshot;
+    private DesktopCredentialLease active;
+    private Callback pending;
+    private boolean save;
+    private boolean closed;
+
+    public DesktopCredentialController(Activity owner, Consumer<Failure> writeFailure) {
+        this(owner, new DesktopCredentialRepository(owner), new DesktopCredentialUnlock(), IO, writeFailure);
+    }
+
+    DesktopCredentialController(Activity owner, DesktopCredentialRepository vault, DesktopCredentialUnlock gate,
+                                Executor io, Consumer<Failure> writeFailure) {
+        this.owner = owner;
+        this.vault = vault;
+        this.gate = gate;
+        this.io = io;
+        this.writeFailure = writeFailure;
+    }
+
+    public void request(DesktopCredentialScope target, String sessionId, Prompt prompt, Callback callback) {
+        if (closed || scope != null || !DesktopLogPolicy.isSessionId(sessionId)) {
+            callback.ready(null, false, Failure.CANCELLED);
+            return;
+        }
+        scope = target;
+        pending = callback;
+        io.execute(() -> {
+            DesktopCredentialRepository.Snapshot state;
+            try {
+                state = vault.snapshot(target);
+            } catch (RuntimeException unavailable) {
+                owner.runOnUiThread(() -> fail(Failure.STORAGE));
+                return;
+            }
+            owner.runOnUiThread(() -> {
+                if (!waiting()) return;
+                if (state == null) { fail(Failure.STORAGE); return; }
+                snapshot = state;
+                if (state.status == VALID) {
+                    authorize(sessionId);
+                } else {
+                    prompt.show(state.status == NEEDS_UPDATE, (password, requested) -> {
+                        if (!waiting() || active != null) {
+                            if (password != null) Arrays.fill(password, '\0');
+                            return;
+                        }
+                        if (password == null || password.length == 0) { fail(Failure.CANCELLED); return; }
+                        active = new DesktopCredentialLease(password);
+                        save = requested;
+                        authorize(sessionId);
+                    });
+                }
+            });
+        });
+    }
+
+    private boolean waiting() {
+        if (owner.isFinishing() || owner.isDestroyed()) close();
+        return pending != null;
+    }
+
+    private void authorize(String id) {
+        // A new Mac credential also requires a fresh device authentication to encrypt.
+        if (scope.type() == MAC_LOGIN && (snapshot.status == VALID || save)) {
+            gate.begin(owner, id, (session, failure) -> {
+                if (!waiting()) return;
+                if (failure == null) { open(id, session); return; }
+                switch (failure) {
+                    case CANCELLED: fail(Failure.CANCELLED); break;
+                    case INSECURE_DEVICE: fail(Failure.INSECURE_DEVICE); break;
+                    case TIMEOUT: fail(Failure.EXPIRED); break;
+                    case LOCKED_OUT: fail(Failure.LOCKED); break;
+                    default: fail(Failure.UNAVAILABLE);
+                }
+            });
+        } else open(id, null);
+    }
+
+    private void open(String id, DesktopCredentialUnlock.Session session) {
+        if (active != null) { deliver(active); return; }
+        io.execute(() -> {
+            DesktopCredentialLease lease;
+            try {
+                lease = vault.open(owner, id, scope, session, snapshot);
+                if (lease == null) {
+                    Failure failure = vault.recoveryRequired() ? Failure.STORAGE : Failure.CANCELLED;
+                    owner.runOnUiThread(() -> fail(failure));
+                    return;
+                }
+            } catch (GeneralSecurityException | RuntimeException problem) {
+                Failure failure = classify(problem);
+                owner.runOnUiThread(() -> fail(failure));
+                return;
+            }
+            owner.runOnUiThread(() -> deliver(lease));
+        });
+    }
+
+    private static Failure classify(Exception problem) {
+        if (problem instanceof DesktopCredentialCrypto.RecoveryRequiredException) return Failure.RECOVERY;
+        if (problem instanceof DesktopCredentialCrypto.InsecureDeviceException) return Failure.INSECURE_DEVICE;
+        if (problem instanceof UserNotAuthenticatedException) return Failure.EXPIRED;
+        return Failure.UNAVAILABLE;
+    }
+
+    private void deliver(DesktopCredentialLease lease) {
+        if (!waiting()) { lease.close(); return; }
+        active = lease;
+        Callback callback = pending;
+        pending = null;
+        try {
+            callback.ready(lease, save, null);
+        } catch (RuntimeException | Error failure) {
+            close();
+            throw failure;
+        }
+    }
+
+    private void fail(Failure failure) {
+        if (!waiting()) return;
+        Callback callback = pending;
+        close();
+        callback.ready(null, false, failure);
+    }
+
+    private boolean verifying(DesktopCredentialScope target, DesktopCredentialLease lease) {
+        if (owner.isFinishing() || owner.isDestroyed()) close();
+        return !closed && pending == null && lease != null && active == lease && scope.id().equals(target.id());
+    }
+
+    public void authenticationSucceeded(DesktopCredentialScope target, DesktopCredentialLease lease,
+                                        boolean saveRequested) {
+        if (!verifying(target, lease)) return;
+        try {
+            if (save && saveRequested && snapshot.status != VALID) {
+                char[] verified = lease.copy();
+                io.execute(() -> {
+                    try {
+                        if (!vault.saveVerified(scope, verified, snapshot)) report(Failure.STORAGE);
+                    } catch (GeneralSecurityException | RuntimeException problem) {
+                        report(classify(problem));
+                    } finally {
+                        Arrays.fill(verified, '\0');
+                    }
+                });
+            }
+        } finally {
+            close();
+        }
+    }
+
+    public void authenticationRejected(DesktopCredentialScope target, DesktopCredentialLease lease) {
+        if (!verifying(target, lease)) return;
+        close();
+        if (snapshot.status == VALID) io.execute(() -> {
+            try {
+                if (!vault.markRejected(scope, snapshot)) report(Failure.STORAGE);
+            } catch (RuntimeException unavailable) {
+                report(Failure.STORAGE);
+            }
+        });
+    }
+
+    private void report(Failure failure) {
+        owner.runOnUiThread(() -> {
+            if (!owner.isFinishing() && !owner.isDestroyed()) writeFailure.accept(failure);
+        });
+    }
+
+    @Override public void close() {
+        if (closed) return;
+        closed = true;
+        pending = null;
+        if (active != null) active.close();
+        active = null;
+        gate.close();
+    }
+}
