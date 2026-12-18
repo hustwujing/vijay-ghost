@@ -94,7 +94,7 @@ def challenge(page, extra=b''):
     assert answer==expected
 
 
-def apple_challenge(page, extra=b''):
+def apple_parameters(page):
     handshake(page)
     # Password-only VNC is offered first. ARD should still be preferred.
     send(page,bytes([3,2]))
@@ -103,11 +103,58 @@ def apple_challenge(page, extra=b''):
     # Synthetic server parameters. No connection to a real Mac or credentials.
     from Crypto.Util.number import getPrime
     prime=getPrime(512)
-    send(page,struct.pack(">HH",2,64)+prime.to_bytes(64,'big')+pow(2,1234567,prime).to_bytes(64,'big')+extra)
+    return struct.pack(">HH",2,64)+prime.to_bytes(64,'big')+pow(2,1234567,prime).to_bytes(64,'big')
+
+
+def apple_challenge(page, extra=b''):
+    send(page,apple_parameters(page)+extra)
     wait(page,"rx.includes('credential-request:ARD')")
     send(page,'credential:ARD:'+ACCOUNT+'\n'+APPLE_SECRET)
     response=read(page)
     assert len(response)==192 and ACCOUNT.encode() not in response and APPLE_SECRET.encode() not in response
+
+
+def delayed_apple_challenge(browser,early=False):
+    page=viewer(browser,'view')
+    params=apple_parameters(page)
+    send(page,params[:8])
+    wait(page,"rx.includes('credential-request:ARD')")
+    # Hold the credentials resume timer and the first real WebCrypto operation.
+    # The final challenge fragment starts ARD encryption before the timer fires.
+    page.evaluate("""()=>{
+        const timer=window.setTimeout;
+        window.setTimeout=(fn,ms,...args)=>{
+            if(ms!==0 || fn.name!=='bound _initMsg')return timer(fn,ms,...args);
+            window.setTimeout=timer;
+            window.resumeHandshake=()=>fn(...args);
+            return 0;
+        };
+        const subtle=crypto.subtle, original=subtle.importKey;
+        subtle.importKey=async (...args)=>{
+            subtle.importKey=original;
+            await new Promise(resolve=>{window.completeCrypto=resolve});
+            return original.apply(subtle,args);
+        };
+    }""")
+    send(page,'credential:ARD:'+ACCOUNT+'\n'+APPLE_SECRET)
+    wait(page,"typeof window.resumeHandshake==='function'")
+    send(page,params[8:])
+    wait(page,"typeof window.completeCrypto==='function'")
+    if early:
+        send(page,b'\x00')
+        wait(page,"rx.includes('stop')")
+        assert page.evaluate("document.querySelector('#code').textContent.endsWith('PROTOCOL')")
+        page.evaluate("completeCrypto()")
+        assert_result(page,None)
+    else:
+        page.evaluate("resumeHandshake()")
+        assert page.evaluate("!ended && !rx.includes('stop')")
+        page.evaluate("completeCrypto()")
+        assert len(read(page))==192
+        send(page,bytes(4))
+        assert read(page)==b'\x01'
+        assert_result(page,'credential-accepted')
+    close(page)
 
 
 def assert_result(page, expected):
@@ -178,6 +225,9 @@ def connected(browser,mode,apple=False):
 if __name__=='__main__':
     with sync_playwright() as pw:
         browser=pw.chromium.launch(channel="chrome")
+        delayed_apple_challenge(browser)
+        delayed_apple_challenge(browser,early=True)
+        print("Split ARD challenge tolerates empty resume and rejects queued data during WebCrypto")
         for auth in (challenge,apple_challenge):
             for early in (struct.pack(">I",0),struct.pack(">I",1),b'\x00'):
                 page=viewer(browser,'view')

@@ -110,7 +110,12 @@ window.addEventListener('message',async event=>{
         if(ended)return false;
         // noVNC 1.7 writes and flushes the response immediately before
         // transitioning to SecurityResult, including the async ARD path.
-        if(this.ardPending){stop('PROTOCOL');return false}
+        if(this.ardPending){
+          // A deferred sendCredentials resume can run after the last challenge
+          // fragment has already started encryption. Only queued data is early.
+          if(!this._sock.rQwait('premature ARD data',1))stop('PROTOCOL');
+          return false;
+        }
         const result=super._negotiateAuthentication();
         if(this._rfbInitState==='SecurityResult'){
           clearCredentials();

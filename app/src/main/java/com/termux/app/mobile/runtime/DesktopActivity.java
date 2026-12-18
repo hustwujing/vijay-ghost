@@ -132,10 +132,11 @@ public final class DesktopActivity extends Activity {
             Process child = builder.redirectErrorStream(true).start();
             ssh = child;
             if (closed) { child.destroy(); return; }
-            try (InputStream input = new BufferedInputStream(child.getInputStream())) {
-                String line;
+            try (InputStream input = child.getInputStream()) {
+                SignalReader reader = new SignalReader(input);
                 boolean challenged=false;
-                while ((line = readLine(input)) != null) {
+                for (Signal signal; (signal = reader.next()) != null; ) {
+                    String line = signal.line;
                     if (!challenged && line.startsWith("VG-CHALLENGE ")) {
                         challenged=true;
                         String challenge=line.substring("VG-CHALLENGE ".length());
@@ -146,7 +147,7 @@ public final class DesktopActivity extends Activity {
                         keys.clearStagedPrivateKey();
                         staged=false;
                     }
-                    if (handleMacLine(line, control)) return;
+                    if (handleMacLine(signal, control)) return;
                 }
             }
         } catch (Exception unavailable) {
@@ -163,9 +164,9 @@ public final class DesktopActivity extends Activity {
     }
 
     /** Dispatch a signaling record. True stops the SSH read loop after a terminal response. */
-    boolean handleMacLine(String line, boolean control) throws Exception {
-        // Capture eligibility on the reader thread. The UI may run after a later flush.
-        DesktopCredentialLease submitted = submittedProof;
+    boolean handleMacLine(Signal signal, boolean control) throws Exception {
+        String line = signal.line;
+        DesktopCredentialLease submitted = signal.submitted;
         Event event = DesktopStatusProtocol.parse(line);
         switch (event.kind) {
             case STAGE:
@@ -337,14 +338,51 @@ public final class DesktopActivity extends Activity {
         }
     }
 
-    private static String readLine(InputStream in) throws IOException {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        for (int ch; (ch = in.read()) != -1; ) {
-            if (ch == '\n') return bytes.toString("UTF-8");
-            if (bytes.size() >= 65536) throw new IOException();
-            bytes.write(ch);
+    static final class Signal {
+        final String line;
+        final DesktopCredentialLease submitted;
+
+        Signal(String line, DesktopCredentialLease submitted) {
+            this.line = line;
+            this.submitted = submitted;
         }
-        return null;
+    }
+
+    /** Preserve the proof generation from the first chunk of each bounded SSH record. */
+    final class SignalReader {
+        private final InputStream input;
+        private final byte[] chunk = new byte[8192];
+        private int offset, limit;
+        private DesktopCredentialLease chunkProof;
+
+        SignalReader(InputStream input) { this.input = input; }
+
+        Signal next() throws IOException {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            DesktopCredentialLease firstProof = null;
+            while (true) {
+                if (offset == limit) {
+                    // Read the volatile publication immediately after the blocking read.
+                    // Every line starting in this batch shares that immutable observation.
+                    int count = input.read(chunk);
+                    chunkProof = submittedProof;
+                    if (count < 0) return null;
+                    if (count == 0) continue;
+                    offset = 0;
+                    limit = count;
+                }
+                if (bytes.size() == 0) firstProof = chunkProof;
+                int start = offset;
+                while (offset < limit && chunk[offset] != '\n') offset++;
+                int size = offset - start;
+                if (bytes.size() + size > 65536) throw new IOException();
+                bytes.write(chunk, start, size);
+                if (offset < limit) {
+                    offset++;
+                    return new Signal(bytes.toString("UTF-8"), firstProof);
+                }
+            }
+        }
     }
 
     String buildPage(String data, boolean control) throws Exception {

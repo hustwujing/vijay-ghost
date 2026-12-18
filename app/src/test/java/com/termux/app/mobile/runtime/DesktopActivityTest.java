@@ -28,7 +28,11 @@ import org.robolectric.annotation.Config;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.util.ReflectionHelpers;
 import java.time.Duration;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.concurrent.CountDownLatch;
@@ -141,18 +145,25 @@ public class DesktopActivityTest {
     }
 
     private static final class ProofPipe extends Process {
+        final CountDownLatch writing = new CountDownLatch(1);
         final CountDownLatch flushing = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
-        boolean failWrite, failFlush;
+        boolean blockWrite, failWrite, failFlush;
         @Override public OutputStream getOutputStream() {
             return new OutputStream() {
                 @Override public void write(int data) throws IOException {
+                    writing.countDown();
+                    if (blockWrite) awaitRelease();
                     if (failWrite) throw new IOException();
                 }
                 @Override public void flush() throws IOException {
                     flushing.countDown();
+                    awaitRelease();
+                    if (failFlush) throw new IOException();
+                }
+                private void awaitRelease() throws IOException {
                     try {
-                        if (!release.await(5, TimeUnit.SECONDS) || failFlush) throw new IOException();
+                        if (!release.await(5, TimeUnit.SECONDS)) throw new IOException();
                     } catch (InterruptedException cancelled) {
                         throw new IOException();
                     }
@@ -177,27 +188,175 @@ public class DesktopActivityTest {
         worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
     }
 
+    private static String resultLine(boolean reject) {
+        return reject ? "VG-ERROR 1 PASSWORD_REJECTED" : "VG-STATUS 1 AUTHENTICATED";
+    }
+
+    private static boolean readSignals(DesktopActivity activity, InputStream stream) throws Exception {
+        DesktopActivity.SignalReader reader = activity.new SignalReader(stream);
+        for (DesktopActivity.Signal line; (line = reader.next()) != null; ) {
+            if (activity.handleMacLine(line, activity.getIntent().getBooleanExtra("control", false))) return true;
+        }
+        return false;
+    }
+
     private static void queueResult(DesktopActivity activity, boolean reject) throws Exception {
         // Force the SSH reader to return before the main looper processes this result.
-        FutureTask<Boolean> record = new FutureTask<>(() -> activity.handleMacLine(
-            reject ? "VG-ERROR 1 PASSWORD_REJECTED" : "VG-STATUS 1 AUTHENTICATED", false));
+        byte[] line = (resultLine(reject) + "\n").getBytes(StandardCharsets.UTF_8);
+        FutureTask<Boolean> record = new FutureTask<>(() -> readSignals(activity, new ByteArrayInputStream(line)));
         new Thread(record).start();
         record.get(5, TimeUnit.SECONDS);
     }
 
+    /** Each read signals that all data in the previous chunk has been consumed. */
+    private static final class SignalStream extends InputStream {
+        private final PipedInputStream fromServer = new PipedInputStream();
+        private final PipedOutputStream server;
+        private final java.util.concurrent.Semaphore reads = new java.util.concurrent.Semaphore(0);
+        private final FutureTask<Boolean> reader;
+
+        SignalStream(DesktopActivity activity) throws IOException {
+            server = new PipedOutputStream(fromServer);
+            reader = new FutureTask<>(() -> readSignals(activity, this));
+            new Thread(reader).start();
+        }
+
+        @Override public int read() throws IOException {
+            if (fromServer.available() == 0) reads.release();
+            return fromServer.read();
+        }
+
+        @Override public int read(byte[] buffer, int offset, int length) throws IOException {
+            reads.release();
+            return fromServer.read(buffer, offset, length);
+        }
+
+        void awaitRead() throws Exception {
+            assertTrue(reads.tryAcquire(5, TimeUnit.SECONDS));
+        }
+
+        void send(String value) throws IOException {
+            server.write(value.getBytes(StandardCharsets.UTF_8));
+            server.flush();
+        }
+
+        void complete() throws Exception {
+            server.close();
+            reader.get(5, TimeUnit.SECONDS);
+            shadowOf(Looper.getMainLooper()).idle();
+        }
+
+        @Override public void close() throws IOException {
+            server.close();
+            fromServer.close();
+        }
+    }
+
+    @Test public void allLinesInAnAlreadyReadBatchKeepTheOriginalEligibility() throws Exception {
+        try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
+            DesktopActivity activity = owner.get();
+            byte[] batch = ("VG-SSH\n" + resultLine(false) + "\n").getBytes(StandardCharsets.UTF_8);
+            DesktopActivity.SignalReader reader = activity.new SignalReader(new ByteArrayInputStream(batch));
+            assertFalse(activity.handleMacLine(reader.next(), false));
+            CredentialFixture fixture = afterProof(activity, false);
+            activity.handleMacLine(reader.next(), false);
+            assertEquals(MISSING, fixture.vault.status(WEB));
+        }
+    }
+
+    @Test public void boundedSignalsAllowExactLimitAndIgnoreUnterminatedTail() throws Exception {
+        try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
+            DesktopActivity activity = owner.get();
+            byte[] data = new byte[65540];
+            data[65536] = '\n';
+            data[65537] = '\n';
+            DesktopActivity.SignalReader reader = activity.new SignalReader(new ByteArrayInputStream(data));
+            assertEquals(65536, reader.next().line.length());
+            assertTrue(reader.next().line.isEmpty());
+            assertNull(reader.next());
+            data[65536] = 0;
+            DesktopActivity.SignalReader tooLong = activity.new SignalReader(new ByteArrayInputStream(data));
+            assertThrows(IOException.class, tooLong::next);
+        }
+    }
+
+    @Test public void earlyFirstByteDoesNotBecomeEligibleWhenNewlineArrivesAfterFlush() throws Exception {
+        for (boolean reject : new boolean[]{false, true}) {
+            for (boolean oneByte : new boolean[]{false,true}) {
+                try (ActivityController<DesktopActivity> owner = openDesktop(false);
+                     SignalStream stream = new SignalStream(owner.get())) {
+                    DesktopActivity activity = owner.get();
+                    CredentialFixture fixture = beforeProof(activity, reject);
+                    ProofPipe pipe = new ProofPipe();
+                    write(activity, pipe);
+                    assertTrue(pipe.flushing.await(5, TimeUnit.SECONDS));
+                    String line = resultLine(reject);
+                    int split = oneByte ? 1 : line.length();
+                    stream.awaitRead();
+                    stream.send("VG-SSH\n" + line.substring(0, split));
+                    stream.awaitRead();
+                    pipe.release.countDown();
+                    awaitWrite(activity);
+                    stream.send(line.substring(split) + "\n");
+                    stream.complete();
+                    assertEquals(reject ? VALID : MISSING, fixture.vault.status(WEB));
+                    fixture.vault.delete(WEB);
+                }
+            }
+        }
+    }
+
+    @Test public void blockingReadBeforeFlushAcceptsFragmentedLineStartingAfterFlush() throws Exception {
+        for (boolean reject : new boolean[]{false,true}) {
+            try (ActivityController<DesktopActivity> owner = openDesktop(false);
+                 SignalStream stream = new SignalStream(owner.get())) {
+                stream.awaitRead();
+                CredentialFixture fixture = afterProof(owner.get(), reject);
+                String line = resultLine(reject);
+                stream.send(line.substring(0, 1));
+                stream.awaitRead();
+                stream.send(line.substring(1));
+                stream.awaitRead();
+                stream.send("\n");
+                stream.complete();
+                assertEquals(reject ? NEEDS_UPDATE : VALID, fixture.vault.status(WEB));
+                fixture.vault.delete(WEB);
+            }
+        }
+    }
+
+    @Test public void splitLineCannotAuthenticateTheNextProofGeneration() throws Exception {
+        for (boolean reject : new boolean[]{false,true}) {
+            try (ActivityController<DesktopActivity> owner = openDesktop(false);
+                 SignalStream stream = new SignalStream(owner.get())) {
+                afterProof(owner.get(), reject);
+                stream.awaitRead();
+                stream.send(resultLine(reject));
+                stream.awaitRead();
+                CredentialFixture current = afterProof(owner.get(), reject);
+                stream.send("\n");
+                stream.complete();
+                assertEquals(reject ? VALID : MISSING, current.vault.status(WEB));
+                current.vault.delete(WEB);
+            }
+        }
+    }
+
     @Test public void earlyAndBlockedResultsDoNotBecomeEligibleWhenUiRunsAfterFlush() throws Exception {
         for (boolean reject : new boolean[]{false, true}) {
-            for (boolean blocked : new boolean[]{false, true}) {
+            for (String phase : new String[]{"before", "write", "flush"}) {
                 try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
                     DesktopActivity activity = owner.get();
                     CredentialFixture fixture = beforeProof(activity, reject);
                     ProofPipe pipe = new ProofPipe();
-                    if (blocked) {
+                    if (!phase.equals("before")) {
+                        pipe.blockWrite = phase.equals("write");
                         write(activity, pipe);
-                        assertTrue(pipe.flushing.await(5, TimeUnit.SECONDS));
+                        CountDownLatch barrier = pipe.blockWrite ? pipe.writing : pipe.flushing;
+                        assertTrue(barrier.await(5, TimeUnit.SECONDS));
                     }
                     queueResult(activity, reject);
-                    if (!blocked) write(activity, pipe);
+                    if (phase.equals("before")) write(activity, pipe);
                     pipe.release.countDown();
                     awaitWrite(activity);
                     shadowOf(Looper.getMainLooper()).idle();
@@ -220,7 +379,8 @@ public class DesktopActivityTest {
                     pipe.release.countDown();
                     write(activity, pipe);
                     awaitWrite(activity);
-                    macLine(activity, reject ? "VG-ERROR 1 PASSWORD_REJECTED" : "VG-STATUS 1 AUTHENTICATED");
+                    readSignals(activity, new ByteArrayInputStream(
+                        (resultLine(reject) + "\n").getBytes(StandardCharsets.UTF_8)));
                     assertEquals(reject ? VALID : MISSING, fixture.vault.status(WEB));
                     fixture.vault.delete(WEB);
                 }
@@ -385,9 +545,9 @@ public class DesktopActivityTest {
     @Test public void malformedStatusCannotBeMistakenForAnSshError() throws Exception {
         try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
             DesktopActivity activity = controller.get();
-            assertFalse(activity.handleMacLine("VG-ERROR 1 INVALID extra", false));
-            assertFalse(activity.handleMacLine("VG-STATUS 2 Host key verification failed", false));
-            assertFalse(activity.handleMacLine("VG-UPDATE-REQUIRED Permission denied (", false));
+            assertFalse(macLine(activity, "VG-ERROR 1 INVALID extra"));
+            assertFalse(macLine(activity, "VG-STATUS 2 Host key verification failed"));
+            assertFalse(macLine(activity, "VG-UPDATE-REQUIRED Permission denied ("));
             assertEquals(List.of("取消连接"), buttons(activity));
         }
     }
@@ -395,7 +555,7 @@ public class DesktopActivityTest {
     private static void assertUpdateRequired(String line) throws Exception {
         try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
             DesktopActivity activity = controller.get();
-            assertTrue(activity.handleMacLine(line, false));
+            assertTrue(macLine(activity, line));
             assertTrue(labels(activity).contains("请更新手机和 Mac 客户端"));
             assertFalse(labels(activity).stream().anyMatch(text -> text.contains("FUTURE")));
             assertEquals(List.of("复制诊断"), buttons(activity));
@@ -406,7 +566,7 @@ public class DesktopActivityTest {
         try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
             DesktopActivity activity = controller.get();
             macLine(activity, "VG-SSH");
-            assertTrue(activity.handleMacLine("ERROR expired", false));
+            assertTrue(macLine(activity, "ERROR expired"));
             assertTrue(labels(activity).contains("RD-2-TIMEOUT"));
             assertTrue(labels(activity).stream().anyMatch(text -> text.contains("请求已过期")));
             assertEquals(List.of("复制诊断", "重新连接"), buttons(activity));
@@ -496,7 +656,7 @@ public class DesktopActivityTest {
     @Test public void legacyOfferCannotStartViewerBeforeProof() throws Exception {
         try (ActivityController<DesktopActivity> controller = openDesktop(false)) {
             DesktopActivity activity = controller.get();
-            assertTrue(activity.handleMacLine("VG1 " + offer(false), false));
+            assertTrue(macLine(activity, "VG1 " + offer(false)));
             assertTrue(labels(activity).stream().anyMatch(text -> text.contains("安装支持连接密码的版本")));
             assertNull(ReflectionHelpers.getField(activity, "viewer"));
         }
@@ -513,8 +673,8 @@ public class DesktopActivityTest {
         return controller;
     }
 
-    private static void macLine(DesktopActivity activity, String line) throws Exception {
-        activity.handleMacLine(line, activity.getIntent().getBooleanExtra("control", false));
+    private static boolean macLine(DesktopActivity activity, String line) throws Exception {
+        return readSignals(activity, new ByteArrayInputStream((line + "\n").getBytes(StandardCharsets.UTF_8)));
     }
 
     private static List<String> labels(DesktopActivity activity) {
