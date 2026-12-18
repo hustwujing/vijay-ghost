@@ -106,8 +106,13 @@ $('#full').onclick=async()=>{
       else await document.documentElement.requestFullscreen()}
   catch{$('#full').textContent='请横屏'}
 };
+let taps=0, keys=0, scrolls=0;
 function send(obj){
-  if(!paused && config.control && channel?.readyState==='open')channel.send(JSON.stringify(obj));
+  if(paused || !config.control || channel?.readyState!=='open')return;
+  channel.send(JSON.stringify(obj));
+  if(obj.kind==='click' || obj.kind==='right')taps++;
+  if(obj.kind==='key' || obj.kind==='text')keys++;
+  if(obj.kind==='scroll')scrolls++;
 }
 function point(e){
   const box=video.getBoundingClientRect();
@@ -178,7 +183,16 @@ pc.ondatachannel=e=>{
   channel.onmessage=m=>$('#stats').textContent=Math.round(performance.now()-Number(m.data.slice(5)))+' ms';
   setTimeout(()=>{if(channel.readyState==='open' && video.getVideoPlaybackQuality)
     channel.send('frames:'+video.getVideoPlaybackQuality().totalVideoFrames)},5000);
-  timer=setInterval(()=>{if(channel.readyState==='open')channel.send('ping:'+performance.now())},1000);
+  let nextCounts=performance.now()+5000;
+  timer=setInterval(()=>{
+    if(channel.readyState!=='open')return;
+    channel.send('ping:'+performance.now());
+    if(config.embedded && performance.now()>=nextCounts && (taps || keys || scrolls)){
+      nextCounts=performance.now()+5000;
+      post({type:'input-counts',taps,keys,scrolls}).catch(()=>{});
+      taps=keys=scrolls=0;
+    }
+  },1000);
 };
 async function start(){
   await pc.setRemoteDescription(config.offer);

@@ -2,6 +2,8 @@ package com.termux.app.mobile.desktop;
 
 import android.app.AlertDialog;
 import com.termux.app.mobile.desktop.log.DesktopLogStore;
+import com.termux.app.mobile.desktop.log.DesktopLogEvent;
+import com.termux.app.mobile.desktop.log.DesktopSessionLog;
 import com.termux.app.mobile.desktop.log.FailingWriter;
 import org.robolectric.util.ReflectionHelpers;
 import android.content.Context;
@@ -132,6 +134,94 @@ public class RemoteDesktopActivityTest {
             return session;
         };
         return owner;
+    }
+
+    private void diagnosticAction(RemoteDesktopActivity activity, int index) {
+        tag(activity, "desktop_details").performClick();
+        AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+        shadowOf(Looper.getMainLooper()).idle();
+        shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(index);
+        shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    private byte[] pick(RemoteDesktopActivity activity, int index) throws Exception {
+        diagnosticAction(activity, index);
+        org.robolectric.shadows.ShadowActivity.IntentForResult pick = shadowOf(activity).getNextStartedActivityForResult();
+        assertEquals(Intent.ACTION_CREATE_DOCUMENT, pick.intent.getAction());
+        assertEquals("application/zip", pick.intent.getType());
+        android.net.Uri uri = android.net.Uri.parse("content://diagnostics/test" + index);
+        CountDownLatch closed = new CountDownLatch(1);
+        java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream() {
+            @Override public void close() { closed.countDown(); }
+        };
+        shadowOf(context.getContentResolver()).registerOutputStream(uri, output);
+        activity.onActivityResult(pick.requestCode, android.app.Activity.RESULT_OK, new Intent().setData(uri));
+        assertTrue(closed.await(5, TimeUnit.SECONDS));
+        return output.toByteArray();
+    }
+
+    private String events(byte[] archive) throws Exception {
+        try (java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(
+                new java.io.ByteArrayInputStream(archive))) {
+            assertEquals("manifest.json", zip.getNextEntry().getName());
+            assertEquals("events.jsonl", zip.getNextEntry().getName());
+            String text = new String(zip.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertNull(zip.getNextEntry());
+            return text;
+        }
+    }
+
+    @Test public void pickerScopesAndConfirmedDeletion() throws Exception {
+        DesktopLogStore store = DesktopLogStore.get(context);
+        String older = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+        DesktopLogEvent priorDay =
+            DesktopLogEvent.builder(System.currentTimeMillis() - 90_000_000, 1,
+                DesktopLogEvent.Level.INFO,
+                DesktopLogEvent.Component.SESSION,
+                DesktopLogEvent.Event.START, older).build();
+        ReflectionHelpers.callInstanceMethod(store, "append", ReflectionHelpers.ClassParameter.from(
+            DesktopLogEvent.class, priorDay));
+        String other;
+        try (DesktopSessionLog prior =
+                DesktopSessionLog.start(store, "hidden")) {
+            other = prior.sessionId;
+        }
+        try (ActivityController<RemoteDesktopActivity> owner = open()) {
+            RemoteDesktopActivity activity = owner.get();
+            String id = sessions.get(0).listener.diagnostics().sessionId;
+            byte[] archive = pick(activity, 0);
+            String current = events(archive);
+            assertTrue(current.contains(id));
+            assertFalse(current.contains(other) || current.contains("office") || current.contains("hidden"));
+            java.nio.file.Path folder = java.nio.file.Paths.get("build", "test-diagnostics");
+            java.nio.file.Files.createDirectories(folder);
+            java.nio.file.Files.write(folder.resolve("phone.zip"), archive);
+            String launched = WebRtcTransport.launchCommand(true, id).split("VG_SESSION_ID=")[1].split(" ")[0];
+            java.nio.file.Files.write(folder.resolve("launch.id"), launched.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            diagnosticAction(activity, 3);
+            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+            shadowOf(Looper.getMainLooper()).idle();
+            String day = events(pick(activity, 1));
+            assertTrue(day.contains(other) && day.contains(id));
+            assertFalse(day.contains(older));
+            diagnosticAction(activity, 3);
+            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            shadowOf(Looper.getMainLooper()).idle();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!events(pick(activity, 1)).isEmpty()) assertTrue(System.nanoTime() < deadline);
+        }
+    }
+
+    @Test public void rejectedProbeStopsWithTypedCode() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner = build(RemoteDesktopActivity.intent(context,"office",true))) {
+            owner.get().probe = (target, control) -> ProbeResult.HOST_KEY_REJECTED;
+            owner.setup();
+            awaitSelection(owner.get());
+            assertTrue(sessions.isEmpty());
+            String records = events(pick(owner.get(), 0));
+            assertTrue(records.contains("CLASSIFICATION") && records.contains("HOST_KEY_REJECTED") && records.contains("STOP"));
+        }
     }
 
     @Test public void failedLogWritesDoNotBlockLiveInputOrFallback() {
@@ -821,7 +911,7 @@ public class RemoteDesktopActivityTest {
         assertFalse(WebRtcTransport.launchCommand(true, id + ";secret").contains("secret"));
         java.io.ByteArrayOutputStream archive = new java.io.ByteArrayOutputStream();
         com.termux.app.mobile.desktop.log.DesktopLogExporter.export(
-            com.termux.app.mobile.desktop.log.DesktopLogStore.get(context), archive, 0, Long.MAX_VALUE, id);
+            DesktopLogStore.get(context), archive, 0, Long.MAX_VALUE, id);
         java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(
             new java.io.ByteArrayInputStream(archive.toByteArray()));
         zip.getNextEntry();

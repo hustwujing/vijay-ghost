@@ -41,9 +41,12 @@ with sync_playwright() as pw:
         html = (root.parent / "app/src/main/assets/desktop/index.html").read_text()
         page = browser.new_page(viewport={"width": 390, "height": 844})
         signals = []
+        counts = []
         def signal(dialog):
             assert dialog.message == "vghost-signal"
             signals.append(json.loads(dialog.default_value)["type"])
+            if signals[-1] == "input-counts":
+                counts.append(json.loads(dialog.default_value))
             if signals[-1] == "answer":
                 proc.stdin.write(dialog.default_value + "\n")
                 proc.stdin.flush()
@@ -107,6 +110,9 @@ with sync_playwright() as pw:
         assert [m["kind"] for m in messages] == ["click","right","scroll","text","key"], messages
         assert abs(messages[0]['x']-.5)<.01 and abs(messages[0]['y']-.5)<.01
         assert messages[-2]["value"]=="你好 Mac" and messages[-1]["value"]=="Enter"
+        page.wait_for_timeout(6300)
+        assert counts and all(set(c) == {"type","taps","keys","scrolls"} for c in counts), counts
+        assert [sum(c[k] for c in counts) for k in ("taps","keys","scrolls")] == [3,2,1], counts
         print("Embedded video, coordinate mapping, right click, scroll, Chinese text and Enter passed")
         page.locator("#details").click()
         assert signals[-1] == "details"

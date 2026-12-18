@@ -81,6 +81,10 @@ private func drain(_ store: DesktopLogStore) throws {
 
 @main struct TestDesktopLogStore {
     @MainActor static func main() throws {
+        try startup()
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--phone" {
+            try correlatedArchives(URL(fileURLWithPath: CommandLine.arguments[2]))
+        }
         try privateSessions()
         try rotationAndConcurrentCleanup()
         try rollbackAndMaintenance()
@@ -98,6 +102,37 @@ private func drain(_ store: DesktopLogStore) throws {
         try largeArchive()
         try menu()
         print("Desktop log retention, queue, aggregation, sanitized ZIP and AppKit controls passed")
+    }
+
+    static func startup() throws {
+        let f = Fixture(), store = f.store()
+        DesktopSessionLog.startup(store: store, screen: false, accessibility: true, control: true)
+        try drain(store)
+        precondition(f.text.contains("LAUNCHER") && f.text.contains("SELF_CHECK"))
+        precondition(f.text.contains("SCREEN_PERMISSION_REVOKED") && !f.text.contains("SESSION"))
+    }
+
+    static func correlatedArchives(_ phone: URL) throws {
+        let f = Fixture(), store = f.store(), mac = f.folder.appendingPathComponent("mac.zip")
+        let launch = try String(contentsOf: phone.deletingLastPathComponent().appendingPathComponent("launch.id"),
+                                encoding: .utf8)
+        precondition(DesktopLogPolicy.isSessionId(launch))
+        let session = DesktopSessionLog(store: store, sessionId: launch)
+        session.record(.info, .webrtc, .ready)
+        session.close()
+        DesktopSessionLog.startup(store: store, screen: true, accessibility: true, control: true)
+        let reply = Reply<Void>()
+        DesktopLogExporter(store: store).export(to: mac, scope: .latestSession, completion: reply.send)
+        try reply.wait().get()
+        for archive in [phone, mac] {
+            let records = try unzip(archive, "-p", "events.jsonl")
+            precondition(records.contains("WEBRTC") && !records.contains("SELF_CHECK"))
+            for line in records.split(separator: "\n") {
+                let event = try JSONSerialization.jsonObject(with: Data(line.utf8)) as! [String: Any]
+                precondition(event["sessionId"] as? String == launch)
+            }
+        }
+        print("Generated WebRTC launch ID matched every event in both ZIPs")
     }
 
     static func privateSessions() throws {

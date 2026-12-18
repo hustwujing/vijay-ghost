@@ -18,13 +18,28 @@ final class DesktopSessionLog {
         var incoming: Int64 = 0, outgoing: Int64 = 0, frames: Int64 = 0
     }
 
+    private static func newID() -> String {
+        (0..<16).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max)) }.joined()
+    }
+
+    // Startup metadata must not become the latest remote session for exports.
+    static func startup(store: DesktopLogStore, screen: Bool, accessibility: Bool, control: Bool) {
+        let id = newID()
+        let failure: Log.Code? = !screen ? .screenPermissionRevoked :
+            (control && !accessibility ? .accessibilityPermissionRevoked : nil)
+        store.append(Log(timeMs: store.wall(), monoMs: store.mono(), level: .info, component: .launcher,
+                         event: .start, sessionId: id))
+        store.append(Log(timeMs: store.wall(), monoMs: store.mono(), level: .info, component: .selfCheck,
+                         event: .status, sessionId: id, outcome: failure == nil ? .success : .failure, code: failure))
+    }
+
     init(store: DesktopLogStore = .shared, shortcutId: String? = nil, sessionId: String? = nil) {
         self.store = store
         self.shortcutId = shortcutId
         if let sessionId, DesktopLogPolicy.isSessionId(sessionId) {
             self.sessionId = sessionId
         } else {
-            self.sessionId = (0..<16).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max)) }.joined()
+            self.sessionId = Self.newID()
         }
         lastFlush = store.mono()
         emit(.info, .session, .start)

@@ -88,41 +88,45 @@ public final class RemoteDesktopActivity extends Activity {
     private final Runnable freezeTimeout = this::discardCover;
 
     private DesktopSessionLog log;
-    private static final int EXPORT = 842;
+    private static final int EXPORT_SESSION = 842, EXPORT_DAY = 843;
 
     private void diagnostics() {
         new android.app.AlertDialog.Builder(this).setTitle("远程桌面诊断")
-            .setItems(new String[]{"导出已保留的诊断日志", "本次连接开启详细日志（30 分钟）", "清空诊断日志"}, (dialog, index) -> {
-                if (index == 0) {
+            .setItems(new String[]{"导出本次连接日志", "导出最近 24 小时日志", "本次连接开启详细日志（30 分钟）", "清空诊断日志"}, (dialog, index) -> {
+                if (index <= 1) {
                     try {
                         startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
                             .addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
-                            .putExtra(Intent.EXTRA_TITLE, "desktop-diagnostics.zip"), EXPORT);
+                            .putExtra(Intent.EXTRA_TITLE, "desktop-diagnostics.zip"),
+                            index == 0 ? EXPORT_SESSION : EXPORT_DAY);
                     } catch (android.content.ActivityNotFoundException unavailable) {
                         Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
                     }
-                } else if (index == 1) {
+                } else if (index == 2) {
                     log.enableDetail();
                     Toast.makeText(this, "已开启详细日志", Toast.LENGTH_SHORT).show();
                 } else new android.app.AlertDialog.Builder(this).setMessage("清空手机上全部远程桌面诊断日志？")
-                    .setNegativeButton("取消", null).setPositiveButton("清空", (d, i) -> manageLogs(null)).show();
+                    .setNegativeButton("取消", null).setPositiveButton("清空", (d, i) -> manageLogs(null, false)).show();
             }).show();
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == EXPORT && result == RESULT_OK && data != null && data.getData() != null
-                && "content".equals(data.getData().getScheme())) manageLogs(data.getData());
+        if ((request == EXPORT_SESSION || request == EXPORT_DAY) && result == RESULT_OK && data != null && data.getData() != null
+                && "content".equals(data.getData().getScheme())) manageLogs(data.getData(), request == EXPORT_DAY);
     }
 
-    private void manageLogs(android.net.Uri destination) {
+    private void manageLogs(android.net.Uri destination, boolean day) {
+        String session = day ? null : log.sessionId;
+        long now = System.currentTimeMillis();
         Context app = getApplicationContext();
         new Thread(() -> {
             DesktopLogStore store = DesktopLogStore.get(app);
             boolean ok;
             if (destination == null) ok = store.clearAll(true);
             else try (java.io.OutputStream out = app.getContentResolver().openOutputStream(destination)) {
-                DesktopLogExporter.export(store, out, 0, Long.MAX_VALUE, null);
+                DesktopLogExporter.export(store, out, day ? Math.max(0L, now - 86_400_000L) : 0L,
+                    day ? now : Long.MAX_VALUE, session);
                 ok = true;
             } catch (Exception unavailable) { ok = false; }
             String message = ok ? (destination == null ? "日志已清空" : "日志已导出") : "日志操作失败";
@@ -227,6 +231,7 @@ public final class RemoteDesktopActivity extends Activity {
             ui.post(() -> {
                 if (selection != worker || !resumed || isFinishing() || isDestroyed()) return;
                 selection = null;
+                recordProbe(selected);
                 probeResult = selected;
                 route = DesktopRoutePlanner.initial(selected);
                 startSelected();
@@ -235,9 +240,27 @@ public final class RemoteDesktopActivity extends Activity {
         selection.start();
     }
 
+    private void recordProbe(ProbeResult result) {
+        log.record(Level.INFO, Component.ROUTER, DesktopLogEvent.Event.CLASSIFICATION, b -> {
+            b.stage(DesktopLogEvent.Stage.ROUTING);
+            switch (result) {
+                case READY: b.outcome(DesktopLogEvent.Outcome.SUCCESS); return;
+                case TIMEOUT: b.outcome(DesktopLogEvent.Outcome.TIMEOUT); return;
+                case CANCELLED: b.outcome(DesktopLogEvent.Outcome.CANCELLED); return;
+                case HOST_KEY_REJECTED: b.code(DesktopLogEvent.Code.HOST_KEY_REJECTED); break;
+                case LOCKED: b.code(DesktopLogEvent.Code.USER_SESSION_LOCKED); break;
+                case RUNTIME_UNAVAILABLE: b.code(DesktopLogEvent.Code.RUNTIME_UNAVAILABLE); break;
+                case UNAVAILABLE: b.code(DesktopLogEvent.Code.SSH_UNAVAILABLE); break;
+                default: break;
+            }
+            b.outcome(DesktopLogEvent.Outcome.FAILURE);
+        });
+    }
+
     private void cancelSelection() {
         if (selection != null) {
             // DesktopProbeClient retires SSH and clears its staged key off the main thread.
+            recordProbe(ProbeResult.CANCELLED);
             selection.interrupt();
             selection = null;
         }
@@ -248,6 +271,9 @@ public final class RemoteDesktopActivity extends Activity {
             startSession(null);
             return;
         }
+        log.record(Level.INFO, Component.ROUTER, DesktopLogEvent.Event.STOP,
+            b -> b.outcome(probeResult == ProbeResult.CANCELLED ? DesktopLogEvent.Outcome.CANCELLED
+                : DesktopLogEvent.Outcome.FAILURE));
         overlay.tip.dismiss();
         stage = Event.FAILED;
         error = probeResult == null ? "CANCELLED" : probeResult.name();
@@ -398,6 +424,7 @@ public final class RemoteDesktopActivity extends Activity {
                 if (selection != worker) return;
                 selection = null;
                 if (!canPoll()) return;
+                recordProbe(selected);
                 if (selected == ProbeResult.TIMEOUT || selected == ProbeResult.UNAVAILABLE) {
                     schedulePoll();
                     return;

@@ -63,9 +63,11 @@ public final class DesktopSessionLog implements AutoCloseable {
         store.enqueue(() -> store.append(tag == null ? frozen : frozen.withTargetTag(tag)));
     }
 
-    public synchronized void input(Event event) {
-        if (!closed && (event == Event.KEY_COUNT || event == Event.TAP_COUNT || event == Event.SCROLL_COUNT))
-            input.merge(event, 1L, Long::sum);
+    public void input(Event event) { input(event, 1); }
+
+    public synchronized void input(Event event, int delta) {
+        if (!closed && delta > 0 && delta <= 65535 && (event == Event.KEY_COUNT || event == Event.TAP_COUNT || event == Event.SCROLL_COUNT))
+            input.merge(event, (long) delta, Long::sum);
     }
 
     /** Add deltas only. No frame or input callback performs filesystem work. */

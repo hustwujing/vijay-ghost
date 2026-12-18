@@ -497,6 +497,18 @@ final class WebRtcTransport implements RemoteDesktopTransport {
         try {
             JSONObject data = new JSONObject(value);
             String type = data.getString("type");
+            if ("input-counts".equals(type)) {
+                // Optional telemetry cannot affect connection or authentication.
+                if (!control || !answered || !macAuthenticated || listener == null || data.length() != 4) return true;
+                DesktopSessionLog log = listener.diagnostics();
+                if (log != null && data.opt("taps") instanceof Integer && data.opt("keys") instanceof Integer
+                        && data.opt("scrolls") instanceof Integer) {
+                    log.input(DesktopLogEvent.Event.TAP_COUNT, data.optInt("taps"));
+                    log.input(DesktopLogEvent.Event.KEY_COUNT, data.optInt("keys"));
+                    log.input(DesktopLogEvent.Event.SCROLL_COUNT, data.optInt("scrolls"));
+                }
+                return true;
+            }
             if ("connected".equals(type) && answered) { advance(Step.FRAME); return true; }
             if ("playing".equals(type) && answered) {
                 advance(Step.FRAME);

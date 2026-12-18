@@ -412,6 +412,9 @@ public class DesktopLogStoreTest {
             session.input(Event.TAP_COUNT);
             session.media(Component.VNC, 3, 1, 1);
         }
+        session.input(Event.TAP_COUNT, 9);
+        session.input(Event.TAP_COUNT, -1);
+        session.input(Event.TAP_COUNT, 65536);
         session.record(Level.INFO, Component.INPUT, Event.KEY_COUNT, b -> b.count(1));
         session.record(Level.INFO, Component.VNC, Event.STATS, b -> b.frames(1));
         elapsed += 4999;
@@ -419,7 +422,7 @@ public class DesktopLogStoreTest {
         assertEquals(1, read().split("\n").length);
         elapsed++;
         tasks.get(0).run();
-        assertTrue(read().contains("\"count\":200"));
+        assertTrue(read().contains("\"count\":209"));
         assertTrue(read().contains("\"bytesIn\":600,\"bytesOut\":200,\"frames\":200"));
         assertEquals(3, read().split("\n").length);
         session.input(Event.TAP_COUNT);

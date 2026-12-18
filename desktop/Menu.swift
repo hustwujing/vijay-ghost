@@ -70,7 +70,13 @@ import UserNotifications
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        DesktopLogStore.shared.startMaintenance()
+        let checking = CommandLine.arguments.contains("--check")
+        if !checking {
+            DesktopLogStore.shared.startMaintenance()
+            let permissions = Permissions.current()
+            DesktopSessionLog.startup(store: .shared, screen: permissions.screen,
+                                      accessibility: permissions.accessibility, control: allowControl)
+        }
         let image = NSImage(named: "MenuGhost")!
         image.isTemplate = true
         image.size = NSSize(width: 19, height: 19)
@@ -110,8 +116,10 @@ import UserNotifications
         trustItem = add("授权读取已信任手机…","lock",#selector(authorizeTrust))
         forgetItem = add("已信任手机","iphone",#selector(refreshLists))
         historyItem = add("连接记录","clock",#selector(refreshLists))
-        _ = try? keychain.openTrust()
-        hasPassword = (try? keychain.loadPassword()) != nil
+        if !checking {
+            _ = try? keychain.openTrust()
+            hasPassword = (try? keychain.loadPassword()) != nil
+        }
         launchItem = add("登录时自动启动", "power", #selector(toggleLogin))
         menu.addItem(.separator())
         screenItem = add("录屏权限", "display", #selector(screenSettings))
@@ -139,7 +147,7 @@ import UserNotifications
         }
         RunLoop.main.add(timer, forMode:.common)
         refreshTimer = timer
-        if CommandLine.arguments.contains("--check") {
+        if checking {
             for _ in 0..<4 { refresh() }
             for enabled in [false,true] {
                 for screen in [false,true] {
@@ -156,7 +164,7 @@ import UserNotifications
                 precondition(entry.title.filter { $0 == "●" }.count == 1)
                 print(entry.title.replacingOccurrences(of:"\u{fffc}", with:" "))
             }
-            print("passwordOnly=\(passwordOnly) configured=\(hasPassword) keychainUnavailable=\(keychainBlocked)")
+            print("passwordOnly=\(passwordOnly) keychain=unchecked")
             print(detail.stringValue)
             NSApp.terminate(nil)
             return
