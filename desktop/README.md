@@ -53,7 +53,7 @@ desktop/install-launcher.sh
 
 1. 手机通过现有 SSH 会话或已授权的 SSH 密钥连接 Mac。堡垒机卡片没有桌面入口。
 2. 每次都需要输入桌面连接密码，包括重新连接。Mac 发出随机挑战，手机用 PBKDF2-HMAC-SHA256 派生密钥并计算本次证明，设备密钥签署包含请求模式、挑战和设备公钥的消息。Mac 钥匙串保存随机盐和派生密钥。手机不持久化连接密码。连续验证失败 5 次后，运行中的 Mac 应用暂停受理 60 秒。
-3. 验证后，在 Mac 上核对手机配对码，可选择拒绝、仅本次或信任手机。信任只读设备后，控制仍需授权。Mac 可同时记住多台手机。「已信任手机」按设备配对码列出权限范围，撤销信任会断开该设备并要求下次重新确认。信任和连接密码是独立条件。
+3. 验证通过后，Mac 会自动登记手机，并以本机通知显示配对码和权限。只读设备申请控制时需重新验密、签名，并通过 Mac 控制开关和辅助功能权限检查。Mac 可同时记住多台手机。「已信任手机」按设备配对码列出权限范围，撤销信任会断开该设备。该设备下次通过完整验证后会重新登记。信任和连接密码是独立条件。
 4. 手机显示 WebRTC 连接及首帧接收进度。点「断开」或在 Mac 菜单栏断开。每次共享最多 20 分钟。失败时可复制不含主机名、密码和连接报文的诊断信息。
 
 ## 开发版连接策略
@@ -74,9 +74,9 @@ desktop/install-launcher.sh
 
 ```sh
 uv run --python 3.12 share.py --demo --local
-swiftc -parse-as-library ConnectionPassword.swift TrustedPhone.swift TestTrustedPhone.swift -o .build/test-phone
+swiftc -parse-as-library ConnectionPassword.swift TrustedPhone.swift DesktopStatusProtocol.swift TestTrustedPhone.swift -o .build/test-phone
 .build/test-phone
-swiftc -parse-as-library Screen.swift TrustedPhone.swift ConnectionPassword.swift Sessions.swift TestSessions.swift -o .build/test-sessions
+swiftc -parse-as-library Screen.swift TrustedPhone.swift ConnectionPassword.swift DesktopStatusProtocol.swift Sessions.swift TestSessions.swift -o .build/test-sessions
 .build/test-sessions
 ```
 

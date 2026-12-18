@@ -74,6 +74,33 @@ class Screen(VideoStreamTrack):
         return frame
 
 
+# Only these complete status frames may cross the SSH stdio boundary.
+STATUS_HEADERS = {b"VG-STATUS 1 " + code + b"\n" for code in
+                  b"AUTHENTICATED DEVICE_ENROLLED POWER_WAKING CAPTURE_STARTING MEDIA_CONNECTING".split()}
+ERROR_HEADERS = {b"VG-ERROR 1 " + code + b"\n" for code in (
+    b"SSH_UNAVAILABLE HOST_KEY_REJECTED KEYCHAIN_LOCKED PASSWORD_REJECTED DEVICE_PROOF_REJECTED "
+    b"POWER_WAKE_FAILED SYSTEM_ASLEEP FILEVAULT_LOGIN_REQUIRED USER_SESSION_LOCKED LID_CLOSED_NO_DISPLAY "
+    b"DISPLAY_UNAVAILABLE SCREEN_PERMISSION_REVOKED CAPTURE_START_FAILED RUNTIME_UNAVAILABLE "
+    b"ICE_DIRECT_FAILED CONTROLLER_BUSY BATTERY_CRITICAL").split()}
+
+
+class CaptureProtocolError(Exception):
+    pass
+
+
+async def capture_header(reader, wire):
+    while True:
+        header = await reader.readline()
+        if header in STATUS_HEADERS or header in ERROR_HEADERS:
+            print(header.decode("ascii"), end="", file=wire, flush=True)
+            if header in ERROR_HEADERS:
+                raise CaptureProtocolError("Mac 拒绝连接。")
+        elif header.startswith((b"VG-STATUS", b"VG-ERROR")):
+            raise CaptureProtocolError("不支持的 Mac 状态消息，请更新手机和 Mac 客户端。")
+        else:
+            return header
+
+
 async def signal(pc, stream):
     async for line in stream:
         data = json.loads(line)
@@ -142,15 +169,15 @@ async def main(args):
                 launcher = await asyncio.create_subprocess_exec(*cmd)
                 if await launcher.wait():
                     raise SystemExit("Mac 采集程序启动失败。")
-                print("等待 Mac 端确认共享", flush=True)
+                print("等待 Mac 端连接", flush=True)
                 try:
                     reader, capture = await asyncio.wait_for(connected, 120)
                 finally:
                     server.close()
                 if args.stdio:
                     print("VG-WAIT", file=sys.__stdout__, flush=True)
-                print("等待用户授权", flush=True)
-            header = await asyncio.wait_for(reader.readline(), 120)
+                print("等待桌面验证", flush=True)
+            header = await asyncio.wait_for(capture_header(reader, sys.__stdout__), 120)
             if args.password and header.startswith(b"VG-CHALLENGE "):
                 print(header.decode("ascii").strip(), file=sys.__stdout__, flush=True)
                 stream = asyncio.StreamReader(limit=65536)
@@ -164,11 +191,11 @@ async def main(args):
                     raise SystemExit("ERROR proof")
                 capture.write(proof)
                 await capture.drain()
-                header = await asyncio.wait_for(reader.readline(), 120)
+                header = await asyncio.wait_for(capture_header(reader, sys.__stdout__), 120)
                 if header == b"VG-VERIFIED\n":
                     print("VG-VERIFIED", file=sys.__stdout__, flush=True)
-                    # Stop waiting for Mac approval immediately if the phone goes away.
-                    decision = asyncio.create_task(reader.readline())
+                    # Keep watching the phone through all status lines up to the dimensions.
+                    decision = asyncio.create_task(capture_header(reader, sys.__stdout__))
                     disconnected = asyncio.create_task(stream.read(1))
                     tasks.extend([decision, disconnected])
                     done, _ = await asyncio.wait([decision,disconnected],timeout=115,
@@ -285,5 +312,7 @@ if __name__ == "__main__":
     try:
         with contextlib.redirect_stdout(sys.stderr if opts.stdio else sys.stdout):
             asyncio.run(main(opts))
+    except CaptureProtocolError as error:
+        raise SystemExit(str(error)) from None
     except KeyboardInterrupt:
         pass

@@ -22,7 +22,11 @@ import Foundation
         screen.publish(test)
         try screen.attach(b.id,output:b.output)
         precondition(ra.receiveChunk(limit:16)==test && rb.receiveChunk(limit:16)==test)
+        let (duplicate, duplicateRemote) = make(2, false)
+        defer { try? duplicateRemote.close() }
+        precondition(peers.reserve(duplicate))
         peers.revoke(b.phone!.fingerprint)
+        precondition(duplicate.stopping && !peers.reserve(duplicate))
         precondition(b.stopping && peers.acceptsInput(a))
         screen.detach(b.id)
         peers.remove(b)

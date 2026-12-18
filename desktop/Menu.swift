@@ -3,6 +3,7 @@ import ServiceManagement
 import LocalAuthentication
 import CoreServices
 import ScreenCaptureKit
+import UserNotifications
 
 @main @MainActor final class Desktop: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -26,18 +27,13 @@ import ScreenCaptureKit
         get { UserDefaults.standard.stringArray(forKey:"desktopHistory") ?? [] }
         set { UserDefaults.standard.set(Array(newValue.prefix(50)),forKey:"desktopHistory") }
     }
-    private var asking = false
     private var passwordItem = NSMenuItem()
     private var resetItem = NSMenuItem()
     private var hasPassword = false
     private var keychainBlocked = false
     private var passwordOnlyItem = NSMenuItem()
     private var passwordOnly:Bool {
-        #if VG_LOCAL_DEVELOPMENT
-        return UserDefaults.standard.bool(forKey:"developmentPasswordOnly")
-        #else
-        return false
-        #endif
+        TrustedPhoneStore.skipsEnrollment(developmentPreference: UserDefaults.standard.bool(forKey:"developmentPasswordOnly"))
     }
     private var editingPassword = false
     private var attempts = 0
@@ -104,7 +100,7 @@ import ScreenCaptureKit
         cancelControlItem = add("关闭控制请求", "xmark.circle", #selector(cancelControl))
         forgetItem = add("已信任手机","iphone",#selector(refreshLists))
         historyItem = add("连接记录","clock",#selector(refreshLists))
-        trusted = TrustedPhone.loadAll(interactive:false)
+        trusted = (try? TrustedPhoneStore.open().records.map(\.phone)) ?? []
         do { hasPassword = try ConnectionPassword.load(interactive:false) != nil }
         catch { keychainBlocked = true }
         launchItem = add("登录时自动启动", "power", #selector(toggleLogin))
@@ -337,7 +333,7 @@ import ScreenCaptureKit
             }
             else if !allowControl { detail.stringValue = "仅查看 · 已关闭控制请求" }
             else if !trusted { detail.stringValue = "可查看 · 控制需要辅助功能权限" }
-            else { detail.stringValue = "可查看和控制 · 每次连接需确认" }
+            else { detail.stringValue = "可查看和控制 · 每次连接需验密" }
         }
         item.button?.title = active ? (hasController ? " 控制中" : live.isEmpty ? " 连接中" : " 共享中") : ""
         item.button?.toolTip = "Vijay Ghost Desktop · " + status.stringValue
@@ -451,7 +447,7 @@ import ScreenCaptureKit
                 }
                 guard let password = ConnectionPassword.edit(previous:previous,reset:reset) else { return }
                 if reset {
-                    guard TrustedPhone.revoke() else {
+                    guard TrustedPhoneStore.revokeAll() else {
                         _ = alert("无法撤销手机信任","请检查钥匙串，连接密码未变更。")
                         return
                     }
@@ -535,12 +531,11 @@ import ScreenCaptureKit
         guard let fingerprint = sender.representedObject as? Data,
               let phone = trusted.first(where: { $0.fingerprint == fingerprint }),
               alert("撤销 " + phone.code + " 的信任？","此手机的连接会断开。其他手机不受影响。",confirm:"撤销") else { return }
-        let updated = trusted.filter { $0.fingerprint != fingerprint }
-        guard TrustedPhone.saveAll(updated) else {
+        guard let store = try? TrustedPhoneStore.open(), store.remove(fingerprint: fingerprint) else {
             _ = alert("撤销失败","请检查登录钥匙串是否可用。")
             return
         }
-        trusted = updated
+        trusted = store.records.map(\.phone)
         sessions.revoke(fingerprint)
         refresh()
     }
@@ -554,42 +549,13 @@ import ScreenCaptureKit
         history = [formatter.string(from:peer.started) + "  " + label + " · " + result] + history
     }
 
-    private func approve(_ phone: TrustedPhone, stream: FileHandle) -> Bool {
-        guard stream.awaitingApproval else { return false }
-        trusted = TrustedPhone.loadAll()
-        if trusted.contains(where: { $0.permits(phone) }) { return true }
-        guard !asking else { return false }
-        asking = true
-        defer { asking = false }
-        NSApp.activate(ignoringOtherApps:true)
-        let dialog = NSAlert()
-        dialog.messageText = "核对手机配对码  " + phone.code
-        let scope = phone.control ? "查看并控制" : "查看"
-        dialog.informativeText = "仅在手机上显示相同配对码时批准。本次请求可" + scope + "主屏幕。信任后，这台手机每次输入正确的连接密码即可再次" + scope + "，Mac 不再逐次询问。可从菜单栏撤销。"
-        dialog.addButton(withTitle:"拒绝")
-        dialog.addButton(withTitle:"仅本次")
-        dialog.addButton(withTitle:"信任这台手机")
-        let deadline = ProcessInfo.processInfo.systemUptime + 110
-        let timer = Timer(timeInterval:0.3, repeats:true) { _ in
-            if !stream.awaitingApproval || ProcessInfo.processInfo.systemUptime >= deadline {
-                NSApp.abortModal()
-            }
-        }
-        RunLoop.main.add(timer, forMode:.modalPanel)
-        let decision = dialog.runModal()
-        timer.invalidate()
-        guard stream.awaitingApproval, ProcessInfo.processInfo.systemUptime < deadline else { return false }
-        switch decision {
-        case .alertSecondButtonReturn: return true
-        case .alertThirdButtonReturn:
-            let updated = trusted.filter { $0.fingerprint != phone.fingerprint } + [phone]
-            guard TrustedPhone.saveAll(updated) else {
-                _ = alert("未保存信任","请检查登录钥匙串，当前连接已取消。")
-                return false
-            }
-            trusted = updated
-            return true
-        default: return false
+    private func notifyEnrollment(_ phone: TrustedPhone) {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .provisional]) { granted, _ in
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = phone.code
+            content.body = phone.control ? "查看和控制" : "仅查看"
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
         }
     }
 
@@ -658,15 +624,17 @@ import ScreenCaptureKit
         func reject(_ reason:String) {
             switch reason {
             case "locked": peer.status = "暂时锁定"
-            case "proof": peer.status = "验证失败"
-            case "controller-busy": peer.status = "控制权占用"
-            case "cancelled": peer.status = "未批准"
-            case "expired": peer.status = "已超时"
-            case "keychain": peer.status = "钥匙串未授权"
             case "unset": peer.status = "未设置密码"
             default: peer.status = "连接未完成"
             }
             try? output.write(contentsOf:Data("ERROR \(reason)\n".utf8))
+        }
+        func send(_ line: String) throws {
+            try output.write(contentsOf: Data((line + "\n").utf8))
+        }
+        func reject(_ failure: DesktopFailure, status: String) {
+            peer.status = status
+            try? send(DesktopStatusProtocol.encode(failure: failure))
         }
         refresh()
         guard cooldown <= Date() else { reject("locked"); return }
@@ -678,34 +646,56 @@ import ScreenCaptureKit
             keychainBlocked = false
         } catch {
             keychainBlocked = true
-            reject("keychain")
+            reject(.keychainLocked, status: "钥匙串未授权")
             return
         }
         peer.status = "等待验证桌面连接密码"
-        let requestedAt = ProcessInfo.processInfo.systemUptime
-        guard let phone = await TrustedPhone.authenticate(output,control:controlling,password:password), !peer.stopping else {
-            if ProcessInfo.processInfo.systemUptime - requestedAt >= 90 { reject("expired"); return }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(90))
+        let proof = await TrustedPhone.authenticate(output, control: controlling, password: password)
+        guard !peer.stopping, ContinuousClock.now < deadline else {
+            reject(.deviceProofRejected, status: "已超时")
+            return
+        }
+        guard cooldown <= Date() else { reject("locked"); return }
+        let phone: TrustedPhone
+        switch proof {
+        case .success(let verified): phone = verified
+        case .failure(let failure):
             attempts += 1
             if attempts >= 5 { cooldown = Date().addingTimeInterval(60); attempts = 0 }
-            reject("proof")
+            reject(failure, status: "验证失败")
             return
         }
         attempts = 0
-        guard ProcessInfo.processInfo.systemUptime - requestedAt < 90, output.awaitingApproval else {
-            reject("expired"); return
-        }
-        do { try output.write(contentsOf:Data("VG-VERIFIED\n".utf8)) } catch { return }
+        guard output.awaitingCapture else { return }
+        do {
+            try send("VG-VERIFIED")
+            try send(DesktopStatusProtocol.encode(stage: .authenticated))
+        } catch { return }
         peer.phone = phone
-        peer.status = "核对设备授权"
+        let store: TrustedPhoneStore?
+        do { store = passwordOnly ? nil : try TrustedPhoneStore.open() }
+        catch { reject(.keychainLocked, status: "钥匙串未授权"); return }
         let permissions = Permissions.current()
-        guard permissions.screen else { reject("screen"); return }
+        guard permissions.screen else { reject(.screenPermissionRevoked, status: "缺少录屏权限"); return }
         guard !controlling || allowControl else { reject("control-disabled"); return }
         guard !controlling || permissions.accessibility else { reject("accessibility"); return }
-        guard sessions.reserve(peer) else { reject("controller-busy"); return }
-        // This branch is reached only after a fresh password proof and device signature.
-        let approved = passwordOnly || approve(phone, stream:output)
-        guard approved && output.awaitingApproval && !peer.stopping && CGPreflightScreenCaptureAccess() &&
-            (!controlling || (allowControl && AXIsProcessTrusted())) else { reject("cancelled"); return }
+        guard sessions.reserve(peer) else { reject(.controllerBusy, status: "控制权占用"); return }
+        guard ContinuousClock.now < deadline else { reject(.deviceProofRejected, status: "已超时"); return }
+        if let store {
+            let decision = store.authorize(phone: phone, now: Date(), allowControl: allowControl,
+                                           streamAlive: output.awaitingCapture && !peer.stopping)
+            if case .reject(let failure) = decision { reject(failure, status: "设备验证失败"); return }
+            guard store.commit(decision) else { reject(.keychainLocked, status: "未保存信任"); return }
+            trusted = store.records.map(\.phone)
+            switch decision {
+            case .enroll, .upgrade:
+                notifyEnrollment(phone)
+                do { try send(DesktopStatusProtocol.encode(stage: .deviceEnrolled)) } catch { return }
+            default: break
+            }
+        }
+        guard output.awaitingCapture && !peer.stopping else { return }
         do {
             peer.status = "正在建立 WebRTC 连接"
             let source = try await hub.attach(peer)
@@ -730,7 +720,7 @@ import ScreenCaptureKit
             }.value
             if !peer.connected { peer.status = "连接已断开" }
         } catch {
-            reject("capture")
+            reject(.captureStartFailed, status: "未能启动采集")
         }
     }
 

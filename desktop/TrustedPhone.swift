@@ -3,8 +3,8 @@ import Security
 import CryptoKit
 
 extension FileHandle {
-    // No input is expected while the user is deciding whether to approve.
-    var awaitingApproval: Bool {
+    // A verified peer must stay connected and wait for the capture header.
+    var awaitingCapture: Bool {
         var byte: UInt8 = 0
         let n = Darwin.recv(fileDescriptor, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
         return n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)
@@ -37,29 +37,30 @@ struct TrustedPhone: Codable, Equatable {
         fingerprint == request.fingerprint && (!request.control || control)
     }
 
-    static func verify(_ line:String, nonce:String, control:Bool, password:ConnectionPassword) -> TrustedPhone? {
+    static func verify(_ line:String, nonce:String, control:Bool, password:ConnectionPassword) -> Result<TrustedPhone, DesktopFailure> {
         let parts = line.split(separator:" ")
         guard parts.count == 3, nonce.utf8.count == 64,
               let der = Data(base64Encoded:String(parts[0])),
               let key = try? P256.Signing.PublicKey(derRepresentation:der),
               der == key.derRepresentation,
               let signature = Data(base64Encoded:String(parts[1])),
-              let proof = try? P256.Signing.ECDSASignature(derRepresentation:signature) else { return nil }
+              let proof = try? P256.Signing.ECDSASignature(derRepresentation:signature) else { return .failure(.deviceProofRejected) }
         let message = Data(("VG-Desktop-v2|" + (control ? "control" : "view") + "|" + nonce + "|" + String(parts[0])).utf8)
         guard let tag = Data(base64Encoded:String(parts[2])),
-              HMAC<SHA256>.isValidAuthenticationCode(tag, authenticating:message, using:SymmetricKey(data:password.key)),
-              key.isValidSignature(proof,for:message) else { return nil }
-        return TrustedPhone(fingerprint:Data(SHA256.hash(data:der)),control:control)
+              HMAC<SHA256>.isValidAuthenticationCode(tag, authenticating:message, using:SymmetricKey(data:password.key)) else { return .failure(.passwordRejected) }
+        guard key.isValidSignature(proof,for:message) else { return .failure(.deviceProofRejected) }
+        return .success(TrustedPhone(fingerprint:Data(SHA256.hash(data:der)),control:control))
     }
 
-    static func authenticate(_ stream:FileHandle,control:Bool,password:ConnectionPassword) async -> TrustedPhone? {
+    static func authenticate(_ stream:FileHandle,control:Bool,password:ConnectionPassword, timeout:TimeInterval = 90) async -> Result<TrustedPhone, DesktopFailure> {
         var bytes = [UInt8](repeating:0,count:32)
-        guard SecRandomCopyBytes(kSecRandomDefault,32,&bytes)==errSecSuccess else {return nil}
+        guard SecRandomCopyBytes(kSecRandomDefault,32,&bytes)==errSecSuccess else {return .failure(.deviceProofRejected)}
         let nonce = bytes.map { String(format:"%02x",$0) }.joined()
         do { try stream.write(contentsOf:Data("VG-CHALLENGE \(nonce) \(password.salt.base64EncodedString())\n".utf8)) }
-        catch { return nil }
+        catch { return .failure(.deviceProofRejected) }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
         let expiry = Task {
-            try await Task.sleep(nanoseconds:90_000_000_000)
+            try await Task.sleep(until: deadline, clock: .continuous)
             shutdown(stream.fileDescriptor,SHUT_RD)
         }
         defer { expiry.cancel() }
@@ -68,12 +69,95 @@ struct TrustedPhone: Codable, Equatable {
             while let chunk = stream.receiveChunk(limit:512 - buffer.count) {
                 buffer.append(chunk)
                 if let end = buffer.firstIndex(of:10) {
-                    guard end == buffer.count - 1 else { return nil }
+                    guard end == buffer.count - 1, ContinuousClock.now < deadline else { return .failure(.deviceProofRejected) }
                     return verify(String(decoding:buffer.dropLast(), as:UTF8.self), nonce:nonce,control:control,password:password)
                 }
             }
-            return nil
+            return .failure(.deviceProofRejected)
         }.value
+    }
+
+}
+
+extension DesktopFailure: Error {}
+
+struct TrustedPhoneRecord: Codable, Equatable {
+    let phone: TrustedPhone
+    let firstSeen: Date
+    let lastSeen: Date
+}
+
+enum EnrollmentDecision: Equatable {
+    case permitted(existingIndex: Int)
+    case enroll(TrustedPhoneRecord)
+    case upgrade(TrustedPhoneRecord)
+    case reject(DesktopFailure)
+}
+
+// The menu opens a fresh snapshot for each synchronous main-actor transaction.
+final class TrustedPhoneStore {
+    static func skipsEnrollment(developmentPreference: Bool) -> Bool {
+        #if VG_LOCAL_DEVELOPMENT
+        return developmentPreference
+        #else
+        return false
+        #endif
+    }
+
+    private(set) var records: [TrustedPhoneRecord]
+    private let persist: ([TrustedPhoneRecord]) -> Bool
+    private var pending: (decision: EnrollmentDecision, records: [TrustedPhoneRecord])?
+
+    init(records: [TrustedPhoneRecord], persist: @escaping ([TrustedPhoneRecord]) -> Bool) {
+        self.records = records
+        self.persist = persist
+    }
+
+    func authorize(phone: TrustedPhone, now: Date, allowControl: Bool, streamAlive: Bool) -> EnrollmentDecision {
+        pending = nil
+        guard streamAlive, !phone.control || allowControl else { return .reject(.deviceProofRejected) }
+        var updated = records
+        let decision: EnrollmentDecision
+        if let index = records.firstIndex(where: { $0.phone.fingerprint == phone.fingerprint }) {
+            let old = records[index]
+            let permitted = old.phone.permits(phone)
+            let record = TrustedPhoneRecord(phone: permitted ? old.phone : phone, firstSeen: old.firstSeen, lastSeen: now)
+            updated[index] = record
+            decision = permitted ? .permitted(existingIndex: index) : .upgrade(record)
+        } else {
+            let record = TrustedPhoneRecord(phone: phone, firstSeen: now, lastSeen: now)
+            updated.append(record)
+            decision = .enroll(record)
+        }
+        pending = (decision, updated)
+        return decision
+    }
+
+    func commit(_ decision: EnrollmentDecision) -> Bool {
+        defer { pending = nil }
+        guard let pending, pending.decision == decision, persist(pending.records) else { return false }
+        records = pending.records
+        return true
+    }
+
+    func remove(fingerprint: Data) -> Bool {
+        let updated = records.filter { $0.phone.fingerprint != fingerprint }
+        guard persist(updated) else { return false }
+        records = updated
+        pending = nil
+        return true
+    }
+
+    static func decode(_ data: Data, now: Date) throws -> [TrustedPhoneRecord] {
+        let decoder = JSONDecoder()
+        if let records = try? decoder.decode([TrustedPhoneRecord].self, from: data) { return records }
+        let legacy: [TrustedPhone]
+        if let phones = try? decoder.decode([TrustedPhone].self, from: data) {
+            legacy = phones
+        } else {
+            legacy = [try decoder.decode(TrustedPhone.self, from: data)]
+        }
+        return legacy.map { TrustedPhoneRecord(phone: $0, firstSeen: now, lastSeen: now) }
     }
 
     private static var query: [String:Any] {
@@ -82,32 +166,37 @@ struct TrustedPhone: Codable, Equatable {
          kSecAttrAccount as String:"paired-phone"]
     }
 
-    static func loadAll(interactive:Bool = true) -> [TrustedPhone] {
+    static func open(now: Date = Date()) throws -> TrustedPhoneStore {
         var q = query
         q[kSecReturnData as String] = true
-        var result:CFTypeRef?
-        guard DesktopKeychain.read(q,interactive:interactive,result:&result) == errSecSuccess,
-              let data = result as? Data else { return [] }
-        if let records = try? JSONDecoder().decode([TrustedPhone].self,from:data) { return records }
-        if let legacy = try? JSONDecoder().decode(TrustedPhone.self,from:data) { return [legacy] }
-        return []
-    }
-
-    static func saveAll(_ records:[TrustedPhone]) -> Bool {
-        if records.isEmpty { return revoke() }
-        guard let data = try? JSONEncoder().encode(records) else { return false }
-        let attributes = [kSecValueData as String:data]
-        var status = SecItemUpdate(Self.query as CFDictionary,attributes as CFDictionary)
+        var result: CFTypeRef?
+        let status = DesktopKeychain.read(q, interactive: false, result: &result)
+        let records: [TrustedPhoneRecord]
         if status == errSecItemNotFound {
-            var entry = Self.query
-            entry[kSecValueData as String] = data
-            status = SecItemAdd(entry as CFDictionary,nil)
+            records = []
+        } else {
+            guard status == errSecSuccess, let data = result as? Data else { throw DesktopFailure.keychainLocked }
+            records = try decode(data, now: now)
         }
-        return status == errSecSuccess && Self.loadAll() == records
+        var exists = status == errSecSuccess
+        return TrustedPhoneStore(records: records) { updated in
+            guard let data = try? JSONEncoder().encode(updated) else { return false }
+            var previous = DarwinBoolean(false)
+            guard SecKeychainGetUserInteractionAllowed(&previous) == errSecSuccess,
+                  SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { return false }
+            defer { SecKeychainSetUserInteractionAllowed(previous.boolValue) }
+            let attributes = [kSecValueData as String: data]
+            if exists {
+                return SecItemUpdate(query as CFDictionary, attributes as CFDictionary) == errSecSuccess
+            }
+            let entry = query.merging(attributes) { _, new in new }
+            exists = SecItemAdd(entry as CFDictionary, nil) == errSecSuccess
+            return exists
+        }
     }
 
-    static func revoke() -> Bool {
-        let code = SecItemDelete(query as CFDictionary)
-        return code == errSecSuccess || code == errSecItemNotFound
+    static func revokeAll() -> Bool {
+        let status = SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 }
