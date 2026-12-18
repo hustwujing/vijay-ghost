@@ -80,9 +80,11 @@ printf "%s" "$OUTPUT"
 if [[ "$HANG" == import ]]; then
     exec "$PYTHON" "$5" "$6" "$7" "$8"
 fi
-if [[ "$HANG" == yes ]]; then
-    (sleep 5; touch "$HOME/orphan") &
-    exec /bin/sleep 20
+if [[ "$HANG" == yes || "$HANG" == detached ]]; then
+    trap '' TERM
+    /bin/sleep 8 >/dev/null 2>&1 &
+    printf "%s %s" "$$" "$!" > "$HOME/pids"
+    if [[ "$HANG" == yes ]]; then wait; fi
 fi
 exit "${STATUS:-0}"
 """)
@@ -103,15 +105,29 @@ exit "${STATUS:-0}"
         unavailable = b"VG-PROBE 1 RUNTIME_UNAVAILABLE\n"
         update = b"VG-PROBE 1 CLIENT_UNAVAILABLE\n"
         check_supervisor(dict(STATUS="1", DIAGNOSTICS="secret"), unavailable, 0)
-        check_supervisor(dict(OUTPUT="VG-PROBE 1 READY\n", DIAGNOSTICS="secret"), unavailable, 0)
+        check_supervisor(dict(OUTPUT="VG-PROBE 1 READY\n", DIAGNOSTICS="secret"), b"VG-PROBE 1 READY\n", 0)
+        check_supervisor(dict(OUTPUT="VG-PROBE 1 READY\n", DIAGNOSTICS="secret", STATUS="65"), update, 65)
+        check_supervisor(dict(OUTPUT="VG-PROBE 2 READY\n", DIAGNOSTICS="x"*16000), update, 65)
         for bad in ["", "secret", "VG-PROBE 2 READY\n", "VG-PROBE 1 READY\nmore", "z"*10000]:
             check_supervisor(dict(OUTPUT=bad), update, 65)
         check_supervisor(dict(OUTPUT="VG-PROBE 1 CLIENT_UNAVAILABLE\n", STATUS="65"), update, 65)
+        def check_group_gone():
+            for pid in (root / "pids").read_text().split():
+                for _ in range(50):
+                    check = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True)
+                    if check.stdout.strip().startswith(b"Z") or not check.stdout.strip():
+                        break
+                    time.sleep(0.01)
+                else:
+                    raise AssertionError("TERM-ignoring probe group survived")
+
+        check_supervisor(dict(OUTPUT="VG-PROBE 1 READY\n", DIAGNOSTICS="secret", STATUS="65", HANG="detached"),
+                         update, 65)
+        check_group_gone()
         started = time.monotonic()
         check_supervisor(dict(HANG="yes"), unavailable, 0)
         assert time.monotonic() - started < 4.6
-        time.sleep(1.5)
-        assert not (root / "orphan").exists()
+        check_group_gone()
         # Stall the first native import in the real worker.
         (root / "av.py").write_text("import time, pathlib\npathlib.Path(__file__).with_suffix('.started').touch()\ntime.sleep(20)\n")
         check_supervisor(dict(HANG="import", PYTHONPATH=str(root)), unavailable, 0)

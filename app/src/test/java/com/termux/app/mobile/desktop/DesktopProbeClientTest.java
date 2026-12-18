@@ -5,6 +5,10 @@ import com.termux.app.mobile.sshkey.DeviceKeyRecoveryRequiredException;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
@@ -44,6 +48,14 @@ public class DesktopProbeClientTest {
             ProcessBuilder builder = DesktopProbeClient.command(target, control);
             List<String> args = builder.command();
             assertFalse(builder.redirectErrorStream());
+            assertTrue(args.get(0).endsWith("/timeout"));
+            assertEquals(Arrays.asList("-k", "0.2s", "4.45s"), args.subList(1, 4));
+            assertTrue(args.get(4).endsWith("/python3"));
+            assertEquals(Arrays.asList("-I", "-S", "-c"), args.subList(5, 8));
+            assertEquals("--", args.get(9));
+            assertTrue(args.get(10).endsWith("/ssh"));
+            ConnectionShortcut other = new ConnectionShortcut("other-id", "other", "elsewhere.local", "somebody");
+            assertEquals(DesktopProbeClient.command(other, !control).command().get(8), args.get(8));
             assertTrue(args.get(args.indexOf("-F") + 1).endsWith("/targets/test-id.conf"));
             assertTrue(args.contains("StrictHostKeyChecking=yes") && args.contains("BatchMode=yes")
                 && args.contains("IdentitiesOnly=yes") && args.contains("ControlMaster=no"));
@@ -79,6 +91,59 @@ public class DesktopProbeClientTest {
         assertEquals(ProbeResult.SSH_KEY_REJECTED, run("echo 'Permission denied (publickey).' >&2; exit 255"));
         assertEquals(ProbeResult.READY,
             run("head -c 131072 /dev/zero >&2; echo VG-PROBE 1 READY"));
+    }
+
+    @Test public void sshSecurityDiagnosticsSurviveLongPrefixesAndChunkSplits() throws Exception {
+        assertEquals(ProbeResult.HOST_KEY_REJECTED, run(
+            "head -c 65536 /dev/zero >&2; echo 'Host key verification failed.' >&2; exit 255"));
+        assertEquals(ProbeResult.SSH_KEY_REJECTED, run(
+            "head -c 4090 /dev/zero >&2; printf 'Permis' >&2; sleep 0.05; printf 'sion denied (publickey)' >&2; exec sleep 20"));
+        assertEquals(ProbeResult.HOST_KEY_REJECTED, run(
+            "head -c 8190 /dev/zero >&2; printf 'REMOTE HOST IDENTIFICATION HAS CHANGED' >&2; exec sleep 20"));
+    }
+
+    @Test public void realSupervisorCleansTermIgnoringSshAndProxyOnEveryExit() throws Exception {
+        for (String mode : new String[]{"timeout", "malformed", "close", "ssh-exited"}) {
+            Path pids = Files.createTempFile("probe-child-", ".txt");
+            try {
+                ConnectionShortcut target = new ConnectionShortcut("test", "work", "host.local", "me");
+                List<String> args = DesktopProbeClient.command(target, false).command();
+                // GNU timeout is bundled on Android. Run its exact inner command with the host Python.
+                List<String> local = new ArrayList<>(args.subList(4, 10));
+                local.set(0, "python3");
+                String script = "trap '' TERM; sleep 10 & echo $$ $! > \"$1\"; ";
+                if (mode.equals("malformed")) script += "echo VG-PROBE 2 READY; ";
+                script += mode.equals("ssh-exited") ? "exit 255" : "wait";
+                local.addAll(Arrays.asList("/bin/sh", "-c", script, "child", pids.toString()));
+                DesktopProbeClient.Connection ssh = control -> new ProcessBuilder(local).start();
+                try (DesktopProbeClient client = new DesktopProbeClient(ssh, mode.equals("timeout") ? 1200 : 3000)) {
+                    FutureTask<ProbeResult> result = new FutureTask<>(() -> client.probe(false));
+                    new Thread(result).start();
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+                    while (Files.size(pids) == 0 && System.nanoTime() < deadline) Thread.sleep(10);
+                    assertTrue(mode, Files.size(pids) > 0);
+                    if (mode.equals("close")) client.close();
+                    ProbeResult expected = mode.equals("close") ? ProbeResult.CANCELLED :
+                        mode.equals("malformed") ? ProbeResult.UPDATE_REQUIRED :
+                        mode.equals("timeout") ? ProbeResult.TIMEOUT : ProbeResult.UNAVAILABLE;
+                    assertEquals(mode, expected, result.get(2, TimeUnit.SECONDS));
+                    for (String pid : new String(Files.readAllBytes(pids)).trim().split(" ")) {
+                        long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500);
+                        while (alive(pid) && System.nanoTime() < end) Thread.sleep(10);
+                        assertFalse(mode + " left child " + pid, alive(pid));
+                    }
+                }
+            } finally {
+                Files.deleteIfExists(pids);
+            }
+        }
+    }
+
+    private static boolean alive(String pid) throws Exception {
+        Process check = new ProcessBuilder("ps", "-o", "stat=", "-p", pid).start();
+        String state = new String(check.getInputStream().readAllBytes()).trim();
+        check.waitFor();
+        return !state.isEmpty() && !state.startsWith("Z");
     }
 
     @Test public void protocolErrorsAndSecurityRejectionsDoNotBecomeTimeouts() throws Exception {

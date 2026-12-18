@@ -32,13 +32,15 @@ my $ok = eval {
     my $pipes = IO::Select->new($out, $err);
     while ($pipes->count) {
         for my $pipe ($pipes->can_read) {
-            my $n = sysread($pipe, my $bytes, 129);
+            my $limit = $pipe == $err ? 4096 : 129 - length($frame);
+            my $n = sysread($pipe, my $bytes, $limit);
             die unless defined $n;
             if (!$n) {
                 $pipes->remove($pipe);
                 next;
             }
-            die if $pipe == $err;
+            # Diagnostics cannot change a valid frame or mask EX_DATAERR.
+            next if $pipe == $err;
             $frame .= $bytes;
             if (length($frame) > 128 || ($frame =~ /\n/ && $frame !~ $valid)) {
                 $malformed = 1;
@@ -48,19 +50,21 @@ my $ok = eval {
     }
     waitpid($pid, 0) == $pid or die;
     $status = $?;
-    $pid = undef;
     1;
 };
 alarm 0;
-if ($pid) {
-    # The worker owns a private temporary socket directory. Allow its TERM handler to unwind.
+if ($pid && (!$ok || kill(0, -$pid))) {
+    # Even after a successful waitpid, a descendant can keep the worker group alive.
+    # Give the worker's TERM handler time to remove its private socket directory.
     kill 'TERM', -$pid;
     sleep 0.1;
     kill 'KILL', -$pid;
-    kill 'KILL', $pid;
-    waitpid($pid, 0);
+    if (!$ok) {
+        kill 'KILL', $pid;
+        $status = $? if waitpid($pid, 0) == $pid;
+    }
 }
-if ($malformed || ($ok && ($status == (65 << 8) || (!$status && $frame !~ $valid)))) {
+if ($malformed || (defined($status) && $status == (65 << 8)) || ($ok && !$status && $frame !~ $valid)) {
     print $update;
     exit 65;
 }

@@ -1,6 +1,7 @@
 package com.termux.app.mobile.desktop;
 
 import android.content.Context;
+import android.os.Build;
 
 import com.termux.app.mobile.OnboardingState;
 import com.termux.app.mobile.OnboardingStateRepository;
@@ -25,6 +26,35 @@ import java.util.concurrent.TimeoutException;
 /** One probe per instance. Call probe off the UI thread and close on lifecycle cancellation. */
 public final class DesktopProbeClient implements AutoCloseable {
     private static final int MAX_FRAME = 128;
+    private static final byte[] HOST_FAILED = ascii("Host key verification failed");
+    private static final byte[] HOST_CHANGED = ascii("REMOTE HOST IDENTIFICATION HAS CHANGED");
+    private static final byte[] KEY_DENIED = ascii("Permission denied (");
+    private static final int OVERLAP = Math.max(HOST_CHANGED.length, Math.max(HOST_FAILED.length, KEY_DENIED.length)) - 1;
+
+    // GNU timeout bounds the supervisor. The separate SSH group also contains ProxyCommand
+    // descendants, even if ssh exits first. No host, account or path enters the script.
+    private static final String SUPERVISOR =
+        "import os, signal, subprocess, sys, time\n" +
+        "stopping = False\n" +
+        "def stop(*_):\n" +
+        "    global stopping\n" +
+        "    stopping = True\n" +
+        "signal.signal(signal.SIGTERM, stop)\n" +
+        "signal.signal(signal.SIGINT, stop)\n" +
+        "child = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, start_new_session=True)\n" +
+        "try:\n" +
+        "    while not stopping and child.poll() is None:\n" +
+        "        time.sleep(0.01)\n" +
+        "finally:\n" +
+        "    try:\n" +
+        "        os.killpg(child.pid, signal.SIGTERM)\n" +
+        "        time.sleep(0.05)\n" +
+        "        os.killpg(child.pid, signal.SIGKILL)\n" +
+        "    except ProcessLookupError:\n" +
+        "        pass\n" +
+        "    child.wait()\n" +
+        "sys.exit(124 if stopping else child.returncode)\n";
+
     private static final ProbeResult[] WIRE_STATES = { ProbeResult.READY, ProbeResult.LOCKED,
         ProbeResult.LOGIN_WINDOW, ProbeResult.CLIENT_UNAVAILABLE, ProbeResult.RUNTIME_UNAVAILABLE,
         ProbeResult.PERMISSION_UNAVAILABLE };
@@ -41,6 +71,8 @@ public final class DesktopProbeClient implements AutoCloseable {
     private final long timeoutMillis;
     private volatile boolean closed;
     private volatile Process child;
+    private final Object cleanupLock = new Object();
+    private volatile long deadline;
     private volatile ProbeResult terminal;
     private FutureTask<ProbeResult> running;
 
@@ -56,7 +88,9 @@ public final class DesktopProbeClient implements AutoCloseable {
     static ProcessBuilder command(ConnectionShortcut machine, boolean control) {
         File config = new File(TermuxConstants.TERMUX_HOME_DIR,
             ".local/config/mobile-relay/targets/" + machine.getId() + ".conf");
-        ProcessBuilder builder = new ProcessBuilder(new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH, "ssh").getPath(),
+        String bin = TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH;
+        ProcessBuilder builder = new ProcessBuilder(new File(bin, "timeout").getPath(), "-k", "0.2s", "4.45s",
+            new File(bin, "python3").getPath(), "-I", "-S", "-c", SUPERVISOR, "--", new File(bin, "ssh").getPath(),
             "-T", "-F", config.getPath(), "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
             "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none",
             "target", "exec ~/.local/bin/vijay-desktop --probe-" + (control ? "control" : "view"));
@@ -101,24 +135,25 @@ public final class DesktopProbeClient implements AutoCloseable {
     }
 
     public ProbeResult probe(boolean control) {
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         FutureTask<ProbeResult> task = new FutureTask<>(() -> exchange(control));
         synchronized (this) {
             if (closed || running != null) return ProbeResult.CANCELLED;
+            deadline = end;
             running = task;
             new Thread(task, "desktop-probe").start();
         }
         boolean stopping = false;
         try {
             // Include destruction and key cleanup in the same total budget.
-            long cleanup = TimeUnit.MILLISECONDS.toNanos(Math.min(100, timeoutMillis / 5));
+            long cleanup = TimeUnit.MILLISECONDS.toNanos(Math.min(350, timeoutMillis / 4));
             try {
                 return task.get(deadline - System.nanoTime() - cleanup, TimeUnit.NANOSECONDS);
             } catch (TimeoutException elapsed) {
                 stopping = true;
                 Process process = child;
                 if (process != null) {
-                    process.destroy();
+                    terminate(process);
                     task.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
                 }
                 return timeoutResult();
@@ -148,7 +183,42 @@ public final class DesktopProbeClient implements AutoCloseable {
         closed = true;
         if (running != null) running.cancel(true);
         Process process = child;
-        if (process != null) process.destroy();
+        if (process != null) terminate(process);
+    }
+
+    private void terminate(Process process) {
+        synchronized (cleanupLock) {
+            if (exited(process)) return;
+            process.destroy(); // GNU timeout forwards TERM to the fixed supervisor.
+            if (waitForExit(process, 240)) return;
+            if (Build.VERSION.SDK_INT >= 26) process.destroyForcibly();
+            waitForExit(process, 60);
+        }
+    }
+
+    // Timed Process.waitFor is unavailable on API 24 and 25.
+    private boolean waitForExit(Process process, long millis) {
+        long end = Math.min(deadline, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis));
+        boolean interrupted = false;
+        try {
+            while (System.nanoTime() < end) {
+                if (exited(process)) return true;
+                try { Thread.sleep(5); }
+                catch (InterruptedException cancelled) { interrupted = true; }
+            }
+            return exited(process);
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
+
+    private static boolean exited(Process process) {
+        try {
+            process.exitValue();
+            return true;
+        } catch (IllegalThreadStateException running) {
+            return false;
+        }
     }
 
     private ProbeResult exchange(boolean control) throws Exception {
@@ -182,11 +252,12 @@ public final class DesktopProbeClient implements AutoCloseable {
                     if (diagnostic != null) return diagnostic;
                     if (exit == 65 || (exit == 0 && result == null)) return reject(process, ProbeResult.UPDATE_REQUIRED);
                     if (exit == 126 || exit == 127) return ProbeResult.CLIENT_UNAVAILABLE;
+                    if (exit == 124 || exit == 137) return ProbeResult.TIMEOUT;
                     if (exit == 255) return ProbeResult.UNAVAILABLE;
                     if (exit != 0) return ProbeResult.RUNTIME_UNAVAILABLE;
                     return result;
                 } finally {
-                    process.destroy();
+                    terminate(process);
                 }
             } finally {
                 // A cleanup failure must supersede every transport result, including a timeout.
@@ -218,34 +289,37 @@ public final class DesktopProbeClient implements AutoCloseable {
 
     private ProbeResult diagnostics(Process process) throws IOException {
         try (InputStream input = process.getErrorStream()) {
-            byte[] buffer = new byte[4096];
-            StringBuilder line = new StringBuilder();
-            for (int count; (count = input.read(buffer)) != -1;) {
-                for (int i = 0; i < count; i++) {
-                    if (buffer[i] == '\n') {
-                        ProbeResult problem = classify(line.toString());
-                        if (problem != null) return reject(process, problem);
-                        line.setLength(0);
-                    } else if (line.length() < 4096) line.append((char) buffer[i]);
-                }
-                // OpenSSH may not flush a line terminator before blocking.
-                ProbeResult problem = classify(line.toString());
-                if (problem != null) return reject(process, problem);
+            // Keep just enough tail for any token crossing a read boundary. Never retain a line.
+            byte[] window = new byte[4096 + OVERLAP];
+            int tail = 0;
+            for (int count; (count = input.read(window, tail, 4096)) != -1;) {
+                int length = tail + count;
+                if (contains(window, length, HOST_FAILED) || contains(window, length, HOST_CHANGED))
+                    return reject(process, ProbeResult.HOST_KEY_REJECTED);
+                if (contains(window, length, KEY_DENIED)) return reject(process, ProbeResult.SSH_KEY_REJECTED);
+                tail = Math.min(OVERLAP, length);
+                System.arraycopy(window, length - tail, window, 0, tail);
             }
             return null;
         }
     }
 
-    private ProbeResult reject(Process process, ProbeResult problem) {
-        terminal = problem;
-        process.destroy();
-        return problem;
+    private static byte[] ascii(String text) {
+        return text.getBytes(StandardCharsets.US_ASCII);
     }
 
-    private static ProbeResult classify(String line) {
-        if (line.contains("Host key verification failed") || line.contains("REMOTE HOST IDENTIFICATION HAS CHANGED"))
-            return ProbeResult.HOST_KEY_REJECTED;
-        if (line.contains("Permission denied (")) return ProbeResult.SSH_KEY_REJECTED;
-        return null;
+    private static boolean contains(byte[] window, int length, byte[] token) {
+        for (int i = 0; i <= length - token.length; i++) {
+            int j = 0;
+            while (j < token.length && window[i+j] == token[j]) j++;
+            if (j == token.length) return true;
+        }
+        return false;
+    }
+
+    private ProbeResult reject(Process process, ProbeResult problem) {
+        terminal = problem;
+        terminate(process);
+        return problem;
     }
 }
