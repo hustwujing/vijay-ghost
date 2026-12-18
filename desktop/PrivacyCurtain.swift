@@ -44,6 +44,10 @@ struct CurtainState {
         return true
     }
 
+    mutating func checkSpace(shadeVisible: Bool, controlsVisible: Bool) {
+        if visible && !(shadeVisible && controlsVisible) { end() }
+    }
+
     mutating func check(valid: Bool) { if !valid { end() } }
     mutating func end() {
         token = nil
@@ -73,6 +77,7 @@ struct CurtainState {
         let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
         panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces]
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.hasShadow = false
@@ -100,8 +105,20 @@ struct CurtainState {
             NotificationCenter.default.addObserver(self, selector: #selector(reset(_:)), name: name, object: nil)
         }
         for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.screensDidSleepNotification,
-                     NSWorkspace.willSleepNotification, NSWorkspace.activeSpaceDidChangeNotification] {
+                     NSWorkspace.willSleepNotification] {
             NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(reset(_:)), name: name, object: nil)
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(spaceChanged(_:)),
+            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+    }
+
+    @objc private func spaceChanged(_ notification: Notification) {
+        guard let attempt = state.token else { return }
+        Task {
+            // Recheck after WindowServer has updated the active Space and occlusion.
+            try? await Task.sleep(for: .milliseconds(300))
+            guard state.token == attempt else { return }
+            check(requireCoverage: true)
         }
     }
 
@@ -143,10 +160,19 @@ struct CurtainState {
         notify?(failed ? "failed" : reason)
     }
 
-    func check() {
+    private func visibleHere(_ panel: NSPanel) -> Bool {
+        panel.isVisible && panel.isOnActiveSpace && panel.occlusionState.contains(.visible)
+    }
+
+    func check(requireCoverage: Bool = false) {
         guard active else { return }
-        state.check(valid: valid?() == true && (!state.visible ||
-            (controls.isVisible && shade.isVisible && (paused || (controls.occlusionState.contains(.visible) && shade.occlusionState.contains(.visible))))))
+        state.check(valid: valid?() == true)
+        if state.visible {
+            // A local authentication sheet can temporarily obscure the panels.
+            let authenticating = paused && !requireCoverage
+            state.checkSpace(shadeVisible: authenticating ? shade.isVisible : visibleHere(shade),
+                             controlsVisible: authenticating ? controls.isVisible : visibleHere(controls))
+        }
         if !active { end() }
     }
 
@@ -202,8 +228,7 @@ struct CurtainState {
             for _ in 0..<20 {
                 guard state.token == attempt else { return }
                 guard valid(), screen.visibleFrame == frame else { end(); return }
-                if shade.isVisible, controls.isVisible, shade.occlusionState.contains(.visible),
-                   controls.occlusionState.contains(.visible), state.show(attempt, excluded: excluded) {
+                if visibleHere(shade), visibleHere(controls), state.show(attempt, excluded: excluded) {
                     changed?(remote ? "phone" : "local")
                     return
                 }

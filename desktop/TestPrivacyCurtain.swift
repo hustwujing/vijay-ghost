@@ -27,6 +27,15 @@ import Foundation
             if manual { precondition(state.beginReveal() == token && state.finishReveal(token, approved: true)) } else { state.check(valid: false) }
             precondition(!state.active && !state.show(token, excluded: true))
         }
+        for missingShade in [true, false] {
+            let token = state.begin(eligible: true)!
+            precondition(state.authorize(token, approved: true))
+            precondition(state.show(token, excluded: true))
+            state.checkSpace(shadeVisible: true, controlsVisible: true)
+            precondition(state.visible && state.token == token)
+            state.checkSpace(shadeVisible: !missingShade, controlsVisible: missingShade)
+            precondition(!state.active)
+        }
         print("Privacy curtain lifecycle passed")
     }
 }
