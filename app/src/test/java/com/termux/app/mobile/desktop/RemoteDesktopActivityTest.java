@@ -68,6 +68,16 @@ public class RemoteDesktopActivityTest {
         DesktopCredentialLease lease;
         DesktopCredentialController.Failure problem;
         boolean acknowledgeFreeze = true;
+        Consumer<Boolean> cleared, resumed;
+        @Override public void clearForHandoff(Consumer<Boolean> callback) {
+            assertFalse(enabled);
+            cleared = callback;
+        }
+        @Override public void resumeForHandoff(boolean fit, Consumer<Boolean> callback) {
+            assertFalse(fit);
+            assertFalse(enabled);
+            resumed = callback;
+        }
         Consumer<Boolean> freezeCallback;
         @Override public void freezeFrame(Consumer<Boolean> result) {
             freezes++;
@@ -754,6 +764,151 @@ public class RemoteDesktopActivityTest {
                 assertTrue(tag(activity, "desktop_retry").isShown());
                 assertTrue(tag(activity, "desktop_stop").isShown());
                 assertNull(shadowOf(activity).getNextStartedActivity());
+            }
+        }
+    }
+
+    private Fake prepareUpgrade(ActivityController<RemoteDesktopActivity> owner) throws Exception {
+        RemoteDesktopActivity activity = owner.get();
+        activity.probe = (target, control) -> ProbeResult.LOGIN_WINDOW;
+        owner.setup();
+        awaitSelection(activity);
+        sessions.get(0).live();
+        activity.probe = (target, control) -> ProbeResult.READY;
+        shadowOf(Looper.getMainLooper()).idleFor(5, TimeUnit.SECONDS);
+        awaitSelection(activity);
+        CredentialFixture.awaitVault();
+        assertEquals(1, sessions.size());
+        tag(activity, "desktop_upgrade").performClick();
+        AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+        EditText password = dialog.getWindow().getDecorView().findViewWithTag("desktop_password");
+        password.setText("sample-desktop-password");
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        Fake candidate = sessions.get(1);
+        candidate.listener.requestCredential(candidate.generation, "0123456789abcdef0123456789abcdef", null,
+            (lease, name, failure) -> candidate.lease = lease);
+        assertTrue(candidate.listener.credentialResult(candidate.generation, candidate.lease, true));
+        return candidate;
+    }
+
+    @Test public void upgradeRequiresFrameAndBothPageAcks() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner = build(RemoteDesktopActivity.intent(context,"office",true))) {
+            Fake next = prepareUpgrade(owner), old = sessions.get(0);
+            next.emit(Event.FIRST_FRAME);
+            next.emit(Event.LIVE);
+            assertTrue(old.enabled);
+            assertNull(old.cleared);
+            next.live();
+            assertFalse(old.enabled);
+            assertNull(next.resumed);
+            old.cleared.accept(false);
+            assertFalse(next.enabled);
+            assertEquals(0, old.closes);
+            next.resumed.accept(true);
+            next.resumed.accept(true);
+            assertEquals(1, old.closes);
+            assertEquals(1, next.enables);
+            owner.get().finish();
+            assertEquals(1, old.closes);
+            assertEquals(1, next.closes);
+        }
+    }
+
+    @Test public void stalledUpgradeRetainsVncThroughDeadline() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner = build(RemoteDesktopActivity.intent(context,"office",false))) {
+            Fake next = prepareUpgrade(owner), old = sessions.get(0);
+            shadowOf(Looper.getMainLooper()).idleFor(9999, TimeUnit.MILLISECONDS);
+            assertTrue(old.enabled);
+            assertEquals(0, next.closes);
+            next.live();
+            shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.MILLISECONDS);
+            old.cleared.accept(false);
+            assertTrue(old.enabled);
+            assertEquals(0, old.closes);
+            assertEquals(1, next.closes);
+            assertNull(next.resumed);
+        }
+    }
+
+    @Test public void failedOrPausedUpgradeNeverTakesInput() throws Exception {
+        for (boolean pause : new boolean[]{true,false}) {
+            sessions.clear();
+            try (ActivityController<RemoteDesktopActivity> owner = build(RemoteDesktopActivity.intent(context,"office",true))) {
+                Fake next = prepareUpgrade(owner), old = sessions.get(0);
+                next.live();
+                old.cleared.accept(false);
+                if (pause) owner.pause().resume();
+                else next.emit(Event.FAILED);
+                next.resumed.accept(true);
+                assertTrue(old.enabled);
+                assertEquals(0, old.closes);
+                assertEquals(1, next.closes);
+                assertFalse(next.enabled);
+            }
+        }
+    }
+
+    @Test public void finishAndRevocationInvalidatePendingPageAck() throws Exception {
+        for (boolean finish : new boolean[]{true,false}) {
+            sessions.clear();
+            try (ActivityController<RemoteDesktopActivity> owner = build(RemoteDesktopActivity.intent(context,"office",true))) {
+                Fake next = prepareUpgrade(owner), old = sessions.get(0);
+                next.live();
+                old.cleared.accept(false);
+                if (finish) owner.get().finish();
+                else {
+                    ConnectionShortcut target = new ConnectionShortcut("office","Office","host","user");
+                    assertTrue(new CredentialFixture(owner.get()).vault.delete(
+                        DesktopCredentialScope.from(target, DesktopCredentialType.WEBRTC, null)));
+                }
+                next.resumed.accept(true);
+                assertEquals(finish ? 1 : 0, old.closes);
+                assertEquals(finish ? 1 : 2, old.enables);
+                assertEquals(1, next.closes);
+                assertFalse(next.enabled);
+            }
+        }
+    }
+
+    @Test public void firstFrameAfterPreparationDeadlineCannotInterruptVnc() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner = build(RemoteDesktopActivity.intent(context,"office",true))) {
+            Fake next = prepareUpgrade(owner), old = sessions.get(0);
+            shadowOf(Looper.getMainLooper()).idleFor(10, TimeUnit.SECONDS);
+            next.live();
+            assertNull(old.cleared);
+            assertTrue(old.enabled);
+            assertEquals(1, next.closes);
+            assertFalse(next.enabled);
+        }
+    }
+
+    @Test public void onlyForegroundLoginRecoveryPollsAndOfferExpiresWithoutRetry() throws Exception {
+        for (ProbeResult result : new ProbeResult[]{ProbeResult.CLIENT_UNAVAILABLE, ProbeResult.LOCKED}) {
+            sessions.clear();
+            try (ActivityController<RemoteDesktopActivity> owner = build(RemoteDesktopActivity.intent(context,"office",true))) {
+                RemoteDesktopActivity activity = owner.get();
+                activity.probe = (target, control) -> result;
+                owner.setup();
+                awaitSelection(activity);
+                sessions.get(0).live();
+                java.util.concurrent.atomic.AtomicInteger polls = new java.util.concurrent.atomic.AtomicInteger();
+                activity.probe = (target, control) -> polls.incrementAndGet() == 1
+                    ? ProbeResult.TIMEOUT : ProbeResult.READY;
+                owner.pause();
+                shadowOf(Looper.getMainLooper()).idleFor(10, TimeUnit.SECONDS);
+                assertEquals(0, polls.get());
+                owner.resume();
+                for (int i = 0; i < 2; i++) {
+                    shadowOf(Looper.getMainLooper()).idleFor(5, TimeUnit.SECONDS);
+                    awaitSelection(activity);
+                }
+                CredentialFixture.awaitVault();
+                assertEquals(result == ProbeResult.LOCKED, tag(activity, "desktop_upgrade") != null);
+                shadowOf(Looper.getMainLooper()).idleFor(30, TimeUnit.SECONDS);
+                assertNull(tag(activity, "desktop_upgrade"));
+                assertEquals(result == ProbeResult.LOCKED ? 2 : 0, polls.get());
+                assertEquals(1, sessions.size());
+                assertTrue(sessions.get(0).enabled);
             }
         }
     }

@@ -143,6 +143,9 @@ public final class DesktopCredentialController implements AutoCloseable {
         });
     }
 
+    /** Generation remains checkable after successful verification wipes the password. */
+    public boolean attemptCurrent() { return attempt != null && attempt.getAsBoolean(); }
+
     private boolean waiting() {
         if (owner.isFinishing() || owner.isDestroyed()) close();
         return pending != null;

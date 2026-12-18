@@ -10,7 +10,7 @@ import android.widget.TextView;
 final class ConnectionTipView extends TextView {
     enum Tip {
         SELECTING("正在选择最佳连接方式…"), LOW_LATENCY("已使用低延迟连接"),
-        COMPATIBLE("已使用兼容连接"), OPTIMIZING("桌面已登录，正在优化连接…");
+        UPGRADED("已切换至低延迟连接"), COMPATIBLE("已使用兼容连接"), OPTIMIZING("桌面已登录，正在优化连接…");
 
         final String text;
         Tip(String text) { this.text = text; }

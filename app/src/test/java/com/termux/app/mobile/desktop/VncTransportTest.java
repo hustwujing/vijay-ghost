@@ -747,4 +747,26 @@ public class VncTransportTest {
         java.util.Queue<?> frames = ReflectionHelpers.getField(transport, "outgoing");
         assertTrue(frames.isEmpty());
     }
+
+    @Test public void handoffWaitsForCorrectEpochAndFlushedKeyRelease() throws Exception {
+        inputSession(true);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        packet("input", 1, 4,1,0,0,0,0,0,97);
+        transport.writeNext(out);
+        transport.setInputEnabled(false);
+        List<Boolean> fit = new java.util.ArrayList<>();
+        transport.clearForHandoff(fit::add);
+        send("cleared:1:fit");
+        packet("release", 2, 4,0,0,0,0,0,0,97);
+        send("cleared:2:original");
+        java.util.Queue<?> frames = ReflectionHelpers.getField(transport, "outgoing");
+        assertEquals(2, frames.size());
+        transport.writeNext(out);
+        assertEquals(16, out.size());
+        assertTrue(fit.isEmpty());
+        transport.writeNext(out);
+        shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertEquals(java.util.Collections.singletonList(false), fit);
+        assertEquals(16, out.size());
+    }
 }

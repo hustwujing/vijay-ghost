@@ -570,10 +570,25 @@ final class WebRtcTransport implements RemoteDesktopTransport {
         if (!closed) listener.onEvent(generation, Event.FAILED, failure);
     }
 
+    private boolean pageResumed;
+
     @Override public void setInputEnabled(boolean enabled) {
         if (viewer == null || closed) return;
         viewer.acceptInput(enabled);
+        if (pageResumed && enabled) {
+            pageResumed = false;
+            return;
+        }
         viewer.evaluateJavascript(enabled ? "desktopInput('resume-input')" : "desktopInput('pause-input')", null);
+    }
+
+    @Override public void resumeForHandoff(boolean fit, Consumer<Boolean> ready) {
+        if (viewer == null || closed || !macAuthenticated) { ready.accept(false); return; }
+        viewer.evaluateJavascript("desktopInput('resume-input'," + fit + ")",
+            value -> {
+                pageResumed = !closed && "true".equals(value);
+                ready.accept(pageResumed);
+            });
     }
 
     @Override public void clearInputState() {

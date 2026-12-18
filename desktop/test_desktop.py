@@ -51,7 +51,17 @@ with sync_playwright() as pw:
         page.on("dialog",signal)
         page.route("https://desktop.invalid/",lambda route:route.fulfill(content_type="text/html; charset=utf-8",
             body=html.replace("__CONFIG__",json.dumps(config))))
+        page.add_init_script("""{
+          const frame=HTMLVideoElement.prototype.requestVideoFrameCallback;
+          HTMLVideoElement.prototype.requestVideoFrameCallback=function(cb){
+            return frame.call(this,(...args)=>window.releaseFrame=()=>cb(...args))
+          }
+        }""")
         page.goto("https://desktop.invalid/")
+        page.wait_for_function("!!window.releaseFrame")
+        assert "playing" not in signals
+        assert not page.evaluate("desktopInput('resume-input',false)")
+        page.evaluate("releaseFrame()")
         page.wait_for_function("document.querySelector('small').textContent.endsWith(' ms')",timeout=10000)
         page.evaluate("""() => {
           window.messages=[];
@@ -60,15 +70,26 @@ with sync_playwright() as pw:
             if(data.startsWith('{'))messages.push(JSON.parse(data));else send.call(this,data)
           }
         }""")
+        assert signals.count("playing") == 1
+        assert page.evaluate("desktopInput('resume-input',false)")
+        assert page.evaluate("video.clientWidth===video.videoWidth && video.clientHeight===video.videoHeight")
+        original = page.locator("video").bounding_box()
+        page.mouse.click(original['x']+75,original['y']+84)
+        events = page.evaluate("messages.splice(0)")
+        assert len(events)==1 and events[0]["kind"]=="click"
+        assert abs(events[0]["x"]-75/original["width"]) < .005
+        assert abs(events[0]["y"]-84/original["height"]) < .005
+        page.locator("#fit").click()
+        assert page.evaluate("fit")
         box = page.locator("video").bounding_box()
         x,y = box['x']+box['width']/2,box['y']+box['height']/2
-        page.evaluate("desktopInput('resume-input')")
+        assert page.evaluate("desktopInput('resume-input')") is True
         page.mouse.move(x,y)
         page.mouse.down()
         page.evaluate("desktopInput('pause-input')")
         page.evaluate("desktopInput('clear-input')")
         page.locator('[data-key="Enter"]').click()
-        page.evaluate("desktopInput('resume-input')")
+        assert page.evaluate("desktopInput('resume-input')") is True
         page.mouse.up()
         assert not page.evaluate("window.messages")
         page.mouse.click(x,box['y']+5)
@@ -126,7 +147,14 @@ with sync_playwright() as pw:
                 body=html.replace("__CONFIG__",json.dumps(config))))
             peer.goto("https://desktop.invalid/")
             peer.wait_for_function("received.includes('answer')")
+            peer.evaluate("""() => {
+                video.requestVideoFrameCallback=cb=>window.lateFrame=cb;
+                video.onplaying();
+                channel={readyState:'open',send(){}};
+            }""")
             peer.evaluate("state=>{pc.connectionState=state;pc.onconnectionstatechange()}", state)
+            peer.evaluate("lateFrame()")
+            assert not peer.evaluate("desktopInput('resume-input',true)")
             assert peer.evaluate("received") == ["answer", "stop"]
             peer.close()
         print("ICE failure signaled once, stale and generic peer failures excluded, retained frame verified")

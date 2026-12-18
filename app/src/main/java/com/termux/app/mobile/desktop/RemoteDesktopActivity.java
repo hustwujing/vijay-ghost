@@ -218,7 +218,8 @@ public final class RemoteDesktopActivity extends Activity {
                 if (current != null && current.generation == generation) restart(Route.VNC, control);
             });
         }
-        return new WebRtcTransport(this, machine, control, generation, progress);
+        return new WebRtcTransport(this, machine, control, generation,
+            upgrade != null && upgrade.next.generation == generation ? upgrade.panel : progress);
     }
 
     void restart(Route selected, boolean requestControl) {
@@ -315,10 +316,196 @@ public final class RemoteDesktopActivity extends Activity {
         previous.detach();
     }
 
+    private Upgrade upgrade;
+    private int pollsRemaining = 60;
+    private final Runnable poll = this::probeLogin;
+
+    private boolean canPoll() {
+        return resumed && !isFinishing() && !isDestroyed() && route == Route.VNC
+            && current != null && current.live && !current.stopped && !planner.spent()
+            && (probeResult == ProbeResult.LOCKED || probeResult == ProbeResult.LOGIN_WINDOW)
+            && !getIntent().hasExtra("transport") && !getIntent().getBooleanExtra("updateCredential", false);
+    }
+
+    private void schedulePoll() {
+        ui.removeCallbacks(poll);
+        if (pollsRemaining > 0 && canPoll() && selection == null) ui.postDelayed(poll, 5000);
+    }
+
+    private void probeLogin() {
+        if (!canPoll() || selection != null || pollsRemaining == 0) return;
+        pollsRemaining--;
+        ConnectionShortcut target = machine;
+        boolean requested = control;
+        selection = new Thread(() -> {
+            Thread worker = Thread.currentThread();
+            ProbeResult result;
+            try { result = probe.apply(target, requested); }
+            catch (RuntimeException unavailable) { result = ProbeResult.CANCELLED; }
+            ProbeResult selected = result;
+            ui.post(() -> {
+                if (selection != worker) return;
+                selection = null;
+                if (!canPoll()) return;
+                if (selected == ProbeResult.TIMEOUT || selected == ProbeResult.UNAVAILABLE) {
+                    schedulePoll();
+                    return;
+                }
+                probeResult = selected;
+                if (selected == ProbeResult.READY) {
+                    upgrade = new Upgrade();
+                    upgrade.acquire();
+                } else schedulePoll();
+            });
+        }, "desktop-login");
+        selection.start();
+    }
+
+    private void cancelUpgrade() {
+        ui.removeCallbacks(poll);
+        if (upgrade != null) {
+            upgrade.paused = false; // lifecycle teardown or old-session failure must not resume input
+            upgrade.abort();
+        }
+    }
+
+    /** Until both pages acknowledge, all ordinary lifecycle operations still own VNC. */
+    private final class Upgrade {
+        final Session next = new Session();
+        final DesktopHandoff handoff = new DesktopHandoff();
+        final DesktopProgress panel = new DesktopProgress(RemoteDesktopActivity.this, control, action -> {
+            if (current == next && resumed) restart(route, control && action != DesktopProgress.Recovery.VIEW_ONLY);
+        });
+        final Runnable timeout = () -> {
+            handoff.onTimeout(next.generation);
+            abort();
+        };
+        RemoteDesktopTransport candidate;
+        View offer;
+        long deadline;
+        boolean paused;
+
+        void acquire() {
+            next.scope = DesktopCredentialScope.from(machine, DesktopCredentialType.WEBRTC, null);
+            next.prompt = new DesktopCredentialPrompt(RemoteDesktopActivity.this, machine, control, null, false);
+            String attempt = java.util.UUID.randomUUID().toString().replace("-", "");
+            next.credentials.request(next.scope, attempt, (status, entry) -> {
+                if (upgrade != this || !resumed) return;
+                android.widget.Button button = new android.widget.Button(RemoteDesktopActivity.this);
+                button.setText("切换到低延迟连接");
+                button.setTag("desktop_upgrade");
+                button.setOnClickListener(v -> {
+                    if (upgrade != this || !resumed || offer != v) return;
+                    removeOffer();
+                    next.prompt.show(status, entry);
+                });
+                offer = button;
+                content.addView(button, new FrameLayout.LayoutParams(-2, -2,
+                    android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL));
+                ui.postDelayed(expireOffer, 15000);
+            }, (lease, save, failure) -> {
+                if (upgrade != this || !resumed || lease == null || !handoff.begin(next.generation, lease)) {
+                    if (lease != null) lease.close();
+                    abort();
+                    return;
+                }
+                next.active = lease;
+                next.saveRequested = save;
+                deadline = android.os.SystemClock.uptimeMillis() + DesktopHandoff.TIMEOUT_MS;
+                ui.postAtTime(timeout, deadline);
+                overlay.tip.show(Tip.OPTIMIZING, ConnectionTipView.DURATION);
+                candidate = factory.create(Route.WEBRTC, next.generation);
+                candidate.view().setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+                content.addView(candidate.view(), 0);
+                shield = new View(RemoteDesktopActivity.this);
+                shield.setBackgroundColor(0xff0b1018);
+                shield.setClickable(true);
+                content.addView(shield, 1);
+                candidate.setInputEnabled(false);
+                candidate.start(next);
+            });
+        }
+
+        final Runnable expireOffer = this::abort;
+        void removeOffer() {
+            ui.removeCallbacks(expireOffer);
+            if (offer != null) content.removeView(offer);
+            offer = null;
+        }
+
+        boolean valid() {
+            if (upgrade != this) return false;
+            if (resumed && !isFinishing() && !isDestroyed() && next.credentials.attemptCurrent()
+                    && android.os.SystemClock.uptimeMillis() < deadline) return true;
+            abort();
+            return false;
+        }
+
+        void event(Event event) {
+            if (!valid()) return;
+            if (event == Event.FAILED || event == Event.CLOSED) { abort(); return; }
+            if (event == Event.AUTHENTICATED && next.verified) next.authenticated = true;
+            if (event == Event.FIRST_FRAME && next.authenticated) next.firstFrame = true;
+            long token = next.generation;
+            if (event != Event.LIVE || !next.firstFrame || !handoff.onFirstFrame(token)) return;
+            paused = true;
+            current.inputEnabled = false;
+            transport.setInputEnabled(false);
+            transport.clearForHandoff(fit -> {
+                if (!valid()) return;
+                if (fit == null) { abort(); return; }
+                if (!handoff.cleared(token)) return;
+                candidate.resumeForHandoff(fit, ready -> {
+                    if (!valid()) return;
+                    if (!ready) { abort(); return; }
+                    if (handoff.resumeAcknowledged(token)) commit();
+                });
+            });
+        }
+
+        void commit() {
+            upgrade = null;
+            ui.removeCallbacks(timeout);
+            current.retire();
+            RemoteDesktopTransport old = transport;
+            current = next;
+            transport = candidate;
+            route = Route.WEBRTC;
+            stage = Event.LIVE;
+            next.live = true;
+            content.removeView(progress);
+            progress = panel;
+            progress.setVisibility(View.GONE);
+            content.addView(progress);
+            removeShield();
+            candidate.view().setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            overlay.hide(candidate.hasDetailsAction());
+            overlay.tip.show(Tip.UPGRADED, ConnectionTipView.DURATION);
+            next.updateInput();
+            dispose(old);
+        }
+
+        void abort() {
+            if (upgrade != this) return;
+            upgrade = null;
+            handoff.cancel();
+            ui.removeCallbacks(timeout);
+            removeOffer();
+            next.retire();
+            if (candidate != null) {
+                dispose(candidate);
+                removeShield();
+                overlay.tip.dismiss();
+            }
+            if (paused && !isFinishing() && !isDestroyed()) current.updateInput();
+        }
+    }
+
     private final class Session implements RemoteDesktopTransport.Listener {
         final long generation = GENERATIONS.incrementAndGet();
         final boolean replacing = route == Route.VNC && planner.spent();
         private boolean stopped, authenticated, firstFrame, live, inputEnabled, pageReady;
+        private boolean delivered;
         private boolean saveRequested, verified, rejected;
         private DesktopCredentialScope scope;
         private DesktopCredentialPrompt prompt;
@@ -331,11 +518,13 @@ public final class RemoteDesktopActivity extends Activity {
         private DesktopCredentialLease active;
 
         private boolean accepts(long token) {
-            return this == current && generation == token && !stopped && !isFinishing() && !isDestroyed();
+            return (this == current || (upgrade != null && upgrade.next == this))
+                && generation == token && !stopped && !isFinishing() && !isDestroyed();
         }
 
         @Override public void onEvent(long token, Event event, Failure failure) {
             if (!accepts(token)) return;
+            if (this != current) { upgrade.event(event); return; }
             switch (event) {
                 case AUTHENTICATED:
                     if (scope != null && !verified) return;
@@ -354,6 +543,7 @@ public final class RemoteDesktopActivity extends Activity {
                 case LIVE:
                     if (!firstFrame || live) return;
                     live = true;
+                    schedulePoll();
                     overlay.tip.show(route == Route.VNC ? Tip.COMPATIBLE : Tip.LOW_LATENCY, ConnectionTipView.DURATION);
                     updateInput();
                     break;
@@ -370,10 +560,14 @@ public final class RemoteDesktopActivity extends Activity {
         }
 
         @Override public void onLocalFailure(long token, LocalFailure failure) {
-            if (accepts(token)) fail(null, failure);
+            if (!accepts(token)) return;
+            if (this != current) upgrade.abort();
+            else fail(null, failure);
         }
 
         private void fail(Failure failure, LocalFailure localFailure) {
+            cancelSelection();
+            cancelUpgrade();
             overlay.tip.dismiss();
             stage = Event.FAILED;
             if (rejected) failure = Failure.PASSWORD_REJECTED;
@@ -414,7 +608,18 @@ public final class RemoteDesktopActivity extends Activity {
         }
 
         @Override public void requestCredential(long token, String attempt, MacAuth auth, CredentialReady callback) {
-            if (!accepts(token) || scope != null) return;
+            if (!accepts(token)) return;
+            if (this != current) {
+                if (!upgrade.valid()) return;
+                if (delivered || auth != null || active == null || !active.isCurrent()) {
+                    upgrade.abort();
+                    return;
+                }
+                delivered = true;
+                callback.ready(active, null, null);
+                return;
+            }
+            if (scope != null) return;
             if (!resumed || (route == Route.VNC) != (auth != null)) {
                 callback.ready(null, null, DesktopCredentialController.Failure.CANCELLED);
                 return;
@@ -451,6 +656,7 @@ public final class RemoteDesktopActivity extends Activity {
 
         @Override public boolean credentialResult(long token, DesktopCredentialLease lease, boolean accepted) {
             if (!accepts(token) || lease == null || lease != active || !lease.isCurrent()) return false;
+            if (this != current && !upgrade.valid()) return false;
             boolean consumed = accepted ? credentials.authenticationSucceeded(scope, lease, saveRequested)
                 : credentials.authenticationRejected(scope, lease);
             active = null;
@@ -485,6 +691,7 @@ public final class RemoteDesktopActivity extends Activity {
 
     @Override protected void onPause() {
         resumed = false;
+        cancelUpgrade();
         cancelSelection();
         if (current != null && !current.stopped) {
             current.updateInput();
@@ -502,10 +709,14 @@ public final class RemoteDesktopActivity extends Activity {
         super.onResume();
         if (isFinishing()) return;
         if (current == null) start();
-        else current.updateInput();
+        else {
+            current.updateInput();
+            schedulePoll();
+        }
     }
 
     private void removeSession() {
+        cancelUpgrade();
         removeShield();
         if (current != null) current.stop();
         current = null;
@@ -519,6 +730,7 @@ public final class RemoteDesktopActivity extends Activity {
     }
 
     private void release() {
+        resumed = false;
         cancelSelection();
         discardCover();
         removeSession();

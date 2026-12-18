@@ -44,6 +44,10 @@ interface RemoteDesktopTransport extends AutoCloseable {
     void start(Listener listener);
     void setInputEnabled(boolean enabled);
     void clearInputState();
+    /** Called after disabling native input. Null means the old page could not quiesce. */
+    default void clearForHandoff(Consumer<Boolean> fit) { fit.accept(null); }
+    /** Prepare the page while native dispatch is still disabled. */
+    default void resumeForHandoff(boolean fit, Consumer<Boolean> ready) { ready.accept(false); }
     /** Stop media and signaling now. Retain only a rendered cover until close(). */
     default void freezeFrame(Consumer<Boolean> result) { result.accept(false); }
     @Override void close();

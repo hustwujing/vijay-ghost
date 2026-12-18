@@ -316,6 +316,8 @@ window.addEventListener('message',async event=>{
           inputEpoch=epoch;
           wantsInput=false;
           rfb.pauseInput();
+          if(action[1]==='clear-input')
+            port.postMessage('cleared:'+epoch+':'+(rfb.scaleViewport?'fit':'original'));
         }
         return;
       }
@@ -404,6 +406,7 @@ window.addEventListener('message',async event=>{
       if(composing || e.isComposing)return;
       if(e.key==='Enter'||(e.key==='Backspace'&&!input.value)){
         e.preventDefault();
+        if(e.key==='Enter' && e.repeat)return;
         special(e.key==='Enter'?0xff0d:0xff08);
       }
     };

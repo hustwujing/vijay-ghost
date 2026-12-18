@@ -18,7 +18,7 @@ input{min-width:0;flex:1;font-size:16px}form button{background:#96c6ff;color:#08
 <header><b>远程桌面</b><span id="mode"></span><button id="details" hidden>详情</button><button id="end">断开</button></header>
 <main><video id="screenVideo" autoplay muted playsinline></video><p id="statusText">正在连接 Mac…</p></main>
 <form hidden><input placeholder="输入文字后发送" maxlength="512" autocomplete="off"><button>发送</button></form>
-<footer><button id="full">全屏</button><button id="keyboard" hidden>键盘</button>
+<footer><button id="fit" hidden>原始大小</button><button id="full">全屏</button><button id="keyboard" hidden>键盘</button>
 <button data-key="Enter" hidden>回车</button><button data-key="Backspace" hidden>退格</button>
 <button data-key="Escape" hidden>Esc</button><button data-key="Tab" hidden>Tab</button>
 <small id="stats">等待画面</small></footer>
@@ -50,14 +50,32 @@ function freezeFrame(){
     video.srcObject=null;
   }
 }
-function desktopInput(command){
+let fit=true;
+function setFit(value){
+  fit=value;
+  $('#fit').textContent=fit?'原始大小':'适应屏幕';
+  $('main').style.overflow=fit?'hidden':'auto';
+  video.style.cssText=fit?'':'position:relative;width:auto;height:auto;place-self:start;touch-action:pan-x pan-y pinch-zoom';
+}
+$('#fit').onclick=()=>setFit(!fit);
+function desktopInput(command,geometry){
   if(command==='freeze-frame')return freezeFrame();
-  if(command==='resume-input'){if(!ended && !iceFailed)paused=false;return}
+  if(command==='resume-input'){
+    if(ended || iceFailed)return false;
+    if(typeof geometry==='boolean'){
+      if(!reported || video.readyState<2 || (config.control && channel?.readyState!=='open'))return false;
+      $('#fit').hidden=false;
+      setFit(geometry);
+    }
+    paused=false;
+    return true;
+  }
   if(command==='pause-input')paused=true;
   if(command==='clear-input'||command==='pause-input'){
     gesture=null;
     $('input').blur();
     $('input').value='';
+    return true;
   }
 }
 const post=async body=>config.embedded
@@ -123,14 +141,21 @@ if(config.control){
   $('form').onsubmit=e=>{e.preventDefault();send({kind:'text',value:$('input').value});$('input').value=''};
 }
 pc.ontrack=e=>video.srcObject=new MediaStream([e.track]);
-let reported=false;
+let reported=false, frameReady=false, framePending=false;
+function reportPlaying(){
+  if(!frameReady || reported || ended || iceFailed || (config.control && channel?.readyState!=='open'))return;
+  reported=true;
+  post({type:'playing'});
+}
 video.onplaying=()=>{
   statusText.hidden=true;
-  if(config.embedded && !reported){
-    reported=true;
-    const notify=()=>{if(!ended)post({type:'playing'})};
+  if(config.embedded && !framePending){
+    framePending=true;
+    const notify=()=>{frameReady=true;reportPlaying()};
     if(video.requestVideoFrameCallback)video.requestVideoFrameCallback(notify);
-    else notify();
+    else requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      if(video.readyState>=2 && video.videoWidth && video.videoHeight)notify();
+    }));
   }
 };
 function reportIceFailure(){
@@ -148,6 +173,8 @@ pc.onconnectionstatechange=()=>{
 };
 pc.ondatachannel=e=>{
   channel=e.channel;
+  channel.onopen=reportPlaying;
+  reportPlaying();
   channel.onmessage=m=>$('#stats').textContent=Math.round(performance.now()-Number(m.data.slice(5)))+' ms';
   setTimeout(()=>{if(channel.readyState==='open' && video.getVideoPlaybackQuality)
     channel.send('frames:'+video.getVideoPlaybackQuality().totalVideoFrames)},5000);

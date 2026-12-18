@@ -47,7 +47,7 @@ final class VncTransport implements RemoteDesktopTransport {
         boolean queued, acknowledged;
     }
 
-    private enum Traffic { PROTOCOL, AUTH, INPUT, RELEASE }
+    private enum Traffic { PROTOCOL, AUTH, INPUT, RELEASE, FENCE }
 
     private static final class Frame {
         final byte[] bytes;
@@ -92,6 +92,7 @@ final class VncTransport implements RemoteDesktopTransport {
 
     // Only the UI thread changes this gate. A writer which already dequeued an input
     // checks the epoch again, even if the Activity has since resumed.
+    private java.util.function.Consumer<Boolean> pendingClear;
     private volatile long inputEpoch;
     private volatile boolean inputEnabled;
     // Writer-owned state. A release for an input dropped on pause must not move
@@ -207,6 +208,14 @@ final class VncTransport implements RemoteDesktopTransport {
             return;
         }
         if(closed)return;
+        if (pendingClear != null && (data.equals("cleared:" + inputEpoch + ":fit")
+                || data.equals("cleared:" + inputEpoch + ":original"))) {
+            // Port delivery follows the page's key/button releases. Wait for the SSH
+            // writer to drain them before permitting disposal of this transport.
+            byte[] fit = {(byte) (data.endsWith(":fit") ? 1 : 0)};
+            if (!outgoing.offer(new Frame(fit, null, Traffic.FENCE, inputEpoch))) completeClear(null);
+            return;
+        }
         switch(data) {
             case "start":
                 if(started)return;
@@ -435,6 +444,13 @@ final class VncTransport implements RemoteDesktopTransport {
         Frame frame = outgoing.take();
         try {
             if (closed || (frame.response != null && !valid(frame.response))) return;
+            if (frame.traffic == Traffic.FENCE) {
+                boolean fit = frame.bytes[0] == 1;
+                ui.post(() -> {
+                    if (!closed && frame.epoch == inputEpoch) completeClear(fit);
+                });
+                return;
+            }
             if (frame.traffic == Traffic.RELEASE && !requiredRelease(frame)) return;
             if (frame.traffic == Traffic.INPUT && (!inputEnabled || frame.epoch != inputEpoch)) return;
             out.write(frame.bytes);
@@ -526,6 +542,7 @@ final class VncTransport implements RemoteDesktopTransport {
     @Override public void setInputEnabled(boolean enabled) {
         if (viewer == null || closed || !live) return;
         if (!enabled) inputEnabled = false;
+        pendingClear = null;
         long epoch = ++inputEpoch;
         if (!enabled) {
             for (Frame frame : outgoing) {
@@ -534,6 +551,17 @@ final class VncTransport implements RemoteDesktopTransport {
         } else inputEnabled = control;
         viewer.acceptInput(enabled);
         if (port != null) port.postMessage(new WebMessage((enabled ? "resume-input:" : "pause-input:") + epoch));
+    }
+
+    @Override public void clearForHandoff(java.util.function.Consumer<Boolean> fit) {
+        pendingClear = fit;
+        clearInputState();
+    }
+
+    private void completeClear(Boolean fit) {
+        java.util.function.Consumer<Boolean> callback = pendingClear;
+        pendingClear = null;
+        if (callback != null) callback.accept(fit);
     }
 
     @Override public void clearInputState() {

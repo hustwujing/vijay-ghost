@@ -93,6 +93,10 @@ public final class CredentialFixture {
             (prompt, signal, done) -> confirmation = done));
     }
 
+    public static DesktopCredentialLease lease() {
+        return new DesktopCredentialLease(new char[]{'x'});
+    }
+
     public void seed(DesktopCredentialScope scope) {
         char[] password = {'a', 'b'};
         try { assertTrue(vault.saveVerified(scope, password)); }

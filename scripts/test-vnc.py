@@ -388,6 +388,7 @@ def connected(browser,mode,apple=False):
           el.dispatchEvent(new InputEvent('input'));
         }''')
         assert field.input_value()=='a中'
+        field.evaluate("""el=>el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',repeat:true}))""")
         page.locator('button[data-key="0xff0d"]').click()
         assert field.input_value()=='' and field.get_attribute('type')=='password'
         wait(page,"rx.some(x=>x.startsWith('input:') && atob(x.split(':')[2]).charCodeAt(0)==4 && atob(x.split(':')[2]).charCodeAt(7)==13)")
@@ -401,6 +402,7 @@ def connected(browser,mode,apple=False):
         wait(page, "rx.some(x=>x.startsWith('input:1:') && atob(x.split(':')[2]).charCodeAt(1)===1)")
         send(page,'pause-input:2')
         send(page,'clear-input:2')
+        wait(page,"rx.includes('cleared:2:fit')")
         wait(page, "rx.filter(x=>x.startsWith('release:2:')).length===2")
         releases=[base64.b64decode(v.split(':')[2]) for v in page.evaluate('rx') if v.startswith('release:2:')]
         assert sorted((frame[0],frame[1]) for frame in releases)==[(4,0),(5,0)]
@@ -408,12 +410,14 @@ def connected(browser,mode,apple=False):
         page.mouse.up()
         wait(page,"rfb.viewOnly && !document.getElementById('input').value")
         page.evaluate("rx.length=0")
+        field.evaluate("""el=>el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',repeat:true}))""")
         page.locator('button[data-key="0xff0d"]').click()
         page.mouse.click(195,394)
         assert not page.evaluate("rx.some(x=>x.startsWith('input:') && [4,5].includes(atob(x.split(':')[2]).charCodeAt(0)))")
         send(page,'resume-input:3')
         wait(page,'!rfb.viewOnly')
         page.mouse.click(195,394)
+        field.evaluate("""el=>el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',repeat:true}))""")
         page.locator('button[data-key="0xff0d"]').click()
         wait(page,"rx.some(x=>x.startsWith('input:') && atob(x.split(':')[2]).charCodeAt(0)==4)")
         page.locator('#keyboard').click()
