@@ -1,26 +1,40 @@
 import Foundation
 
 enum DesktopLogFailure: Error {
-    case storage, timeout, cancelled
+    case storage, timeout, cancelled, busy
 }
 
 /// Never wait for a queue barrier on AppKit or the session path. A late result
 /// (including any open descriptors it holds) is discarded after the deadline.
 final class DesktopLogRequest<Value> {
     private let lock = NSLock()
+    private let deadline: DispatchTime
+    private var publishing = false
     private var callback: ((Result<Value, DesktopLogFailure>) -> Void)?
 
     init(timeout: TimeInterval, completion: @escaping (Result<Value, DesktopLogFailure>) -> Void) {
         callback = completion
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) { [weak self] in
-            self?.finish(.failure(.timeout))
+        deadline = .now() + timeout
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: deadline) { [weak self] in
+            self?.finish(.failure(.timeout), expiring: true)
         }
     }
 
     var pending: Bool { lock.withLock { callback != nil } }
 
-    func finish(_ result: Result<Value, DesktopLogFailure>) {
-        let notify = lock.withLock {
+    // A filesystem rename cannot be cancelled. Claim it under the same
+    // lock as expiry, then report only the actual publication outcome.
+    func claimPublication() -> Bool {
+        lock.withLock {
+            guard callback != nil, !publishing, DispatchTime.now() < deadline else { return false }
+            publishing = true
+            return true
+        }
+    }
+
+    func finish(_ result: Result<Value, DesktopLogFailure>, expiring: Bool = false) {
+        let notify = lock.withLock { () -> ((Result<Value, DesktopLogFailure>) -> Void)? in
+            if expiring && publishing { return nil }
             defer { callback = nil }
             return callback
         }
@@ -50,6 +64,7 @@ final class DesktopLogStore {
     // This lock protects memory only. Disk access is confined to writer.
     private let lock = NSLock()
     private var failures = 0
+    private var exporting = false
     private var detailUntil: Int64 = 0
     private var maintenance: (() -> Void)?
     private var highWater: Int64 = 0
@@ -90,6 +105,17 @@ final class DesktopLogStore {
         if started { cleanup() }
     }
 
+    // Exporters share the store even when the menu creates a new one for a retry.
+    func beginExport() -> Bool {
+        lock.withLock {
+            guard !exporting else { return false }
+            exporting = true
+            return true
+        }
+    }
+
+    func endExport() { lock.withLock { exporting = false } }
+
     func enableDetail() { lock.withLock { detailUntil = mono() + 1_800_000 } }
     var detailEnabled: Bool { lock.withLock { mono() < detailUntil } }
     var dropped: Int { lock.withLock { failures } }
@@ -126,7 +152,11 @@ final class DesktopLogStore {
         }
         ordered({ [self] in
             // Keep the installation salt and retention clock. Neither contains events.
-            for url in try entries() { try remove(url) }
+            var failed = false
+            for url in try entries() {
+                do { try remove(url) } catch { failed = true }
+            }
+            if failed { throw DesktopLogFailure.storage }
         }, completion: completion)
     }
 
@@ -161,9 +191,14 @@ final class DesktopLogStore {
             if let active, !rotate {
                 file = try openPrivate(active.url, O_WRONLY | O_APPEND)
             } else {
-                let next = active?.created == now ? (active?.sequence ?? 0) + 1 : 0
-                guard next <= 999_999_999 else { throw DesktopLogFailure.storage }
-                let name = "events-\(now)-" + String(format: "%09d", next) + ".jsonl"
+                var next = active?.created == now ? (active?.sequence ?? 0) + 1 : 0
+                // A quarantined segment can already own this timestamp and sequence.
+                var name: String
+                repeat {
+                    guard next <= 999_999_999 else { throw DesktopLogFailure.storage }
+                    name = "events-\(now)-" + String(format: "%09d", next) + ".jsonl"
+                    next += 1
+                } while segments.contains { $0.url.lastPathComponent == name }
                 file = try openPrivate(root.appendingPathComponent(name), O_WRONLY | O_CREAT | O_EXCL)
             }
             let original = try file.seekToEnd()
@@ -204,10 +239,13 @@ final class DesktopLogStore {
         guard fstat(directory, &info) == 0,
               info.st_mode & 0o7777 == 0o700 || fchmod(directory, 0o700) == 0 else { throw DesktopLogFailure.storage }
         return try manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).filter {
+            guard lstat($0.path, &info) == 0 else { drop(); return false }
+            // This store only owns direct files. Never descend into directories.
+            guard info.st_mode & S_IFMT != S_IFDIR else { return false }
             guard $0.lastPathComponent == ".clock" || $0.lastPathComponent == ".salt" else { return true }
             // Check metadata permissions even when its value is cached. A
             // failure here must not prevent expired segments from being removed.
-            if lstat($0.path, &info) == 0, info.st_mode & 0o7777 != 0o600 {
+            if info.st_mode & 0o7777 != 0o600 {
                 do { try openPrivate($0, O_RDONLY).close() } catch { drop() }
             }
             return false
@@ -215,8 +253,7 @@ final class DesktopLogStore {
     }
 
     private func remove(_ url: URL) throws {
-        // Never descend into or follow an unexpected entry.
-        guard unlink(url.path) == 0 || rmdir(url.path) == 0 else { throw DesktopLogFailure.storage }
+        guard unlink(url.path) == 0 || errno == ENOENT else { throw DesktopLogFailure.storage }
     }
 
     private func save(_ bytes: Data, kind: Kind, to url: URL) throws {
@@ -287,7 +324,7 @@ final class DesktopLogStore {
         var segments = [Segment]()
         for url in urls {
             var info = stat()
-            guard lstat(url.path, &info) == 0 else { throw DesktopLogFailure.storage }
+            guard lstat(url.path, &info) == 0 else { drop(); continue }
             let name = url.lastPathComponent as NSString
             var created = Int64(info.st_mtimespec.tv_sec) * 1000
             var sequence: Int?
@@ -295,12 +332,19 @@ final class DesktopLogStore {
                 created = Int64(name.substring(with: match.range(at: 1)))!
                 sequence = Int(name.substring(with: match.range(at: 2)))
             }
-            guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_size <= Self.maxFile,
-                  created > now - 7 * Self.day, created <= now else {
-                try remove(url)
-                continue
+            do {
+                guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_size <= Self.maxFile,
+                      created > now - 7 * Self.day, created <= now else {
+                    try remove(url)
+                    continue
+                }
+                if info.st_mode & 0o7777 != 0o600 { try openPrivate(url, O_RDONLY).close() }
+            } catch {
+                // Count an inaccessible file against capacity without reading,
+                // appending to or exporting it. Continue pruning other entries.
+                drop()
+                sequence = nil
             }
-            if info.st_mode & 0o7777 != 0o600 { try openPrivate(url, O_RDONLY).close() }
             segments.append(Segment(url: url, created: created, sequence: sequence, size: Int(info.st_size)))
         }
         segments.sort { ($0.created, $0.url.lastPathComponent) < ($1.created, $1.url.lastPathComponent) }
@@ -309,11 +353,18 @@ final class DesktopLogStore {
     }
 
     private func reserve(_ segments: inout [Segment], files: Int, bytes: Int) throws {
-        var total = segments.reduce(bytes) { $0 + $1.size }
-        while segments.count + files > 5 || total > 10 * 1024 * 1024 {
-            let oldest = segments.removeFirst()
-            try remove(oldest.url)
-            total -= oldest.size
+        let capacity = 10 * 1024 * 1024
+        var total = segments.reduce(bytes) { $0 + min($1.size, capacity + 1) }
+        var index = 0
+        while segments.count + files > 5 || total > capacity {
+            guard index < segments.count else { throw DesktopLogFailure.storage }
+            do {
+                try remove(segments[index].url)
+                total -= min(segments.remove(at: index).size, capacity + 1)
+            } catch {
+                drop()
+                index += 1
+            }
         }
     }
 }

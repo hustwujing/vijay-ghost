@@ -7,17 +7,28 @@ final class DesktopLogExporter {
     private let store: DesktopLogStore
     private let timeout: TimeInterval
     private let write: Write
+    private let publish: (URL, URL) throws -> Void
 
     init(store: DesktopLogStore, timeout: TimeInterval = 30,
-         write: @escaping Write = { try $0.write(contentsOf: $1) }) {
+         publish: @escaping (URL, URL) throws -> Void = { source, destination in
+             guard rename(source.path, destination.path) == 0 else { throw DesktopLogFailure.storage }
+         }, write: @escaping Write = { try $0.write(contentsOf: $1) }) {
         self.store = store
         self.timeout = timeout
         self.write = write
+        self.publish = publish
     }
 
     func export(to destination: URL, scope: Scope, completion: @escaping (Result<Void, DesktopLogFailure>) -> Void) {
+        guard store.beginExport() else {
+            DispatchQueue.global(qos: .utility).async { completion(.failure(.busy)) }
+            return
+        }
         let now = store.wall()
-        let request = DesktopLogRequest<Void>(timeout: timeout, completion: completion)
+        let request = DesktopLogRequest<Void>(timeout: timeout) { [store] result in
+            store.endExport()
+            completion(result)
+        }
         store.snapshot { [self] result in
             do {
                 let sources = try result.get()
@@ -71,7 +82,8 @@ final class DesktopLogExporter {
         }
         guard try file.offset() == zip.size else { throw DesktopLogFailure.storage }
         try file.close()
-        guard request.pending, rename(temporary.path, destination.path) == 0 else { throw DesktopLogFailure.storage }
+        guard request.claimPublication() else { throw DesktopLogFailure.timeout }
+        try publish(temporary, destination)
     }
 }
 

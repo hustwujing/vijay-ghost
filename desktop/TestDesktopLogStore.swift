@@ -25,6 +25,9 @@ private final class Reply<T> {
         value = result
         ready.signal()
     }
+    func expectPending(for seconds: Double) {
+        precondition(ready.wait(timeout: .now() + seconds) == .timedOut, "premature completion")
+    }
     func wait() -> Result<T, DesktopLogFailure> {
         precondition(ready.wait(timeout: .now() + 5) == .success)
         return value!
@@ -85,9 +88,12 @@ private func drain(_ store: DesktopLogStore) throws {
         try aggregation()
         try rejectsPartialWritesAndUntrustedTags()
         try directoryIsolation()
+        try unreadableEntry()
         try archive()
         try snapshotAndWriteFailures()
         try truncatedAndTimedOutArchive()
+        try silentShortWrite()
+        try publicationWinsDeadline()
         try largeArchive()
         try menu()
         print("Desktop log retention, queue, aggregation, sanitized ZIP and AppKit controls passed")
@@ -297,10 +303,34 @@ private func drain(_ store: DesktopLogStore) throws {
         try files.removeItem(at: f.root)
         store.append(event(2))
         try drain(store)
-        try files.createDirectory(at: f.root.appendingPathComponent("unexpected"), withIntermediateDirectories: false)
+        let stray = f.root.appendingPathComponent("unexpected")
+        try files.createDirectory(at: stray, withIntermediateDirectories: false)
+        let nested = stray.appendingPathComponent("keep")
+        try Data("unrelated".utf8).write(to: nested)
+        let stale = f.segments[0]
         f.time += 7 * day
+        store.cleanup()
+        store.append(event(3))
         try drain(store)
+        precondition(!files.fileExists(atPath: stale.path) && f.text == encoded(3))
+        let clear = Reply<Void>()
+        store.clearAll(confirmed: true, completion: clear.send)
+        try clear.wait().get()
         precondition(f.segments.isEmpty)
+        precondition(try! Data(contentsOf: nested) == Data("unrelated".utf8))
+    }
+
+    static func unreadableEntry() throws {
+        let f = Fixture(), store = f.store()
+        store.append(event(1))
+        try drain(store)
+        let inaccessible = f.segments[0]
+        try files.setAttributes([.posixPermissions: 0o000], ofItemAtPath: inaccessible.path)
+        defer { try? files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: inaccessible.path) }
+        store.append(event(2))
+        try drain(store)
+        precondition(f.segments.count == 2 && f.segments[1] != inaccessible)
+        precondition(try! String(contentsOf: f.segments[1], encoding: .utf8) == encoded(2))
     }
 
     static func aggregation() throws {
@@ -398,14 +428,14 @@ private extension TestDesktopLogStore {
         let f = Fixture(), store = f.store(), destination = f.folder.appendingPathComponent("logs.zip")
         let stalled = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
         var first = true
-        let slow = DesktopLogExporter(store: store) { file, data in
+        let slow = DesktopLogExporter(store: store, write: { file, data in
             if first {
                 first = false
                 stalled.signal()
                 precondition(release.wait(timeout: .now() + 4) == .success)
             }
             try file.write(contentsOf: data)
-        }
+        })
         let done = Reply<Void>()
         store.append(event(1))
         slow.export(to: destination, scope: .lastDay, completion: done.send)
@@ -416,10 +446,10 @@ private extension TestDesktopLogStore {
         release.signal()
         try done.wait().get()
         precondition(try! unzip(destination, "-p", "events.jsonl") == encoded(1))
-        let failing = DesktopLogExporter(store: store) { file, data in
+        let failing = DesktopLogExporter(store: store, write: { file, data in
             try file.write(contentsOf: data.prefix(1))
             throw POSIXError(.ENOSPC)
-        }
+        })
         let interrupted = Reply<Void>()
         failing.export(to: destination, scope: .lastDay, completion: interrupted.send)
         guard case .failure = interrupted.wait() else { fatalError("partial archive accepted") }
@@ -432,23 +462,23 @@ private extension TestDesktopLogStore {
         store.append(event(1))
         try drain(store)
         var first = true
-        let truncated = DesktopLogExporter(store: store) { file, data in
+        let truncated = DesktopLogExporter(store: store, write: { file, data in
             if first {
                 first = false
                 try f.resize(f.segments[0], to: 5)
             }
             try file.write(contentsOf: data)
-        }
+        })
         let failed = Reply<Void>()
         truncated.export(to: destination, scope: .lastDay, completion: failed.send)
         guard case .failure = failed.wait() else { fatalError("truncated snapshot accepted") }
         precondition(try! files.contentsOfDirectory(atPath: f.folder.path) == ["Logs"])
         let stalled = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
-        let slow = DesktopLogExporter(store: store, timeout: 0.3) { file, data in
+        let slow = DesktopLogExporter(store: store, timeout: 0.3, write: { file, data in
             stalled.signal()
             precondition(release.wait(timeout: .now() + 3) == .success)
             try file.write(contentsOf: data)
-        }
+        })
         let timedOut = Reply<Void>()
         slow.export(to: destination, scope: .lastDay, completion: timedOut.send)
         precondition(stalled.wait(timeout: .now() + 2) == .success)
@@ -459,6 +489,49 @@ private extension TestDesktopLogStore {
             Thread.sleep(forTimeInterval: 0.005)
         }
         precondition(try! files.contentsOfDirectory(atPath: f.folder.path) == ["Logs"])
+    }
+
+    static func silentShortWrite() throws {
+        let f = Fixture(), store = f.store(), destination = f.folder.appendingPathComponent("logs.zip")
+        store.append(event(1))
+        let existing = Data("previous export".utf8)
+        try existing.write(to: destination)
+        let short = DesktopLogExporter(store: store, write: { file, data in
+            try file.write(contentsOf: data.prefix(1))
+        })
+        let reply = Reply<Void>()
+        short.export(to: destination, scope: .lastDay, completion: reply.send)
+        guard case .failure = reply.wait() else { fatalError("silent short ZIP write accepted") }
+        precondition(try! Data(contentsOf: destination) == existing)
+        precondition(try! files.contentsOfDirectory(atPath: f.folder.path).sorted() == ["Logs", "logs.zip"])
+    }
+
+    static func publicationWinsDeadline() throws {
+        let f = Fixture(), store = f.store(), destination = f.folder.appendingPathComponent("logs.zip")
+        store.append(event(1))
+        let started = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        let slow = DesktopLogExporter(store: store, timeout: 0.3, publish: { source, target in
+            precondition(!Thread.isMainThread)
+            started.signal()
+            precondition(release.wait(timeout: .now() + 4) == .success)
+            guard rename(source.path, target.path) == 0 else { throw POSIXError(.EIO) }
+        })
+        let first = Reply<Void>(), retry = Reply<Void>(), next = Reply<Void>()
+        slow.export(to: destination, scope: .lastDay, completion: first.send)
+        precondition(started.wait(timeout: .now() + 2) == .success)
+        first.expectPending(for: 0.5)
+        store.append(event(2))
+        try drain(store)
+        let other = DesktopLogExporter(store: store)
+        other.export(to: destination, scope: .lastDay, completion: retry.send)
+        guard case .failure(.busy) = retry.wait() else { fatalError("retry raced active rename") }
+        precondition(!files.fileExists(atPath: destination.path))
+        release.signal()
+        try first.wait().get()
+        precondition(try! unzip(destination, "-p", "events.jsonl") == encoded(1))
+        other.export(to: destination, scope: .lastDay, completion: next.send)
+        try next.wait().get()
+        precondition(try! unzip(destination, "-p", "events.jsonl") == encoded(1) + encoded(2))
     }
 
     static func largeArchive() throws {
@@ -480,16 +553,18 @@ private extension TestDesktopLogStore {
         NSApplication.shared.setActivationPolicy(.accessory)
         let f = Fixture(), store = f.store(), menu = NSMenu()
         let destination = f.folder.appendingPathComponent("menu.zip")
-        var alerts = [String](), confirmed = false, save: URL?
+        var alerts = [String](), save: URL?
+        var answer: ((Bool) -> Void)?, confirmButton: NSButton?
         let controls = DesktopDiagnosticsMenu(store: store, panel: { panel, picker, finish in
             precondition(Thread.isMainThread && panel.accessoryView != nil)
             precondition(picker.itemTitles == ["最近一次会话", "最近 24 小时"])
             picker.selectItem(at: 1)
             finish(save)
-        }, alert: { alert in
+        }, alert: { alert, respond in
             precondition(Thread.isMainThread)
             alerts.append(alert.messageText)
-            return confirmed
+            answer = respond
+            confirmButton = alert.buttons.last
         })
         controls.install(in: menu)
         func click(_ title: String) {
@@ -510,6 +585,12 @@ private extension TestDesktopLogStore {
         store.append(event(1))
         try drain(store)
         click("清空诊断日志…")
+        precondition(answer != nil && !menu.item(withTitle: "清空诊断日志…")!.isEnabled)
+        try drain(store)
+        precondition(f.text == encoded(1))
+        let cancelled = answer!
+        cancelled(false)
+        cancelled(true) // A stale reply cannot turn cancellation into confirmation.
         try drain(store)
         precondition(f.text == encoded(1))
         click("导出诊断…")
@@ -521,9 +602,13 @@ private extension TestDesktopLogStore {
         let count = alerts.count
         click("导出诊断…")
         until { alerts.count > count }
-        precondition(alerts.last!.contains("失败"))
-        confirmed = true
+        precondition(alerts.last!.contains("失败") && !menu.item(withTitle: "导出诊断…")!.isEnabled)
+        answer!(false)
+        answer = nil
         click("清空诊断日志…")
+        try drain(store)
+        precondition(answer != nil && f.text == encoded(1))
+        confirmButton!.performClick(nil)
         until { menu.item(withTitle: "清空诊断日志…")!.isEnabled }
         try drain(store)
         precondition(f.segments.isEmpty)

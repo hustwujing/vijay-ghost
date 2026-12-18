@@ -1,22 +1,20 @@
 import AppKit
 import UniformTypeIdentifiers
 
-@MainActor final class DesktopDiagnosticsMenu: NSObject {
+@MainActor final class DesktopDiagnosticsMenu: NSObject, NSWindowDelegate {
     typealias Panel = @MainActor (NSSavePanel, NSPopUpButton, @escaping (URL?) -> Void) -> Void
-    typealias Alert = @MainActor (NSAlert) -> Bool
+    typealias Alert = @MainActor (NSAlert, @escaping (Bool) -> Void) -> Void
 
     private let store: DesktopLogStore
     private let panel: Panel
-    private let alert: Alert
+    private let alert: Alert?
+    private var activeAlert: (dialog: NSAlert, completion: (Bool) -> Void)?
     private let detail = NSMenuItem(), export = NSMenuItem(), clear = NSMenuItem(), warning = NSMenuItem()
 
     init(store: DesktopLogStore, panel: @escaping Panel = { panel, _, finish in
         NSApp.activate(ignoringOtherApps: true)
         panel.begin { result in finish(result == .OK ? panel.url : nil) }
-    }, alert: @escaping Alert = { alert in
-        NSApp.activate(ignoringOtherApps: true)
-        return alert.runModal() == .alertSecondButtonReturn
-    }) {
+    }, alert: Alert? = nil) {
         self.store = store
         self.panel = panel
         self.alert = alert
@@ -77,11 +75,54 @@ import UniformTypeIdentifiers
         dialog.informativeText = "本机保存的诊断日志将被删除，无法恢复。已导出的文件会保留。"
         dialog.addButton(withTitle: "取消")
         dialog.addButton(withTitle: "清空").hasDestructiveAction = true
-        guard alert(dialog) else { return }
         busy(true)
-        store.clearAll(confirmed: true) { result in
-            DispatchQueue.main.async { self.finish(result, action: "清空") }
+        present(dialog) { [weak self] confirmed in
+            guard let self else { return }
+            guard confirmed else { self.busy(false); return }
+            self.store.clearAll(confirmed: true) { result in
+                DispatchQueue.main.async { self.finish(result, action: "清空") }
+            }
         }
+    }
+
+    // A menu-bar app has no document window to host a sheet. Retain the
+    // alert's standalone window until its own buttons or close action reply.
+    private func present(_ dialog: NSAlert, completion: @escaping (Bool) -> Void) {
+        activeAlert = (dialog, completion)
+        dialog.layout()
+        dialog.window.delegate = self
+        for button in dialog.buttons {
+            button.target = self
+            button.action = #selector(answer(_:))
+        }
+        if let alert {
+            alert(dialog) { [weak self, weak dialog] confirmed in
+                guard let dialog else { return }
+                self?.dismiss(dialog, confirmed: confirmed)
+            }
+            return
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        dialog.window.center()
+        dialog.window.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func answer(_ sender: NSButton) {
+        guard let dialog = activeAlert?.dialog else { return }
+        dismiss(dialog, confirmed: dialog.buttons.count == 2 && sender === dialog.buttons[1])
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let dialog = activeAlert?.dialog, notification.object as? NSWindow === dialog.window else { return }
+        dismiss(dialog, confirmed: false)
+    }
+
+    private func dismiss(_ dialog: NSAlert, confirmed: Bool) {
+        guard let current = activeAlert, current.dialog === dialog else { return }
+        activeAlert = nil
+        dialog.window.delegate = nil
+        dialog.window.orderOut(nil)
+        current.completion(confirmed)
     }
 
     private func busy(_ active: Bool) {
@@ -90,14 +131,16 @@ import UniformTypeIdentifiers
     }
 
     private func finish(_ result: Result<Void, DesktopLogFailure>, action: String) {
-        busy(false)
         refresh()
-        guard case .failure(let error) = result else { return }
+        guard case .failure(let error) = result else { busy(false); return }
         let dialog = NSAlert()
         dialog.messageText = "\(action)诊断日志失败"
-        dialog.informativeText = error == .timeout ? "操作超时，请稍后重试。"
-            : "请检查磁盘空间与文件夹读写权限，然后重试。"
+        switch error {
+        case .timeout: dialog.informativeText = "操作超时，请稍后重试。"
+        case .busy: dialog.informativeText = "上一次导出仍在进行中，请稍后重试。"
+        default: dialog.informativeText = "请检查磁盘空间与文件夹读写权限，然后重试。"
+        }
         dialog.addButton(withTitle: "知道了")
-        _ = alert(dialog)
+        present(dialog) { [weak self] _ in self?.busy(false) }
     }
 }
