@@ -3,6 +3,7 @@ import ScreenCaptureKit
 
 @MainActor final class DesktopSession {
     let id = UUID()
+    var diagnostics: DesktopSessionLog?
     let output: FileHandle
     let control: Bool
     var phone: TrustedPhone?
@@ -60,7 +61,10 @@ final class FrameSink: @unchecked Sendable {
     private let busy = DispatchSemaphore(value:1)
     private let queue = DispatchQueue(label:"relay.frame")
     private let file:FileHandle
-    init(_ file:FileHandle) throws {
+    private let diagnostics: DesktopSessionLog?
+    private var sentFirstFrame = false
+    init(_ file:FileHandle, diagnostics: DesktopSessionLog? = nil) throws {
+        self.diagnostics = diagnostics
         let fd = dup(file.fileDescriptor)
         guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
         self.file = FileHandle(fileDescriptor:fd,closeOnDealloc:true)
@@ -75,6 +79,11 @@ final class FrameSink: @unchecked Sendable {
             do {
                 try file.write(contentsOf:header)
                 try file.write(contentsOf:bytes)
+                if !sentFirstFrame {
+                    sentFirstFrame = true
+                    diagnostics?.record(.info, .capture, .firstFrame)
+                }
+                diagnostics?.media(.capture, bytesIn: 0, bytesOut: Int64(bytes.count), frames: 1)
             } catch { stop() }
         }
     }
@@ -177,6 +186,8 @@ struct CaptureStartError: Error {
         let id = peer.id
         if let failure = environment.snapshot().captureFailure(control: peer.control),
            failure != .displayUnavailable {
+            peer.diagnostics?.record(.warn, .environment, .classification, outcome: .failure,
+                                     code: DesktopLogEvent.Code(rawValue: failure.rawValue))
             request.result.resume(returning: .failure(CaptureStartError(failure)))
             return
         }
@@ -193,13 +204,17 @@ struct CaptureStartError: Error {
             connect(id, to: source)
         } else if starting == nil {
             // Menu has verified the password, device signature and control reservation.
-            do { try lease.beginHandshake() }
+            do {
+                try lease.beginHandshake()
+                peer.diagnostics?.record(.info, .power, .powerAssertion, stage: .powerWaking, outcome: .success)
+            }
             catch { failAll(.powerWakeFailed); return }
             start()
         }
     }
 
     private func send(_ stage: DesktopStage, to session: DesktopSession) throws {
+        session.diagnostics?.record(.info, .capture, .status, stage: DesktopLogEvent.Stage(rawValue: stage.rawValue))
         try session.output.write(contentsOf:Data((DesktopStatusProtocol.encode(stage:stage) + "\n").utf8))
     }
 
@@ -207,10 +222,11 @@ struct CaptureStartError: Error {
         guard let request = pending[id] else { return }
         let session = request.session
         do {
-            let sink = try FrameSink(session.output)
+            let sink = try FrameSink(session.output, diagnostics: session.diagnostics)
             try session.output.write(contentsOf: Data("VG-FRAMES 1\n".utf8))
             if !viewers.isEmpty { lease.retainCapture() }
             viewers[id] = Viewer(session: session, sink: sink)
+            session.diagnostics?.record(.info, .power, .powerAssertion, stage: .captureStarting, outcome: .success)
             current.screen.attach(id, viewer: sink)
             pending.removeValue(forKey: id)
             request.result.resume(returning: .success(current))
@@ -228,6 +244,8 @@ struct CaptureStartError: Error {
             source?.screen.detach(id)
             lease.releaseCapture()
             if let failure {
+                viewer.session.diagnostics?.record(.warn, .capture, .stop, outcome: .failure,
+                                                   code: DesktopLogEvent.Code(rawValue: failure.rawValue))
                 viewer.session.stopping = true
                 viewer.sink.finish(failure)
             } else { viewer.sink.stop() }
@@ -370,6 +388,7 @@ struct CaptureStartError: Error {
         expiry = nil
         if let previous = source {
             for (id, viewer) in viewers {
+                viewer.session.diagnostics?.record(.info, .capture, .rebuild, outcome: .success)
                 previous.screen.detach(id)
                 next.screen.attach(id, viewer: viewer.sink)
             }

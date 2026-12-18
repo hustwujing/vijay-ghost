@@ -74,6 +74,7 @@ with socket.socket(socket.AF_UNIX) as connection:
 
         uv = root / "uv"
         uv.write_text(r"""#!/bin/bash
+printf "%s" "$VG_SESSION_ID" > "$HOME/session"
 printf "%s\n" "$@" > "$HOME/args"
 printf "%s" "$DIAGNOSTICS" >&2
 printf "%s" "$OUTPUT"
@@ -92,6 +93,9 @@ exit "${STATUS:-0}"
         env["PATH"] = str(root) + os.pathsep + env["PATH"]
         subprocess.run(["bash", str(Path(share.__file__).with_name("install-launcher.sh"))], env=env, check=True)
         installed = root / ".local/bin/vijay-desktop"
+        for value in ["a" * 32, "b" * 33, "1" * 32 + ";secret"]:
+            subprocess.run([installed, "--password-view"], env=dict(env, VG_SESSION_ID=value), check=True)
+            assert (root / "session").read_text() == (value if len(value) == 32 else "")
         for mode in ["view", "control"]:
             output = subprocess.run([installed, f"--probe-{mode}"], input=b"", capture_output=True,
                                     env=dict(env, OUTPUT="VG-PROBE 1 READY\n"), timeout=5)

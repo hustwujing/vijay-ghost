@@ -235,14 +235,26 @@ async def send_stats(pc, capture):
         rtt = next((r.roundTripTime for r in stats if r.type == "remote-inbound-rtp"
                     and r.kind == "video" and r.roundTripTime is not None), None)
         now = loop.time()
-        data = dict(kind="stats", x=(sent-previous)*8/1000/(now-before),
+        data = dict(kind="stats", payloadBytes=max(0, sent-previous), x=(sent-previous)*8/1000/(now-before),
                     y=-1 if rtt is None else 1000*rtt)
         previous, before = sent, now
         capture.write((json.dumps(data) + "\n").encode())
         await capture.drain()
 
 
+def write_correlation(directory, session_id):
+    if not re.fullmatch("[0-9a-f]{32}", session_id):
+        return
+    try:
+        fd = os.open(directory / "diagnostic-id", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as output:
+            output.write(session_id.encode("ascii"))
+    except OSError:
+        pass  # Optional metadata never gates authentication.
+
+
 async def main(args):
+    session_id = os.environ.pop("VG_SESSION_ID", "")
     pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
     stop = asyncio.Event()
     children, tasks = [], []
@@ -271,6 +283,8 @@ async def main(args):
                 mode = "control" if args.control else "view"
                 request = Path(directory) / f"{source}-{mode}.vgsession"
                 request.touch(mode=0o600)
+                if args.password:
+                    write_correlation(Path(directory), session_id)
                 cmd = ["open", "-g", "-a", str(app), str(request)]
                 launcher = await asyncio.create_subprocess_exec(*cmd)
                 if await launcher.wait():
@@ -477,12 +491,20 @@ def cli():
     if not opts.local and not opts.stdio and not opts.ssh:
         parser.error("请指定手机 SSH 命令，例如 -- myphone")
     try:
-        with contextlib.redirect_stdout(sys.stderr if opts.stdio else sys.stdout):
+        with contextlib.ExitStack() as stack:
+            if opts.stdio:
+                sink = stack.enter_context(open(os.devnull, "w"))
+                stack.enter_context(contextlib.redirect_stdout(sink))
+                stack.enter_context(contextlib.redirect_stderr(sink))
             asyncio.run(main(opts))
     except CaptureProtocolError as error:
         raise SystemExit(str(error)) from None
     except asyncio.IncompleteReadError:
         raise SystemExit("Mac 已结束共享。") from None
+    except Exception:
+        if opts.stdio:
+            raise SystemExit("RUNTIME_UNAVAILABLE") from None
+        raise
     except KeyboardInterrupt:
         pass
 

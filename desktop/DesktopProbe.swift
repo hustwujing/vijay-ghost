@@ -35,6 +35,22 @@ struct DesktopChannel {
         socketPath = channel
     }
 
+    // Only read optional metadata inside the already validated request directory.
+    var diagnosticID: String? {
+        guard command.hasPrefix("password-") else { return nil }
+        let path = (marker as NSString).deletingLastPathComponent + "/diagnostic-id"
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, Self.privateItem(info, type: S_IFREG, mode: 0o600),
+              info.st_size == 32 else { return nil }
+        var bytes = [UInt8](repeating: 0, count: 33)
+        guard read(fd, &bytes, 33) == 32 else { return nil }
+        let id = String(decoding: bytes.prefix(32), as: UTF8.self)
+        return DesktopLogPolicy.isSessionId(id) ? id : nil
+    }
+
     func connectSocket() -> FileHandle? {
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)

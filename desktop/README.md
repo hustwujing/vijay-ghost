@@ -76,9 +76,9 @@ desktop/install-launcher.sh
 uv run --python 3.12 share.py --demo --local
 swiftc -parse-as-library ConnectionPassword.swift TrustedPhone.swift DesktopStatusProtocol.swift TestTrustedPhone.swift -o .build/test-phone
 .build/test-phone
-swiftc -parse-as-library Screen.swift TrustedPhone.swift ConnectionPassword.swift DesktopStatusProtocol.swift DesktopEnvironment.swift DesktopPowerLease.swift Sessions.swift TestSessions.swift -o .build/test-sessions
+swiftc -parse-as-library Screen.swift TrustedPhone.swift ConnectionPassword.swift DesktopStatusProtocol.swift DesktopEnvironment.swift DesktopPowerLease.swift Sessions.swift DesktopLog*.swift DesktopSessionLog.swift TestSessions.swift -o .build/test-sessions
 .build/test-sessions
-swiftc -parse-as-library Screen.swift TrustedPhone.swift ConnectionPassword.swift DesktopStatusProtocol.swift DesktopEnvironment.swift DesktopPowerLease.swift Sessions.swift TestCaptureStartup.swift -o .build/test-capture
+swiftc -parse-as-library Screen.swift TrustedPhone.swift ConnectionPassword.swift DesktopStatusProtocol.swift DesktopEnvironment.swift DesktopPowerLease.swift Sessions.swift DesktopLog*.swift DesktopSessionLog.swift TestCaptureStartup.swift -o .build/test-capture
 .build/test-capture
 ```
 

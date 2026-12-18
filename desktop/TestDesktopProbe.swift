@@ -93,6 +93,13 @@ import AppKit
         let normal = folder.appendingPathComponent("screen.sock").path
         precondition(rename(path, normal) == 0 && !valid([marker]))
         precondition(DesktopChannel(password, probe: false)?.command == "password-view")
+        let sidecar = folder.appendingPathComponent("diagnostic-id")
+        let id = "0123456789abcdef0123456789abcdef"
+        precondition(fm.createFile(atPath: sidecar.path, contents: Data(id.utf8), attributes: [.posixPermissions: 0o600]))
+        precondition(DesktopChannel(password, probe: false)?.diagnosticID == id)
+        precondition(chmod(sidecar.path, 0o644) == 0)
+        precondition(DesktopChannel(password, probe: false)?.diagnosticID == nil)
+        precondition(unlink(sidecar.path) == 0)
         precondition(DesktopChannel(marker, probe: false) == nil && rename(normal, path) == 0)
         precondition(chmod(folder.path, 0o755) == 0 && !valid([marker]))
         precondition(chmod(folder.path, 0o700) == 0)

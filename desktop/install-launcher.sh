@@ -13,6 +13,9 @@ fi
     echo '# Vijay Ghost Desktop launcher'
     cat <<'LAUNCHER'
 [[ $# == 1 ]] || exit 2
+if [[ $1 != --password-* || ! ${VG_SESSION_ID:-} =~ ^[0-9a-f]{32}$ ]]; then
+    unset VG_SESSION_ID
+fi
 case "$1" in
     --probe-control) set -- --probe --control;;
     --probe-view) set -- --probe --view;;

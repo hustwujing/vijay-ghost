@@ -1,5 +1,9 @@
 package com.termux.app.mobile.desktop;
 
+import com.termux.app.mobile.desktop.log.*;
+import com.termux.app.mobile.desktop.log.DesktopLogEvent.Component;
+import com.termux.app.mobile.desktop.log.DesktopLogEvent.Level;
+
 import android.app.Activity;
 import android.os.Handler;
 import android.os.Looper;
@@ -118,6 +122,11 @@ final class WebRtcTransport implements RemoteDesktopTransport {
         requestPassword();
     }
 
+    static String launchCommand(boolean control, String id) {
+        String env = DesktopLogPolicy.isSessionId(id) ? "VG_SESSION_ID=" + id + " " : "";
+        return "echo VG-SSH && " + env + "exec ~/.local/bin/vijay-desktop --password-" + (control ? "control" : "view");
+    }
+
     private void connect(ConnectionShortcut machine, boolean control) {
         String identity;
         DeviceSshKeyManager keys = new DeviceSshKeyManager(host.getApplicationContext());
@@ -143,7 +152,7 @@ final class WebRtcTransport implements RemoteDesktopTransport {
             ProcessBuilder builder = new ProcessBuilder(new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH,"ssh").getPath(),
                 "-T", "-F", config.getPath(), "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", "-o", "IdentitiesOnly=yes",
                 "-o", "StrictHostKeyChecking=yes", "-o", "ControlMaster=no", "target",
-                "echo VG-SSH && exec ~/.local/bin/vijay-desktop --" + "password-" + (control ? "control" : "view"));
+                launchCommand(control, listener.diagnostics() == null ? null : listener.diagnostics().sessionId));
             builder.environment().putAll(RuntimeProvisioner.termuxCommandEnvironment());
             if (!valid(password)) return;
             Process child = builder.start();
@@ -189,6 +198,8 @@ final class WebRtcTransport implements RemoteDesktopTransport {
                     continue;
                 }
                 if (staged && "VG-SSH".equals(line)) {
+                    if (listener != null && listener.diagnostics() != null)
+                        listener.diagnostics().record(Level.INFO, Component.SSH, DesktopLogEvent.Event.READY, b -> {});
                     connected.run();
                     staged = false;
                 }
@@ -238,6 +249,11 @@ final class WebRtcTransport implements RemoteDesktopTransport {
                         emit(Event.FAILED);
                         return;
                     }
+                    if (listener != null && listener.diagnostics() != null) {
+                        int length = event.offer.getBytes(StandardCharsets.UTF_8).length;
+                        listener.diagnostics().record(Level.INFO, Component.BRIDGE,
+                            DesktopLogEvent.Event.OFFER, b -> b.bytesIn(length));
+                    }
                     emit(Event.DESKTOP_READY);
                     advance(Step.MEDIA);
                     showViewer(page);
@@ -269,6 +285,9 @@ final class WebRtcTransport implements RemoteDesktopTransport {
 
     private void showMacStage(Stage stage) {
         if (closed) return;
+        if (listener != null && listener.diagnostics() != null)
+            listener.diagnostics().record(Level.INFO, Component.BRIDGE, DesktopLogEvent.Event.STATUS,
+                b -> b.stage(DesktopLogEvent.Stage.valueOf(stage.name())));
         if (stage == Stage.AUTHENTICATED) {
             macAuthenticated = true;
             emit(Event.AUTHENTICATED);
@@ -505,7 +524,12 @@ final class WebRtcTransport implements RemoteDesktopTransport {
                     || data.getString("sdp").trim().isEmpty()) return false;
             String answer = new JSONObject().put("type","answer").put("sdp",data.getString("sdp")).toString();
             answered = true;
-            writeSignal((answer + "\n").getBytes(StandardCharsets.UTF_8), null);
+            byte[] wire = (answer + "\n").getBytes(StandardCharsets.UTF_8);
+            int length = wire.length - 1;
+            if (listener != null && listener.diagnostics() != null)
+                listener.diagnostics().record(Level.INFO, Component.BRIDGE,
+                    DesktopLogEvent.Event.ANSWER, b -> b.bytesOut(length));
+            writeSignal(wire, null);
             return true;
         } catch (Exception invalid) { return false; }
     }

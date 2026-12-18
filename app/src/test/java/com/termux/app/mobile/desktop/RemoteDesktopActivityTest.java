@@ -1,6 +1,9 @@
 package com.termux.app.mobile.desktop;
 
 import android.app.AlertDialog;
+import com.termux.app.mobile.desktop.log.DesktopLogStore;
+import com.termux.app.mobile.desktop.log.FailingWriter;
+import org.robolectric.util.ReflectionHelpers;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -129,6 +132,25 @@ public class RemoteDesktopActivityTest {
             return session;
         };
         return owner;
+    }
+
+    @Test public void failedLogWritesDoNotBlockLiveInputOrFallback() {
+        DesktopLogStore previous = DesktopLogStore.get(context);
+        DesktopLogStore broken = FailingWriter.store(context);
+        ReflectionHelpers.setStaticField(DesktopLogStore.class, "instance", broken);
+        try (ActivityController<RemoteDesktopActivity> owner = open()) {
+            Fake first = sessions.get(0);
+            first.live();
+            assertTrue(first.enabled);
+            fail(first, Failure.ICE_DIRECT_FAILED);
+            Fake next = sessions.get(1);
+            assertEquals(Route.VNC, next.route);
+            next.live();
+            assertTrue(next.enabled);
+            assertTrue(broken.dropped() > 0);
+        } finally {
+            ReflectionHelpers.setStaticField(DesktopLogStore.class, "instance", previous);
+        }
     }
 
     @Test public void singlePrivateSecureRootSurvivesHandledRotationWithoutReopeningInput() throws Exception {
@@ -306,7 +328,7 @@ public class RemoteDesktopActivityTest {
         CredentialFixture.awaitVault();
     }
 
-    @Test public void retiringLiveInputKeepsOnlyTheOldFrameUntilAuthenticatedReplacement() {
+    @Test public void retiringLiveInputKeepsOnlyTheOldFrameUntilAuthenticatedReplacement() throws Exception {
         try (ActivityController<RemoteDesktopActivity> owner = open()) {
             Fake old = sessions.get(0);
             old.live();
@@ -315,6 +337,7 @@ public class RemoteDesktopActivityTest {
             assertEquals(2, sessions.size());
             Fake candidate = sessions.get(1);
             assertEquals(Route.VNC, candidate.route);
+            assertCorrelation(old, candidate, "FALLBACK");
             assertFalse(old.enabled);
             assertEquals(1, old.clears);
             assertEquals(1, old.freezes);
@@ -791,6 +814,23 @@ public class RemoteDesktopActivityTest {
         return candidate;
     }
 
+    private void assertCorrelation(Fake old, Fake candidate, String event) throws Exception {
+        String id = old.listener.diagnostics().sessionId;
+        assertEquals(id, candidate.listener.diagnostics().sessionId);
+        assertTrue(WebRtcTransport.launchCommand(true, id).contains(id));
+        assertFalse(WebRtcTransport.launchCommand(true, id + ";secret").contains("secret"));
+        java.io.ByteArrayOutputStream archive = new java.io.ByteArrayOutputStream();
+        com.termux.app.mobile.desktop.log.DesktopLogExporter.export(
+            com.termux.app.mobile.desktop.log.DesktopLogStore.get(context), archive, 0, Long.MAX_VALUE, id);
+        java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(
+            new java.io.ByteArrayInputStream(archive.toByteArray()));
+        zip.getNextEntry();
+        zip.getNextEntry();
+        String events = new String(zip.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(events, events.contains(id) && events.contains(event));
+        assertFalse(events.matches("(?is).*(office|secret|sdp|candidate:|ssh-|@|192[.]168[.]).*"));
+    }
+
     @Test public void upgradeRequiresFrameAndBothPageAcks() throws Exception {
         try (ActivityController<RemoteDesktopActivity> owner = build(RemoteDesktopActivity.intent(context,"office",true))) {
             Fake next = prepareUpgrade(owner), old = sessions.get(0);
@@ -805,6 +845,7 @@ public class RemoteDesktopActivityTest {
             assertFalse(next.enabled);
             assertEquals(0, old.closes);
             next.resumed.accept(true);
+            assertCorrelation(old, next, "HANDOFF");
             next.resumed.accept(true);
             assertEquals(1, old.closes);
             assertEquals(1, next.enables);

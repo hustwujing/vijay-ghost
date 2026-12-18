@@ -92,13 +92,14 @@ final class DesktopConnectionOverlay extends FrameLayout {
         details.setVisibility(pageHasDetails ? GONE : VISIBLE);
     }
 
-    void showDetails(Route route, ProbeResult probe, Event stage, String code) {
+    void showDetails(Route route, ProbeResult probe, Event stage, String code, Runnable diagnostics) {
         if (dialog != null && dialog.isShowing()) return;
         String method = route == Route.VNC ? "VNC" : route == Route.WEBRTC ? "WebRTC" : "—";
         String report = "连接方式  " + method + "\n预检  " + (probe == null ? "—" : probe.name())
             + "\n阶段  " + (stage == null ? "SELECTING" : stage.name())
             + "\n错误码  " + (code == null ? "—" : code);
         dialog = new AlertDialog.Builder(getContext()).setTitle("连接详情").setMessage(report)
+            .setNeutralButton("诊断日志", (d, i) -> diagnostics.run())
             .setPositiveButton("关闭", null).create();
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();

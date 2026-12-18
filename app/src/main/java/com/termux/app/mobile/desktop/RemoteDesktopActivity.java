@@ -1,5 +1,9 @@
 package com.termux.app.mobile.desktop;
 
+import com.termux.app.mobile.desktop.log.*;
+import com.termux.app.mobile.desktop.log.DesktopLogEvent.Component;
+import com.termux.app.mobile.desktop.log.DesktopLogEvent.Level;
+
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
@@ -83,8 +87,52 @@ public final class RemoteDesktopActivity extends Activity {
     private Session current;
     private final Runnable freezeTimeout = this::discardCover;
 
+    private DesktopSessionLog log;
+    private static final int EXPORT = 842;
+
+    private void diagnostics() {
+        new android.app.AlertDialog.Builder(this).setTitle("远程桌面诊断")
+            .setItems(new String[]{"导出已保留的诊断日志", "本次连接开启详细日志（30 分钟）", "清空诊断日志"}, (dialog, index) -> {
+                if (index == 0) {
+                    try {
+                        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip")
+                            .putExtra(Intent.EXTRA_TITLE, "desktop-diagnostics.zip"), EXPORT);
+                    } catch (android.content.ActivityNotFoundException unavailable) {
+                        Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
+                    }
+                } else if (index == 1) {
+                    log.enableDetail();
+                    Toast.makeText(this, "已开启详细日志", Toast.LENGTH_SHORT).show();
+                } else new android.app.AlertDialog.Builder(this).setMessage("清空手机上全部远程桌面诊断日志？")
+                    .setNegativeButton("取消", null).setPositiveButton("清空", (d, i) -> manageLogs(null)).show();
+            }).show();
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == EXPORT && result == RESULT_OK && data != null && data.getData() != null
+                && "content".equals(data.getData().getScheme())) manageLogs(data.getData());
+    }
+
+    private void manageLogs(android.net.Uri destination) {
+        Context app = getApplicationContext();
+        new Thread(() -> {
+            DesktopLogStore store = DesktopLogStore.get(app);
+            boolean ok;
+            if (destination == null) ok = store.clearAll(true);
+            else try (java.io.OutputStream out = app.getContentResolver().openOutputStream(destination)) {
+                DesktopLogExporter.export(store, out, 0, Long.MAX_VALUE, null);
+                ok = true;
+            } catch (Exception unavailable) { ok = false; }
+            String message = ok ? (destination == null ? "日志已清空" : "日志已导出") : "日志操作失败";
+            ui.post(() -> Toast.makeText(app, message, Toast.LENGTH_SHORT).show());
+        }, "desktop-log-management").start();
+    }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        log = DesktopSessionLog.start(DesktopLogStore.get(this), getIntent().getStringExtra("shortcut"));
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         FrameLayout root = new FrameLayout(this);
         root.setSaveFromParentEnabled(false);
@@ -137,7 +185,7 @@ public final class RemoteDesktopActivity extends Activity {
     }
 
     private void showDetails() {
-        if (resumed && !isFinishing() && !isDestroyed()) overlay.showDetails(route, probeResult, stage, error);
+        if (resumed && !isFinishing() && !isDestroyed()) overlay.showDetails(route, probeResult, stage, error, this::diagnostics);
     }
 
     private boolean loadMachine() {
@@ -262,10 +310,13 @@ public final class RemoteDesktopActivity extends Activity {
             transport.view().setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         }
         transport.setInputEnabled(false);
+        log.record(Level.INFO, route == Route.VNC ? Component.VNC : Component.WEBRTC,
+            DesktopLogEvent.Event.ROUTE, b -> b.stage(DesktopLogEvent.Stage.ROUTING));
         transport.start(session);
     }
 
     private void beginFallback(Session failed, Failure reason) {
+        log.record(Level.INFO, Component.ROUTER, DesktopLogEvent.Event.FALLBACK, b -> {});
         failed.retire();
         fallbackPending = true;
         route = Route.VNC;
@@ -409,6 +460,7 @@ public final class RemoteDesktopActivity extends Activity {
                     abort();
                     return;
                 }
+                next.credentialSource();
                 next.active = lease;
                 next.saveRequested = save;
                 deadline = android.os.SystemClock.uptimeMillis() + DesktopHandoff.TIMEOUT_MS;
@@ -422,6 +474,7 @@ public final class RemoteDesktopActivity extends Activity {
                 shield.setClickable(true);
                 content.addView(shield, 1);
                 candidate.setInputEnabled(false);
+                log.record(Level.INFO, Component.ROUTER, DesktopLogEvent.Event.HANDOFF, b -> b.outcome(DesktopLogEvent.Outcome.STARTED));
                 candidate.start(next);
             });
         }
@@ -464,6 +517,7 @@ public final class RemoteDesktopActivity extends Activity {
         }
 
         void commit() {
+            log.record(Level.INFO, Component.ROUTER, DesktopLogEvent.Event.HANDOFF, b -> b.outcome(DesktopLogEvent.Outcome.SUCCESS));
             upgrade = null;
             ui.removeCallbacks(timeout);
             current.retire();
@@ -522,8 +576,25 @@ public final class RemoteDesktopActivity extends Activity {
                 && generation == token && !stopped && !isFinishing() && !isDestroyed();
         }
 
+        void credentialSource() {
+            log.record(Level.INFO, Component.CREDENTIALS, prompt.manual ? DesktopLogEvent.Event.CREDENTIAL_MANUAL
+                : DesktopLogEvent.Event.CREDENTIAL_SAVED, b -> {});
+        }
+
+        @Override public DesktopSessionLog diagnostics() { return log; }
+        private final long started = android.os.SystemClock.elapsedRealtime();
+
         @Override public void onEvent(long token, Event event, Failure failure) {
             if (!accepts(token)) return;
+            Component component = this != current || route == Route.WEBRTC ? Component.WEBRTC : Component.VNC;
+            if (event == Event.AUTHENTICATED || event == Event.FIRST_FRAME || event == Event.LIVE)
+                log.record(Level.INFO, component, event == Event.FIRST_FRAME ? DesktopLogEvent.Event.FIRST_FRAME :
+                    event == Event.LIVE ? DesktopLogEvent.Event.READY : DesktopLogEvent.Event.AUTHENTICATION,
+                    b -> b.durationMs(android.os.SystemClock.elapsedRealtime() - started));
+            if (event == Event.FAILED || event == Event.CLOSED)
+                log.record(Level.WARN, component, DesktopLogEvent.Event.DISCONNECT, b -> {
+                    if (failure != null) b.code(DesktopLogEvent.Code.valueOf(failure.name()));
+                });
             if (this != current) { upgrade.event(event); return; }
             switch (event) {
                 case AUTHENTICATED:
@@ -556,11 +627,20 @@ public final class RemoteDesktopActivity extends Activity {
                 default:
                     break;
             }
+            if (event == Event.CONNECTING || event == Event.AUTH_REQUIRED || event == Event.DESKTOP_READY)
+                log.record(Level.DEBUG, component, DesktopLogEvent.Event.STATUS, b -> b.stage(
+                    event == Event.CONNECTING ? DesktopLogEvent.Stage.SSH_CONNECTING :
+                    event == Event.AUTH_REQUIRED ? DesktopLogEvent.Stage.AUTHENTICATING : DesktopLogEvent.Stage.MEDIA_CONNECTING));
             stage = event;
         }
 
         @Override public void onLocalFailure(long token, LocalFailure failure) {
             if (!accepts(token)) return;
+            log.record(Level.WARN, Component.SSH, DesktopLogEvent.Event.DISCONNECT, b -> {
+                b.outcome(DesktopLogEvent.Outcome.FAILURE);
+                if (failure == LocalFailure.HOST_KEY_REJECTED) b.code(DesktopLogEvent.Code.HOST_KEY_REJECTED);
+                if (failure == LocalFailure.SSH_UNAVAILABLE) b.code(DesktopLogEvent.Code.SSH_UNAVAILABLE);
+            });
             if (this != current) upgrade.abort();
             else fail(null, failure);
         }
@@ -648,6 +728,7 @@ public final class RemoteDesktopActivity extends Activity {
                         return;
                     }
                     problem = failure;
+                    if (lease != null) credentialSource();
                     active = lease;
                     saveRequested = save;
                     callback.ready(lease, prompt.username(), failure);
@@ -735,6 +816,7 @@ public final class RemoteDesktopActivity extends Activity {
         discardCover();
         removeSession();
         overlay.close();
+        if (log != null) log.close();
     }
 
     @Override public void finish() {

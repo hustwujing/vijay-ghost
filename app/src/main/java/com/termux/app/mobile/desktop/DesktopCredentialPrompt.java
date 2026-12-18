@@ -67,7 +67,10 @@ final class DesktopCredentialPrompt implements DesktopCredentialController.Promp
         return field;
     }
 
+    boolean manual;
+
     @Override public void show(DesktopCredentialStatus state, DesktopCredentialController.Entry entry) {
+        manual = true;
         boolean update = state == DesktopCredentialStatus.NEEDS_UPDATE || state == DesktopCredentialStatus.VALID;
         boolean ard = auth == MacAuth.ARD;
         String label = ard ? "Mac 登录密码" : auth == MacAuth.VNC ? "独立屏幕共享密码" : "桌面连接密码";

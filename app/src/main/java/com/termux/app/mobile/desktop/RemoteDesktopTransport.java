@@ -31,6 +31,7 @@ interface RemoteDesktopTransport extends AutoCloseable {
     }
 
     interface Listener {
+        default com.termux.app.mobile.desktop.log.DesktopSessionLog diagnostics() { return null; }
         void onEvent(long generation, Event event, Failure failure);
         void onLocalFailure(long generation, LocalFailure failure);
         default void onViewerReady(long generation) {}

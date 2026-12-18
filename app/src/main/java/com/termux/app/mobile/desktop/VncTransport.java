@@ -1,5 +1,8 @@
 package com.termux.app.mobile.desktop;
 
+import com.termux.app.mobile.desktop.log.*;
+import com.termux.app.mobile.desktop.log.DesktopLogEvent.Component;
+
 import android.app.Activity;
 import android.net.Uri;
 import android.os.Build;
@@ -454,6 +457,15 @@ final class VncTransport implements RemoteDesktopTransport {
             if (frame.traffic == Traffic.RELEASE && !requiredRelease(frame)) return;
             if (frame.traffic == Traffic.INPUT && (!inputEnabled || frame.epoch != inputEpoch)) return;
             out.write(frame.bytes);
+            DesktopSessionLog log = listener == null ? null : listener.diagnostics();
+            if (log != null) {
+                log.media(Component.VNC, 0, frame.bytes.length, 0);
+                if (frame.traffic == Traffic.INPUT) {
+                    if (frame.type() == 4) log.input(DesktopLogEvent.Event.KEY_COUNT);
+                    if (frame.type() == 5 && pointerEpoch == 0 && frame.bytes[1] != 0)
+                        log.input((frame.bytes[1] & 24) != 0 ? DesktopLogEvent.Event.SCROLL_COUNT : DesktopLogEvent.Event.TAP_COUNT);
+                }
+            }
             if (frame.response != null && !valid(frame.response)) return;
             out.flush();
             if (frame.traffic == Traffic.INPUT || frame.traffic == Traffic.RELEASE) recordInput(frame);
@@ -480,8 +492,11 @@ final class VncTransport implements RemoteDesktopTransport {
             // Observe the flush before backpressure, encoding or UI scheduling can delay this batch.
             Attempt active = attempt;
             Attempt sent = active != null && active.flushed ? active : null;
+            DesktopSessionLog log = listener == null ? null : listener.diagnostics();
+            if (log != null) log.media(Component.VNC, n, 0, 0);
             if (first) {
                 first = false;
+                if (log != null) log.record(DesktopLogEvent.Level.INFO, Component.SSH, DesktopLogEvent.Event.READY, b -> {});
                 connected.run();
             }
             window.acquire();

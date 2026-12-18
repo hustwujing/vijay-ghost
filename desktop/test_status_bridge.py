@@ -88,6 +88,8 @@ async def check_stdio_offer(disconnect_during_verification=False, stall_before_d
 import os, socket, sys
 from pathlib import Path
 with socket.socket(socket.AF_UNIX) as sock:
+    assert "VG_SESSION_ID" not in os.environ
+    assert Path(sys.argv[1]).with_name("diagnostic-id").read_bytes() == b"0123456789abcdef"*2
     sock.settimeout(10)
     sock.connect(str(Path(sys.argv[1]).with_name("screen.sock")))
     sock.sendall(b"VG-CHALLENGE test\\n")
@@ -122,7 +124,7 @@ with socket.socket(socket.AF_UNIX) as sock:
         pass
 """)
         env = dict(os.environ, HOME=str(root), PATH=str(root) + os.pathsep + os.environ["PATH"],
-                   BRIDGE_PYTHON=sys.executable, BRIDGE_PEER=str(peer))
+                   VG_SESSION_ID="0123456789abcdef"*2, BRIDGE_PYTHON=sys.executable, BRIDGE_PEER=str(peer))
         marker = root / "received"
         if after_verification:
             env["BRIDGE_AFTER_VERIFICATION"] = after_verification
@@ -205,6 +207,8 @@ with socket.socket(socket.AF_UNIX) as sock:
             proc.stdin.write(b'{"type":"stop"}\n')
             await proc.stdin.drain()
             assert await asyncio.wait_for(proc.wait(), 10) == 0
+            diagnostics = await proc.stderr.read()
+            assert not any(token in diagnostics for token in [b"0123456789abcdef", b"proof", b"sdp", b"candidate:"])
         finally:
             if proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError):

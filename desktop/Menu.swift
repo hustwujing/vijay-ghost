@@ -604,6 +604,8 @@ import UserNotifications
                 continue
             }
             let peer = DesktopSession(socket, control:command.hasSuffix("-control"))
+            peer.diagnostics = DesktopSessionLog(sessionId: channel.diagnosticID)
+            peer.diagnostics?.record(.info, .launcher, .ready)
             sessions.add(peer)
             Task { await self.run(peer) }
         }
@@ -616,11 +618,13 @@ import UserNotifications
             peer.stop()
             hub.detach(peer.id)
             try? output.close()
+            peer.diagnostics?.close()
             sessions.remove(peer)
             record(peer)
             refresh()
         }
         func reject(_ reason:String) {
+            peer.diagnostics?.record(.warn, .credentials, .authentication, outcome: .failure)
             switch reason {
             case "locked": peer.status = "暂时锁定"
             case "expired": peer.status = "已超时"
@@ -633,6 +637,8 @@ import UserNotifications
             try output.write(contentsOf: Data((line + "\n").utf8))
         }
         func reject(_ failure: DesktopFailure, status: String) {
+            peer.diagnostics?.record(.warn, .session, .status, outcome: .failure,
+                                     code: DesktopLogEvent.Code(rawValue: failure.rawValue))
             peer.status = status
             try? send(DesktopStatusProtocol.encode(failure: failure))
         }
@@ -669,6 +675,7 @@ import UserNotifications
             try send("VG-VERIFIED")
             try send(DesktopStatusProtocol.encode(stage: .authenticated))
         } catch { return }
+        peer.diagnostics?.record(.info, .credentials, .proof, stage: .authenticated, outcome: .success)
         peer.phone = phone
         let store: TrustedPhoneStore?
         do { store = passwordOnly ? nil : try keychain.openTrust() }
@@ -683,10 +690,12 @@ import UserNotifications
         guard sessions.reserve(peer) else { reject(.controllerBusy, status: "控制权占用"); return }
         guard ContinuousClock.now < deadline else { reject("expired"); return }
         if let store {
+            peer.diagnostics?.record(.debug, .trust, .trustRead, outcome: .success)
             let decision = store.authorize(phone: phone, now: Date(), allowControl: allowControl,
                                            streamAlive: output.awaitingCapture && !peer.stopping)
             if case .reject(let failure) = decision { reject(failure, status: "设备验证失败"); return }
             guard keychain.commit(decision, to: store) else { reject(.keychainLocked, status: "未保存信任"); return }
+            peer.diagnostics?.record(.info, .trust, .trustWrite, outcome: .success)
             switch decision {
             case .enroll, .upgrade:
                 notifyEnrollment(phone)
@@ -698,6 +707,7 @@ import UserNotifications
         do {
             peer.status = "正在建立 WebRTC 连接"
             _ = try await hub.attach(peer)
+            peer.diagnostics?.record(.info, .capture, .ready)
             let deadline = Task {
                 try await Task.sleep(nanoseconds:1_200_000_000_000)
                 peer.stop()
@@ -726,12 +736,22 @@ import UserNotifications
     private func receive(_ input:Input, peer:DesktopSession) {
         guard !peer.stopping else { return }
         if input.kind == "stats", let kbps = input.x, let ms = input.y {
+            if !peer.connected { peer.diagnostics?.record(.info, .webrtc, .ready, stage: .connected) }
+            if let bytes = input.payloadBytes {
+                peer.diagnostics?.media(.webrtc, bytesIn: 0, bytesOut: bytes, frames: 0)
+            }
             peer.connected = true
             peer.rate = kbps
             peer.latency = ms
             refresh()
         } else if sessions.acceptsInput(peer) && allowControl && AXIsProcessTrusted(),
                   let bounds = hub.inputBounds(for: peer) {
+            switch input.kind {
+            case "click", "right": peer.diagnostics?.input(.tapCount)
+            case "scroll": peer.diagnostics?.input(.scrollCount)
+            case "key", "text": peer.diagnostics?.input(.keyCount)
+            default: break
+            }
             input.send(to:bounds)
         }
     }

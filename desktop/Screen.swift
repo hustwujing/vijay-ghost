@@ -98,6 +98,7 @@ final class Screen: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
 
 struct Input: Decodable {
     let kind: String
+    var payloadBytes: Int64?
     var x, y: Double?
     var value: String?
     func send(to bounds: CGRect) {
