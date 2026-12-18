@@ -10,6 +10,8 @@ ASSETS = Path(__file__).resolve().parents[1] / "app/src/main/assets/vnc"
 CHALLENGE = bytes(range(16))
 SECRET = 'test1234'
 ACCOUNT = 'test-user'
+ATTEMPT = '0123456789abcdef' * 2
+STALE = 'f' * 32
 APPLE_SECRET = 'example-only-测试'
 REMOTE_REASON = b'private-server-text'
 LEAK_MARKERS = (SECRET, ACCOUNT, APPLE_SECRET, REMOTE_REASON.decode())
@@ -64,7 +66,24 @@ def close(page):
 
 
 def send(page,data):
-    page.evaluate("s=>pipe.postMessage(s)",'b:'+base64.b64encode(data).decode() if isinstance(data,bytes) else data)
+    if isinstance(data,bytes):
+        prefix='b:'+ATTEMPT+':' if getattr(page,'flushed',False) else 'b:'
+        data=prefix+base64.b64encode(data).decode()
+    page.evaluate("s=>pipe.postMessage(s)",data)
+
+
+def acknowledge(page):
+    send(page,'auth-sent:'+ATTEMPT)
+    page.flushed=True
+
+
+def response(page,ack=True):
+    wait(page,"rx.some(x=>x.startsWith('auth-response:'))")
+    frame=page.evaluate("rx.splice(rx.findIndex(x=>x.startsWith('auth-response:')),1)[0]")
+    _,attempt,body=frame.split(':',2)
+    assert attempt==ATTEMPT
+    if ack: acknowledge(page)
+    return base64.b64decode(body)
 
 
 def read(page):
@@ -81,15 +100,15 @@ def handshake(page):
     assert read(page)==b'RFB 003.008\n'
 
 
-def challenge(page, extra=b''):
+def challenge(page, extra=b'', ack=True):
     handshake(page)
     send(page,bytes([2,1,2]))
     assert read(page)==bytes([2])
     send(page,CHALLENGE+extra)
     wait(page,"rx.includes('credential-request:VNC')")
     assert page.locator("form").count()==0
-    send(page,'credential:VNC:'+SECRET)
-    answer=read(page)
+    send(page,'credential:VNC:'+ATTEMPT+':'+SECRET)
+    answer=response(page,ack)
     expected=DES.new(bytes(int(f'{b:08b}'[::-1],2) for b in SECRET.encode()),DES.MODE_ECB).encrypt(CHALLENGE)
     assert answer==expected
 
@@ -106,12 +125,12 @@ def apple_parameters(page):
     return struct.pack(">HH",2,64)+prime.to_bytes(64,'big')+pow(2,1234567,prime).to_bytes(64,'big')
 
 
-def apple_challenge(page, extra=b''):
+def apple_challenge(page, extra=b'', ack=True):
     send(page,apple_parameters(page)+extra)
     wait(page,"rx.includes('credential-request:ARD')")
-    send(page,'credential:ARD:'+ACCOUNT+'\n'+APPLE_SECRET)
-    response=read(page)
-    assert len(response)==192 and ACCOUNT.encode() not in response and APPLE_SECRET.encode() not in response
+    send(page,'credential:ARD:'+ATTEMPT+':'+ACCOUNT+'\n'+APPLE_SECRET)
+    answer=response(page,ack)
+    assert len(answer)==192 and ACCOUNT.encode() not in answer and APPLE_SECRET.encode() not in answer
 
 
 def delayed_apple_challenge(browser,early=False):
@@ -136,7 +155,7 @@ def delayed_apple_challenge(browser,early=False):
             return original.apply(subtle,args);
         };
     }""")
-    send(page,'credential:ARD:'+ACCOUNT+'\n'+APPLE_SECRET)
+    send(page,'credential:ARD:'+ATTEMPT+':'+ACCOUNT+'\n'+APPLE_SECRET)
     wait(page,"typeof window.resumeHandshake==='function'")
     send(page,params[8:])
     wait(page,"typeof window.completeCrypto==='function'")
@@ -150,7 +169,7 @@ def delayed_apple_challenge(browser,early=False):
         page.evaluate("resumeHandshake()")
         assert page.evaluate("!ended && !rx.includes('stop')")
         page.evaluate("completeCrypto()")
-        assert len(read(page))==192
+        assert len(response(page))==192
         send(page,bytes(4))
         assert read(page)==b'\x01'
         assert_result(page,'credential-accepted')
@@ -159,11 +178,11 @@ def delayed_apple_challenge(browser,early=False):
 
 def assert_result(page, expected):
     assert page.evaluate("""expected=>{
-        const results=rx.filter(x=>x==='credential-accepted'||x==='credential-rejected');
+        const results=rx.filter(x=>x.startsWith('credential-accepted')||x.startsWith('credential-rejected'));
         return (expected ? results.length===1 && results[0]===expected : !results.length)
             && Object.keys(rfb._rfbCredentials).length===0
             && rx.filter(x=>x.startsWith('credential-request:')).length<=1;
-    }""",expected)
+    }""",expected+':'+ATTEMPT if expected else None)
 
 
 def connected(browser,mode,apple=False):
@@ -225,6 +244,35 @@ def connected(browser,mode,apple=False):
 if __name__=='__main__':
     with sync_playwright() as pw:
         browser=pw.chromium.launch(channel="chrome")
+        for auth in (challenge,apple_challenge):
+            for timing in ('early','split','failed','stale-ack','stale-data','queued'):
+                page=viewer(browser,'view')
+                auth(page,ack=False)
+                if timing=='early':
+                    send(page,struct.pack(">I",1))
+                elif timing=='split':
+                    send(page,bytes(1))
+                    acknowledge(page)
+                    send(page,bytes(3))
+                elif timing=='failed':
+                    send(page,'error:SSH')
+                    acknowledge(page)
+                    send(page,bytes(4))
+                elif timing=='stale-ack':
+                    send(page,'auth-sent:'+STALE)
+                    send(page,bytes(4))
+                elif timing=='stale-data':
+                    acknowledge(page)
+                    send(page,'b:'+STALE+':AAAAAQ==')
+                else:
+                    # Read before the write completed, delivered after its ack.
+                    acknowledge(page)
+                    send(page,'b:AA==')
+                    send(page,bytes(3))
+                wait(page,"rx.includes('stop')")
+                assert_result(page,None)
+                close(page)
+        print("Native flush required for both schemes, stale generations and early bytes refused")
         delayed_apple_challenge(browser)
         delayed_apple_challenge(browser,early=True)
         print("Split ARD challenge tolerates empty resume and rejects queued data during WebCrypto")
@@ -235,7 +283,7 @@ if __name__=='__main__':
                 # The response has now been sent. Even a partial status queued
                 # before that transition must invalidate this exchange.
                 send(page,bytes(4-len(early))+b'\x00')
-                wait(page,"rx.includes('stop') || rx.includes('credential-accepted')")
+                wait(page,"rx.includes('stop') || rx.some(x=>x.startsWith('credential-accepted'))")
                 assert page.evaluate("document.querySelector('#code').textContent.endsWith('PROTOCOL')")
                 assert_result(page,None)
                 close(page)
@@ -309,7 +357,7 @@ if __name__=='__main__':
         assert read(page)==bytes([2])
         send(page,CHALLENGE)
         wait(page,"rx.includes('credential-request:VNC')")
-        send(page,'credential:ARD:'+ACCOUNT+'\n'+APPLE_SECRET)
+        send(page,'credential:ARD:'+ATTEMPT+':'+ACCOUNT+'\n'+APPLE_SECRET)
         wait(page,"rx.includes('stop')")
         assert not page.evaluate("rx.some(x=>x.startsWith('b:'))")
         assert_result(page,None)
@@ -321,7 +369,7 @@ if __name__=='__main__':
         send(page,bytes([0]))
         wait(page,"rx.includes('credential-request:ARD')")
         # Even with an incomplete ARD challenge, disposal drops the plaintext.
-        send(page,'credential:ARD:'+ACCOUNT+'\n'+APPLE_SECRET)
+        send(page,'credential:ARD:'+ATTEMPT+':'+ACCOUNT+'\n'+APPLE_SECRET)
         wait(page,"Object.hasOwn(rfb._rfbCredentials,'password')")
         send(page,'dispose')
         wait(page,"ended")

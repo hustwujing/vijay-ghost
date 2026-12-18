@@ -23,6 +23,9 @@ public final class DesktopCredentialEdit {
     private ConnectionShortcut before, after;
     private List<Diagnosis> resets;
     private int completed;
+    private AlertDialog warningDialog;
+    // Each submit owns a distinct generation. The UI revokes it when the form changes.
+    private volatile boolean cancelled;
 
     public DesktopCredentialEdit(Activity owner, DesktopCredentialUnlock gate, DesktopCredentialRepository vault,
                                  ConnectionShortcutRepository machines, AlertDialog form, Runnable saved) {
@@ -37,12 +40,35 @@ public final class DesktopCredentialEdit {
     public void save(ConnectionShortcut old, ConnectionShortcut updated) {
         before = old;
         after = updated;
-        try {
-            resets = vault.protectedChanges(old, updated);
-        } catch (RuntimeException unavailable) {
-            abort("密码状态无法读取，机器未保存。");
-            return;
-        }
+        form.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+        DesktopCredentialController.IO.execute(() -> {
+            if (cancelled) return;
+            try {
+                List<Diagnosis> changes = vault.protectedChanges(old, updated);
+                owner.runOnUiThread(() -> preflight(changes));
+            } catch (RuntimeException unavailable) {
+                owner.runOnUiThread(() -> abort("密码状态无法读取，机器未保存。"));
+            }
+        });
+    }
+
+    public boolean owns(AlertDialog dialog) { return dialog == form; }
+
+    public void pause() {
+        if (!gate.awaitingDeviceCredential()) cancel();
+    }
+
+    public void cancel() {
+        if (cancelled) return;
+        cancelled = true;
+        if (warningDialog != null) warningDialog.dismiss();
+        gate.close();
+        if (form.isShowing()) form.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+    }
+
+    private void preflight(List<Diagnosis> changes) {
+        if (!active()) return;
+        resets = changes;
         if (resets.isEmpty()) {
             commit();
             return;
@@ -59,19 +85,19 @@ public final class DesktopCredentialEdit {
                 .append(shared ? "和共享密钥。" : "记录。");
         }
         warning.append("\n每项都需解锁手机。即使之后取消或保存失败，已重置的密码仍需重新输入。");
-        AlertDialog dialog = new AlertDialog.Builder(owner).setTitle("重置密码后修改机器")
-            .setMessage(warning).setNegativeButton("取消", null)
+        warningDialog = new AlertDialog.Builder(owner).setTitle("重置密码后修改机器")
+            .setMessage(warning).setNegativeButton("取消", (d, which) -> cancel()).setOnCancelListener(d -> cancel())
             .setPositiveButton("继续重置", (d, which) -> {
                 if (!active()) return;
-                form.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+                warningDialog = null;
                 authorizeNext();
             }).create();
-        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        dialog.show();
+        warningDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        warningDialog.show();
     }
 
     private boolean active() {
-        return form.isShowing() && !owner.isFinishing() && !owner.isDestroyed();
+        return !cancelled && form.isShowing() && !owner.isFinishing() && !owner.isDestroyed();
     }
 
     private void authorizeNext() {
@@ -91,7 +117,7 @@ public final class DesktopCredentialEdit {
             DesktopCredentialController.IO.execute(() -> {
                 boolean success;
                 try {
-                    success = vault.reset(owner, id, session, current);
+                    success = !cancelled && vault.reset(owner, id, session, current);
                 } catch (RuntimeException unavailable) {
                     success = false;
                 }
@@ -110,20 +136,25 @@ public final class DesktopCredentialEdit {
     }
 
     private void commit() {
-        try {
-            if (!vault.commitEdit(machines, before, after)) {
-                toast("机器已保存，旧桌面密码清理失败，请检查存储空间。");
+        DesktopCredentialController.IO.execute(() -> {
+            if (cancelled) return;
+            try {
+                boolean cleaned = vault.commitEdit(machines, before, after, () -> !cancelled);
+                owner.runOnUiThread(() -> {
+                    if (!active()) return;
+                    if (!cleaned) toast("机器已保存，旧桌面密码清理失败，请检查存储空间。");
+                    saved.run();
+                    form.dismiss();
+                });
+            } catch (RuntimeException unavailable) {
+                owner.runOnUiThread(() -> abort("机器未保存，请检查机器信息、密码状态和存储空间。"));
             }
-        } catch (RuntimeException unavailable) {
-            abort("机器未保存，请检查机器信息、密码状态和存储空间。");
-            return;
-        }
-        saved.run();
-        form.dismiss();
+        });
     }
 
     private void abort(String reason) {
-        form.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+        if (!active()) return;
+        cancel();
         toast(reason + (completed == 0 ? "" : "已重置的密码无法恢复，下次连接时请重新输入。"));
     }
 

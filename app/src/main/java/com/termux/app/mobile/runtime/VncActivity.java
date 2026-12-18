@@ -25,6 +25,7 @@ import com.termux.app.mobile.sshkey.DeviceSshKeyManager;
 import com.termux.shared.termux.TermuxConstants;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.*;
 import java.util.regex.Pattern;
 
@@ -37,7 +38,24 @@ public final class VncActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newFixedThreadPool(3);
     private final Semaphore window = new Semaphore(8);
-    private final BlockingQueue<byte[]> outgoing = new ArrayBlockingQueue<>(256);
+    private static final class Attempt {
+        final String id = java.util.UUID.randomUUID().toString().replace("-", "");
+        volatile boolean flushed;
+        boolean queued, acknowledged;
+    }
+
+    private static final class Frame {
+        final byte[] bytes;
+        final Attempt response;
+
+        Frame(byte[] bytes, Attempt response) {
+            this.bytes = bytes;
+            this.response = response;
+        }
+    }
+
+    private volatile Attempt attempt;
+    private final BlockingQueue<Frame> outgoing = new ArrayBlockingQueue<>(256);
     private volatile Process tunnel;
     private volatile boolean closed;
     private volatile String problem = "SSH";
@@ -152,28 +170,41 @@ public final class VncActivity extends Activity {
                 break;
             case "credential-request:ARD": request(machine, MacAuth.ARD); break;
             case "credential-request:VNC": request(machine, MacAuth.VNC); break;
-            case "credential-accepted":
-                if (password != null) {
-                    authenticated = true;
-                    credentials.authenticationSucceeded(scope, password, saveRequested);
-                    password = null;
-                }
-                break;
-            case "credential-rejected":
-                if (password != null) {
-                    credentials.authenticationRejected(scope, password);
-                    password = null;
-                }
-                break;
             case "live": ui.removeCallbacks(timeout);break;
             case "stop": shutdown();break;
             default:
-                if(data.startsWith("b:") && data.length()<=131072 && started) {
-                    try {
-                        if(!outgoing.offer(Base64.decode(data.substring(2), Base64.NO_WRAP)))error("QUEUE");
-                    } catch(IllegalArgumentException malformed){error("DATA");}
+                if (!started || data.length() > 131072) return;
+                Attempt active = attempt;
+                if (data.startsWith("b:")) {
+                    enqueue(data.substring(2), null);
+                } else if (active != null && password != null) {
+                    String prefix = "auth-response:" + active.id + ":";
+                    if (data.startsWith(prefix) && !active.queued) {
+                        active.queued = true;
+                        enqueue(data.substring(prefix.length()), active);
+                    } else if (active.acknowledged && data.equals("credential-accepted:" + active.id)) {
+                        authenticated = true;
+                        attempt = null;
+                        credentials.authenticationSucceeded(scope, password, saveRequested);
+                        password = null;
+                    } else if (active.acknowledged && data.equals("credential-rejected:" + active.id)) {
+                        attempt = null;
+                        credentials.authenticationRejected(scope, password);
+                        password = null;
+                    }
                 }
         }
+    }
+
+    private void enqueue(String encoded, Attempt response) {
+        try {
+            byte[] bytes = Base64.decode(encoded, Base64.NO_WRAP);
+            if (bytes.length == 0) { error("DATA"); return; }
+            if (!outgoing.offer(new Frame(bytes, response))) {
+                Arrays.fill(bytes, (byte)0);
+                error("QUEUE");
+            }
+        } catch (IllegalArgumentException malformed) { error("DATA"); }
     }
 
     private void request(ConnectionShortcut machine, MacAuth auth) {
@@ -188,7 +219,8 @@ public final class VncActivity extends Activity {
         prompt = new DesktopCredentialPrompt(this, machine, getIntent().getBooleanExtra("control", false),
             auth, switched);
         WebMessagePort channel = port;
-        credentials.request(scope, java.util.UUID.randomUUID().toString().replace("-", ""),
+        attempt = new Attempt();
+        credentials.request(scope, attempt.id,
             update || !prompt.secureDevice(), prompt,
             (lease, save, failure) -> {
                 if (closed || port != channel) { credentials.close(); return; }
@@ -207,7 +239,8 @@ public final class VncActivity extends Activity {
 
     private void sendCredential(WebMessagePort channel, MacAuth auth, DesktopCredentialLease lease) {
         // WebMessage requires a string. Build only the final message, never a separate password string.
-        String prefix = auth == MacAuth.ARD ? "credential:ARD:" + prompt.username() + "\n" : "credential:VNC:";
+        String prefix = "credential:" + auth.name() + ":" + attempt.id + ":"
+            + (auth == MacAuth.ARD ? prompt.username() + "\n" : "");
         char[] copy = null, payload = null;
         try {
             copy = lease.copy();
@@ -238,7 +271,7 @@ public final class VncActivity extends Activity {
 
     private void connect(ConnectionShortcut machine) {
         DeviceSshKeyManager keys = new DeviceSshKeyManager(this);
-        boolean staged=false;
+        AtomicBoolean staged = new AtomicBoolean();
         try {
             synchronized(RelayConnectionLock.INSTANCE) {
                 if(closed)return;
@@ -252,7 +285,7 @@ public final class VncActivity extends Activity {
                 ProcessBuilder builder=command(config);
                 builder.environment().putAll(RuntimeProvisioner.termuxCommandEnvironment());
                 keys.prepareForConnection();
-                staged=true;
+                staged.set(true);
                 Process child=builder.start();
                 tunnel=child;
                 if(closed){child.destroy();return;}
@@ -260,31 +293,70 @@ public final class VncActivity extends Activity {
             Process child=tunnel;
             Future<?> diagnostic=io.submit(()->readErrors(child));
             io.execute(()->write(child));
-            try (InputStream in=child.getInputStream()) {
-                byte[] buffer=new byte[32768];
-                for(int n; !closed && (n=in.read(buffer))!=-1; ) {
-                    if(staged) {
-                        keys.clearStagedPrivateKey();
-                        staged=false;
-                        problem="CLOSED";
-                        post("server");
-                    }
-                    window.acquire();
-                    post("b:"+Base64.encodeToString(buffer,0,n,Base64.NO_WRAP));
-                }
+            try (InputStream in = child.getInputStream()) {
+                readFrames(in, () -> {
+                    keys.clearStagedPrivateKey();
+                    staged.set(false);
+                    problem = "CLOSED";
+                    post("server");
+                });
             }
             try { diagnostic.get(1,TimeUnit.SECONDS); } catch(Exception ignored) {}
             error(problem);
         } catch(InterruptedException cancelled) { Thread.currentThread().interrupt(); }
         catch(Exception e){error(problem);}
-        finally {if(staged)keys.clearStagedPrivateKey();}
+        finally { if (staged.get()) keys.clearStagedPrivateKey(); }
     }
 
     private void write(Process child) {
         try (OutputStream out=child.getOutputStream()) {
-            while(!closed){out.write(outgoing.take());out.flush();}
+            while (!closed) writeNext(out);
         } catch(InterruptedException cancelled){Thread.currentThread().interrupt();}
         catch(IOException e){error(problem);}
+    }
+
+    void writeNext(OutputStream out) throws IOException, InterruptedException {
+        Frame frame = outgoing.take();
+        try {
+            if (closed || (frame.response != null && attempt != frame.response)) return;
+            out.write(frame.bytes);
+            out.flush();
+            if (frame.response != null) {
+                frame.response.flushed = true;
+                ui.post(() -> acknowledge(frame.response));
+            }
+        } finally {
+            Arrays.fill(frame.bytes, (byte)0);
+        }
+    }
+
+    private void acknowledge(Attempt sent) {
+        if (closed || sent != attempt || sent.acknowledged || !sent.flushed || port == null) return;
+        port.postMessage(new WebMessage("auth-sent:" + sent.id));
+        sent.acknowledged = true;
+    }
+
+    void readFrames(InputStream input, Runnable connected) throws IOException, InterruptedException {
+        byte[] buffer = new byte[32768];
+        boolean first = true;
+        for (int n; !closed && (n = input.read(buffer)) != -1;) {
+            // Observe the flush before backpressure, encoding or UI scheduling can delay this batch.
+            Attempt active = attempt;
+            Attempt sent = active != null && active.flushed ? active : null;
+            if (first) {
+                first = false;
+                connected.run();
+            }
+            window.acquire();
+            String prefix = sent == null ? "b:" : "b:" + sent.id + ":";
+            String data = prefix + Base64.encodeToString(buffer, 0, n, Base64.NO_WRAP);
+            ui.post(() -> {
+                if (closed || port == null) return;
+                // The reader may race the writer's UI post immediately after a successful flush.
+                if (sent != null) acknowledge(sent);
+                port.postMessage(new WebMessage(data));
+            });
+        }
     }
 
     static String classify(String line) {
@@ -323,13 +395,14 @@ public final class VncActivity extends Activity {
 
     private void shutdown() {
         closed=true;
+        attempt = null;
         if (prompt != null) prompt.close();
         if (credentials != null) credentials.close();
         password = null;
         ui.removeCallbacks(timeout);
         if(tunnel!=null)tunnel.destroy();
         io.shutdownNow();
-        outgoing.clear();
+        for (Frame frame; (frame = outgoing.poll()) != null;) Arrays.fill(frame.bytes, (byte)0);
     }
 
     @Override protected void onPause() {

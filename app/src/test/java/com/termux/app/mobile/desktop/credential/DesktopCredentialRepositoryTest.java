@@ -397,4 +397,85 @@ public class DesktopCredentialRepositoryTest {
             throw new AssertionError();
         }
     }
+
+    private boolean lateSave(DesktopCredentialScope scope, DesktopCredentialRepository.Snapshot state)
+            throws GeneralSecurityException {
+        char[] input = {'4'};
+        try { return repository.saveVerified(scope, input, state); }
+        finally { Arrays.fill(input, '\0'); }
+    }
+
+    @Test public void delayedFirstSaveCannotResurrectDeletedOrChangedHostEvenAfterChangeBack() throws Exception {
+        ConnectionShortcut next = new ConnectionShortcut(ID, "Home", "new.local", USER);
+        for (boolean deleted : new boolean[]{false, true}) {
+            DesktopCredentialRepository otherInstance = new DesktopCredentialRepository(preferences, cipher);
+            DesktopCredentialScope vnc = DesktopCredentialScope.from(MACHINE, MAC_LOGIN, VNC);
+            DesktopCredentialRepository.Snapshot web = repository.snapshot(WEB);
+            DesktopCredentialRepository.Snapshot mac = repository.snapshot(MAC);
+            DesktopCredentialRepository.Snapshot independent = repository.snapshot(vnc);
+            DesktopCredentialRepository.Snapshot unrelated = repository.snapshot(OTHER);
+            if (deleted) assertTrue(otherInstance.onShortcutDeleted(MACHINE));
+            else {
+                assertTrue(otherInstance.onShortcutChanged(MACHINE, next));
+                assertTrue(otherInstance.onShortcutChanged(next, MACHINE));
+            }
+            assertFalse(lateSave(WEB, web));
+            assertFalse(lateSave(MAC, mac));
+            assertFalse(lateSave(vnc, independent));
+            assertTrue(lateSave(OTHER, unrelated));
+        }
+    }
+
+    @Test public void usernameEditCancelsOnlyPendingArdAndAuthSwitchInvalidatesEmptyMacSlot() throws Exception {
+        DesktopCredentialScope vnc = DesktopCredentialScope.from(MACHINE, MAC_LOGIN, VNC);
+        ConnectionShortcut next = new ConnectionShortcut(ID, "Home", HOST, "different");
+        DesktopCredentialRepository.Snapshot web = repository.snapshot(WEB);
+        DesktopCredentialRepository.Snapshot mac = repository.snapshot(MAC);
+        DesktopCredentialRepository.Snapshot independent = repository.snapshot(vnc);
+        assertTrue(repository.onShortcutChanged(MACHINE, next));
+        assertTrue(repository.onShortcutChanged(next, MACHINE));
+        assertFalse(lateSave(MAC, mac));
+        assertTrue(lateSave(vnc, independent));
+        assertTrue(repository.delete(vnc));
+        mac = repository.snapshot(MAC);
+        independent = repository.snapshot(vnc);
+        assertTrue(repository.onShortcutChanged(MACHINE, MACHINE, ARD, VNC));
+        assertFalse(lateSave(MAC, mac));
+        assertFalse(lateSave(vnc, independent));
+        assertTrue(lateSave(WEB, web));
+    }
+
+    @Test public void failedVaultCommitPreventsDeviceKeyResetAndPreservesCredentials() {
+        saveAll();
+        preferences.failures = 1;
+        assertFalse(repository.resetDeviceKey(() -> fail("key reset before durable invalidation")));
+        restart();
+        assertRecord(MAC, VALID, "sealed2");
+        assertRecord(WEB, VALID, "sealed1");
+    }
+
+    @Test public void keyDeletionFailureLeavesAllValidRecordsStaleAndRecoveryMarkersIntact() throws Exception {
+        saveAll();
+        preferences.memory.put("damaged." + MAC.storageKey(), MAC.id());
+        DesktopCredentialScope unused = new DesktopCredentialScope("unused", HOST, USER, WEBRTC);
+        DesktopCredentialRepository.Snapshot attempt = repository.snapshot(unused);
+        boolean[] ran = {false};
+        assertFalse(repository.resetDeviceKey(() -> {
+            ran[0] = true;
+            assertRecord(WEB, NEEDS_UPDATE, "sealed1");
+            assertRecord(OTHER, NEEDS_UPDATE, "sealed3");
+            throw new IllegalStateException();
+        }));
+        assertTrue(ran[0]);
+        assertFalse(lateSave(unused, attempt));
+        restart();
+        assertRecord(WEB, NEEDS_UPDATE, "sealed1");
+        assertRecord(MAC, RECOVERY_REQUIRED, null);
+        assertTrue(preferences.disk.get(MAC.storageKey()).contains(":VALID:"));
+        assertRecord(OTHER, NEEDS_UPDATE, "sealed3");
+        preferences.memory.put("key.WEBRTC","RESETTING");
+        assertTrue(repository.resetDeviceKey(() -> {}));
+        restart();
+        assertRecord(WEB, RECOVERY_REQUIRED, null);
+    }
 }

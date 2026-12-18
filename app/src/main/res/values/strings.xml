@@ -55,8 +55,9 @@
     <string name="mobile_relay_phone_command_copied">登录命令已复制</string>
     <string name="mobile_relay_port_not_allocated">请先连接一次目标机器，系统将自动分配 Relay 端口</string>
     <string name="mobile_relay_device_key_recovery_title">手机登录密钥无法读取</string>
-    <string name="mobile_relay_device_key_recovery_message">重置后将生成新的手机密钥；目标机器上原有的手机公钥不会自动删除，需要重新授权。是否重置？</string>
+    <string name="mobile_relay_device_key_recovery_message">重置后将生成新的手机密钥。目标机器上原有的手机公钥不会自动删除，需要重新授权。所有已保存的桌面密码都需要重新验证。是否重置？</string>
     <string name="mobile_relay_device_key_reset">确认重置</string>
+    <string name="mobile_relay_device_key_reset_failed">未能完成密钥重置，请检查存储空间后重试。</string>
     <string name="mobile_relay_device_key_reset_done">手机登录密钥已重置，请重新连接</string>
     <string name="mobile_relay_setup_next_step">下一步将接入公司 TOTP 注册</string>
     <string name="mobile_relay_configure_relay">完成自动配置</string>

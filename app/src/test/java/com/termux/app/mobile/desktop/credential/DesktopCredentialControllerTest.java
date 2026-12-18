@@ -367,4 +367,52 @@ public class DesktopCredentialControllerTest {
             return decrypted;
         }
     }
+
+    private Runnable queueWebDecryption() {
+        seed(WEB);
+        java.util.Queue<Runnable> tasks = new java.util.ArrayDeque<>();
+        controller = new DesktopCredentialController(owner,vault,new DesktopCredentialUnlock(),
+            tasks::add, failure -> problem = failure);
+        controller.request(WEB,SESSION,(status,entry) -> fail("unexpected prompt"),(value,save,failure) -> {
+            calls++;
+            lease = value;
+            problem = failure;
+        });
+        tasks.remove().run();
+        return tasks.remove();
+    }
+
+    @Test public void cancellingBeforeQueuedDecryptionSkipsKeystore() {
+        Runnable open = queueWebDecryption();
+        controller.close();
+        open.run();
+        assertTrue(cipher.decrypted == null);
+        assertEquals(0,calls);
+    }
+
+    @Test public void cancellingAfterWorkerDecryptWipesBeforeMainQueueDelivery() throws Exception {
+        Thread worker = new Thread(queueWebDecryption());
+        worker.start();
+        worker.join(5000);
+        assertTrue(cipher.decrypted != null);
+        controller.close();
+        assertWiped(cipher.decrypted);
+        shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertEquals(0,calls);
+    }
+
+    @Test public void phoneResetBetweenDecryptionAndDeliveryPreventsAutomaticUse() throws Exception {
+        Thread worker = new Thread(queueWebDecryption());
+        worker.start();
+        worker.join(5000);
+        assertTrue(cipher.decrypted != null);
+        assertTrue(vault.resetDeviceKey(() -> {}));
+        shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertTrue(lease == null);
+        assertWiped(cipher.decrypted);
+        assertEquals(Failure.CANCELLED,problem);
+        request(WEB);
+        assertNotNull(entry);
+        assertTrue(update);
+    }
 }

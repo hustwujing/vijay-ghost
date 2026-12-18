@@ -26,6 +26,12 @@ import com.termux.app.mobile.shortcut.ConnectionShortcutRepository;
 import static com.termux.app.mobile.desktop.credential.DesktopCredentialStatus.*;
 import static org.robolectric.Shadows.shadowOf;
 import java.io.File;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.List;
 import static org.junit.Assert.*;
 
@@ -90,6 +96,26 @@ public class VncActivityTest {
         ports[0].getWebMessageCallback().onMessage(ports[0], new WebMessage(message));
     }
 
+    private String attempt() {
+        String frame = ports[1].getReceivedMessages().get(0);
+        assertTrue(frame.startsWith("credential:"));
+        String id = frame.split(":",4)[2];
+        assertTrue(id.matches("[0-9a-f]{32}"));
+        return id;
+    }
+
+    private void response() {
+        send("auth-response:" + attempt() + ":AQIDBA==");
+    }
+
+    private void flushResponse() {
+        response();
+        try { owner.get().writeNext(new ByteArrayOutputStream()); }
+        catch (Exception unexpected) { throw new AssertionError(unexpected); }
+        shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertTrue(ports[1].getReceivedMessages().contains("auth-sent:" + attempt()));
+    }
+
     private View prompt() {
         AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
         assertNotNull(dialog);
@@ -117,7 +143,8 @@ public class VncActivityTest {
         ((EditText)form.findViewWithTag("desktop_password")).setText("once");
         submit();
         assertNull(fixture.confirmation);
-        send("credential-accepted");
+        flushResponse();
+        send("credential-accepted:" + attempt());
         assertEquals(RECOVERY_REQUIRED,fixture.vault.status(ARD));
     }
 
@@ -135,7 +162,8 @@ public class VncActivityTest {
         submit();
         assertNull(fixture.confirmation);
         assertEquals(1,ports[1].getReceivedMessages().size());
-        send("credential-rejected");
+        flushResponse();
+        send("credential-rejected:" + attempt());
         assertEquals(VALID,fixture.vault.status(ARD));
     }
 
@@ -149,7 +177,8 @@ public class VncActivityTest {
         ((EditText)form.findViewWithTag("desktop_password")).setText("new");
         submit();
         fixture.confirm();
-        send("credential-rejected");
+        flushResponse();
+        send("credential-rejected:" + attempt());
         assertEquals(VALID,fixture.vault.status(ARD));
     }
 
@@ -162,7 +191,8 @@ public class VncActivityTest {
         assertFalse(form.findViewWithTag("desktop_save").isEnabled());
         ((EditText)form.findViewWithTag("desktop_password")).setText("new");
         submit();
-        send("credential-accepted");
+        flushResponse();
+        send("credential-accepted:" + attempt());
         assertEquals(VALID,fixture.vault.status(ARD));
         assertEquals(MISSING,fixture.vault.status(VNC));
     }
@@ -174,13 +204,14 @@ public class VncActivityTest {
         assertTrue(ports[1].getReceivedMessages().isEmpty());
         fixture.confirm();
         assertEquals(1, ports[1].getReceivedMessages().size());
-        assertTrue(ports[1].getReceivedMessages().get(0).startsWith("credential:ARD:tester\n"));
+        assertTrue(ports[1].getReceivedMessages().get(0).startsWith("credential:ARD:" + attempt() + ":tester\n"));
         send("credential-request:VNC");
         assertEquals(1, ports[1].getReceivedMessages().size());
-        send("credential-rejected");
+        flushResponse();
+        send("credential-rejected:" + attempt());
         assertEquals(NEEDS_UPDATE, fixture.vault.status(ARD));
         assertEquals(MISSING, fixture.vault.status(VNC));
-        send("credential-accepted");
+        send("credential-accepted:" + attempt());
         assertEquals(NEEDS_UPDATE, fixture.vault.status(ARD));
     }
 
@@ -189,6 +220,7 @@ public class VncActivityTest {
         fixture.seed(VNC);
         send("credential-request:VNC");
         fixture.confirm();
+        flushResponse();
         java.util.concurrent.Semaphore window = ReflectionHelpers.getField(owner.get(), "window");
         window.acquireUninterruptibly();
         ReflectionHelpers.callInstanceMethod(owner.get(), "error",
@@ -196,7 +228,7 @@ public class VncActivityTest {
         shadowOf(android.os.Looper.getMainLooper()).idle();
         assertEquals(VALID, fixture.vault.status(VNC));
         // The WebView runs independently. Its last chunk may be decoded after SSH EOF.
-        send("credential-rejected");
+        send("credential-rejected:" + attempt());
         send("ack");
         assertEquals(NEEDS_UPDATE, fixture.vault.status(VNC));
         assertTrue((boolean)ReflectionHelpers.getField(owner.get(), "closed"));
@@ -208,8 +240,9 @@ public class VncActivityTest {
         send("credential-request:VNC");
         fixture.confirm();
         assertTrue(ports[1].getReceivedMessages().get(0).startsWith("credential:VNC:"));
+        flushResponse();
         send("stop");
-        send("credential-rejected");
+        send("credential-rejected:" + attempt());
         assertEquals(VALID, fixture.vault.status(VNC));
     }
 
@@ -233,8 +266,9 @@ public class VncActivityTest {
         submit();
         assertEquals(0,password.length());
         assertNull(fixture.confirmation);
-        assertTrue(ports[1].getReceivedMessages().get(0).startsWith("credential:ARD:other\n"));
-        send("credential-accepted");
+        assertTrue(ports[1].getReceivedMessages().get(0).startsWith("credential:ARD:" + attempt() + ":other\n"));
+        flushResponse();
+        send("credential-accepted:" + attempt());
         assertEquals(NEEDS_UPDATE, fixture.vault.status(ARD));
     }
 
@@ -256,7 +290,8 @@ public class VncActivityTest {
         fixture.confirm();
         assertEquals(MISSING, fixture.vault.status(VNC));
         assertEquals(VALID, fixture.vault.status(ARD));
-        send("credential-accepted");
+        flushResponse();
+        send("credential-accepted:" + attempt());
         assertEquals(VALID, fixture.vault.status(VNC));
         assertEquals(MISSING, fixture.vault.status(ARD));
     }
@@ -275,13 +310,14 @@ public class VncActivityTest {
         fixture.vault.markRejected(ARD);
         enterManual();
         fixture.confirm();
+        flushResponse();
         DesktopCredentialLease lease = ReflectionHelpers.getField(owner.get(), "password");
         char[] owned = ReflectionHelpers.getField(lease, "password");
         owner.pause();
         assertTrue(java.util.Arrays.equals(owned, new char[owned.length]));
         assertThrows(IllegalStateException.class, lease::copy);
         owner.resume();
-        send("credential-accepted");
+        send("credential-accepted:" + attempt());
         assertEquals(NEEDS_UPDATE, fixture.vault.status(ARD));
     }
 
@@ -295,7 +331,8 @@ public class VncActivityTest {
         assertTrue(ports[1].getReceivedMessages().isEmpty());
         owner.restart().start().resume();
         assertEquals(1, ports[1].getReceivedMessages().size());
-        send("credential-accepted");
+        flushResponse();
+        send("credential-accepted:" + attempt());
         assertEquals(VALID, fixture.vault.status(ARD));
     }
 
@@ -348,7 +385,8 @@ public class VncActivityTest {
         EditText password = prompt().findViewWithTag("desktop_password");
         password.setText(marker);
         submit();
-        send("credential-rejected");
+        flushResponse();
+        send("credential-rejected:" + attempt());
         send("stop");
         send("copy:VNC-4-" + marker);
         assertFalse(clipboard.hasPrimaryClip());
@@ -378,5 +416,109 @@ public class VncActivityTest {
         owner = null;
         assertEquals(0,password.length());
         assertTrue(ports[0].isClosed());
+    }
+
+    @Test public void resultAfterPageTransferAloneCannotRejectEitherPassword() {
+        for (DesktopCredentialScope target : new DesktopCredentialScope[]{ARD, VNC}) {
+            open();
+            fixture.seed(target);
+            send(target == ARD ? "credential-request:ARD" : "credential-request:VNC");
+            fixture.confirm();
+            send("credential-rejected");
+            assertEquals(VALID,fixture.vault.status(target));
+            owner.close();
+            owner = null;
+        }
+    }
+
+    private void begin(DesktopCredentialScope target) {
+        open();
+        fixture.seed(target);
+        send(target == ARD ? "credential-request:ARD" : "credential-request:VNC");
+        fixture.confirm();
+    }
+
+    private static final class ProofOutput extends OutputStream {
+        final CountDownLatch blocked = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        final boolean blockFlush;
+        boolean fail;
+        ProofOutput(boolean blockFlush) { this.blockFlush = blockFlush; }
+        private void barrier() throws IOException {
+            blocked.countDown();
+            try {
+                if (!release.await(5, TimeUnit.SECONDS)) throw new IOException();
+            } catch (InterruptedException interrupted) { throw new IOException(); }
+            if (fail) throw new IOException();
+        }
+        @Override public void write(int data) throws IOException { if (!blockFlush) barrier(); }
+        @Override public void flush() throws IOException { if (blockFlush) barrier(); }
+    }
+
+    @Test public void nativeAcknowledgmentRequiresSuccessfulWriteAndFlushForBothSchemes() throws Exception {
+        for (DesktopCredentialScope target : new DesktopCredentialScope[]{ARD,VNC}) {
+            for (boolean flush : new boolean[]{false,true}) {
+                for (boolean failure : new boolean[]{false,true}) {
+                    begin(target);
+                    response();
+                    ProofOutput out = new ProofOutput(flush);
+                    out.fail = failure;
+                    VncActivity activity = owner.get();
+                    FutureTask<Boolean> task = new FutureTask<>(() -> {
+                        try { activity.writeNext(out); return true; }
+                        catch (IOException failed) { return false; }
+                    });
+                    new Thread(task).start();
+                    try {
+                        assertTrue(out.blocked.await(5,TimeUnit.SECONDS));
+                        shadowOf(android.os.Looper.getMainLooper()).idle();
+                        assertFalse(ports[1].getReceivedMessages().contains("auth-sent:" + attempt()));
+                        send("credential-rejected:" + attempt());
+                        assertEquals(VALID,fixture.vault.status(target));
+                    } finally { out.release.countDown(); }
+                    assertEquals(!failure,task.get(5,TimeUnit.SECONDS));
+                    shadowOf(android.os.Looper.getMainLooper()).idle();
+                    assertEquals(!failure,ports[1].getReceivedMessages().contains("auth-sent:" + attempt()));
+                    send("credential-rejected:00000000000000000000000000000000");
+                    assertEquals(VALID,fixture.vault.status(target));
+                    send("credential-rejected:" + attempt());
+                    assertEquals(failure ? VALID : NEEDS_UPDATE,fixture.vault.status(target));
+                    owner.close();
+                    owner = null;
+                }
+            }
+        }
+    }
+
+    @Test public void delayedChunkReadBeforeFlushKeepsItsOriginalGeneration() throws Exception {
+        for (DesktopCredentialScope target : new DesktopCredentialScope[]{ARD,VNC}) {
+            begin(target);
+            VncActivity activity = owner.get();
+            CountDownLatch queued = new CountDownLatch(1), resume = new CountDownLatch(1);
+            ReflectionHelpers.setField(activity,"window",new java.util.concurrent.Semaphore(8) {
+                @Override public void acquire() throws InterruptedException {
+                    queued.countDown();
+                    assertTrue(resume.await(5,TimeUnit.SECONDS));
+                    super.acquire();
+                }
+            });
+            FutureTask<Void> reader = new FutureTask<>(() -> {
+                activity.readFrames(new java.io.ByteArrayInputStream(new byte[]{0}), () -> {});
+                return null;
+            });
+            new Thread(reader).start();
+            try {
+                assertTrue(queued.await(5,TimeUnit.SECONDS));
+                flushResponse();
+            } finally { resume.countDown(); }
+            reader.get(5,TimeUnit.SECONDS);
+            activity.readFrames(new java.io.ByteArrayInputStream(new byte[]{0,0,1}), () -> {});
+            shadowOf(android.os.Looper.getMainLooper()).idle();
+            List<String> messages = ports[1].getReceivedMessages();
+            assertTrue(messages.contains("b:AA=="));
+            assertTrue(messages.contains("b:" + attempt() + ":AAAB"));
+            owner.close();
+            owner = null;
+        }
     }
 }

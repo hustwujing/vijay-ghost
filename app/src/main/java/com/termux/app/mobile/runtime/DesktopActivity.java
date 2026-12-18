@@ -31,8 +31,11 @@ import org.json.JSONObject;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 /** Receives only SDP from an existing SSH session. The viewer always comes from the APK. */
 public final class DesktopActivity extends Activity {
@@ -50,6 +53,7 @@ public final class DesktopActivity extends Activity {
     private boolean macAuthenticated;
     private boolean deviceEnrolled;
     private volatile Process ssh;
+    private volatile Diagnostic sshProblem;
     private volatile boolean closed;
     private WebView viewer;
     private DesktopProgress progress;
@@ -106,7 +110,7 @@ public final class DesktopActivity extends Activity {
     private void connect(ConnectionShortcut machine, boolean control) {
         String identity;
         DeviceSshKeyManager keys = new DeviceSshKeyManager(this);
-        boolean staged = false;
+        AtomicBoolean staged = new AtomicBoolean();
         try {
             synchronized (RelayConnectionLock.INSTANCE) {
                 if (closed) return;
@@ -119,7 +123,7 @@ public final class DesktopActivity extends Activity {
                     return;
                 }
                 keys.prepareForConnection();
-                staged = true;
+                staged.set(true);
             }
             File config = new File(TermuxConstants.TERMUX_HOME_DIR,
                 ".local/config/mobile-relay/targets/" + machine.getId() + ".conf");
@@ -129,38 +133,78 @@ public final class DesktopActivity extends Activity {
                 "-o", "StrictHostKeyChecking=yes", "-o", "ControlMaster=no", "target",
                 "echo VG-SSH && exec ~/.local/bin/vijay-desktop --" + "password-" + (control ? "control" : "view"));
             builder.environment().putAll(RuntimeProvisioner.termuxCommandEnvironment());
-            Process child = builder.redirectErrorStream(true).start();
+            Process child = builder.start();
             ssh = child;
             if (closed) { child.destroy(); return; }
-            try (InputStream input = child.getInputStream()) {
-                SignalReader reader = new SignalReader(input);
-                boolean challenged=false;
-                for (Signal signal; (signal = reader.next()) != null; ) {
-                    String line = signal.line;
-                    if (!challenged && line.startsWith("VG-CHALLENGE ")) {
-                        challenged=true;
-                        String challenge=line.substring("VG-CHALLENGE ".length());
-                        ui.post(() -> verifyPassword(identity, challenge, control));
-                        continue;
-                    }
-                    if (staged && "VG-SSH".equals(line)) {
-                        keys.clearStagedPrivateKey();
-                        staged=false;
-                    }
-                    if (handleMacLine(signal, control)) return;
-                }
-            }
+            if (readServer(child, identity, control, () -> {
+                keys.clearStagedPrivateKey();
+                staged.set(false);
+            })) return;
         } catch (Exception unavailable) {
             // Never display SSH diagnostics or the remote SDP in the UI.
         } finally {
-            if(staged)keys.clearStagedPrivateKey();
+            if (staged.get()) keys.clearStagedPrivateKey();
         }
         ui.post(() -> {
             if (viewer != null) fail("ENDED", "Mac 已结束共享，请在手机上重新连接。");
+            else if (sshProblem == Diagnostic.HOST) fail(Failure.HOST_KEY_REJECTED);
+            else if (sshProblem == Diagnostic.KEY) fail("KEY", "Mac 尚未接受此手机的登录密钥。请在终端登录一次并完成公钥授权。");
             else if (progress.current == Step.SSH) fail(Failure.SSH_UNAVAILABLE);
             else fail("SESSION", waitingForChallenge ? "Mac 未完成验证准备，请检查钥匙串授权后再试。"
                 : "共享会话意外结束，请检查 Mac 后重试。");
         });
+    }
+
+    enum Diagnostic { HOST, KEY }
+
+    static Diagnostic diagnostic(String line) {
+        if (line.contains("Host key verification failed") ||
+                line.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")) return Diagnostic.HOST;
+        if (line.contains("Permission denied (")) return Diagnostic.KEY;
+        return null;
+    }
+
+    private void drainDiagnostics(InputStream input) {
+        try (InputStream err = input) {
+            // Bound arbitrary stderr lines and never post raw diagnostics to the UI.
+            byte[] chunk = new byte[4096];
+            StringBuilder line = new StringBuilder();
+            for (int n; (n = err.read(chunk)) >= 0;) {
+                for (int i = 0; i < n; i++) {
+                    if (chunk[i] == '\n') {
+                        if (sshProblem == null) sshProblem = diagnostic(line.toString());
+                        line.setLength(0);
+                    } else if (line.length() < 4096) line.append((char)chunk[i]);
+                }
+            }
+            if (sshProblem == null) sshProblem = diagnostic(line.toString());
+        } catch (IOException ignored) { }
+    }
+
+    boolean readServer(Process child, String identity, boolean control, Runnable connected) throws Exception {
+        FutureTask<Void> diagnostics = new FutureTask<>(() -> drainDiagnostics(child.getErrorStream()), null);
+        new Thread(diagnostics, "desktop-ssh-diagnostics").start();
+        try (InputStream input = child.getInputStream()) {
+            SignalReader reader = new SignalReader(input);
+            boolean challenged = false, staged = true;
+            for (Signal signal; (signal = reader.next()) != null; ) {
+                String line = signal.line;
+                if (!challenged && line.startsWith("VG-CHALLENGE ")) {
+                    challenged = true;
+                    String challenge = line.substring("VG-CHALLENGE ".length());
+                    ui.post(() -> verifyPassword(identity, challenge, control));
+                    continue;
+                }
+                if (staged && "VG-SSH".equals(line)) {
+                    connected.run();
+                    staged = false;
+                }
+                if (handleMacLine(signal, control)) return true;
+            }
+        }
+        try { diagnostics.get(1, TimeUnit.SECONDS); }
+        catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException ignored) { }
+        return false;
     }
 
     /** Dispatch a signaling record. True stops the SSH read loop after a terminal response. */
@@ -211,17 +255,7 @@ public final class DesktopActivity extends Activity {
                     runOnUiThread(() -> advance(Step.AUTH));
                     return false;
                 }
-                // Malformed protocol records must not trigger the SSH diagnostic heuristics.
-                if (line.startsWith("VG-") || line.startsWith("ERROR ")) return handleLegacyMacLine(line, submitted != null);
-                if (line.contains("Host key verification failed") || line.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")) {
-                    runOnUiThread(() -> fail(Failure.HOST_KEY_REJECTED));
-                    return true;
-                }
-                if (line.contains("Permission denied (")) {
-                    runOnUiThread(() -> fail("KEY", "Mac 尚未接受此手机的登录密钥。请在终端登录一次并完成公钥授权。"));
-                    return true;
-                }
-                return false;
+                return handleLegacyMacLine(line, submitted != null);
         }
     }
 
@@ -510,6 +544,15 @@ public final class DesktopActivity extends Activity {
             viewer.stopLoading();
             viewer.destroy();
         }
+    }
+
+    @Override protected void onPause() {
+        // A legacy offer can start media without the typed authentication status.
+        if (!closed && viewer == null && (!macAuthenticated || password != null)) {
+            progress.setVisibility(View.VISIBLE);
+            fail("CANCELLED", "已取消密码验证，请重新连接。");
+        }
+        super.onPause();
     }
 
     @Override public void finish() {

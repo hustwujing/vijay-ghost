@@ -54,7 +54,7 @@ public final class DesktopCredentialController implements AutoCloseable {
     private DesktopCredentialLease active;
     private Callback pending;
     private boolean save, entered;
-    private boolean closed;
+    private volatile boolean closed;
 
     public DesktopCredentialController(Activity owner, Consumer<Failure> writeFailure) {
         this(owner, new DesktopCredentialRepository(owner), new DesktopCredentialUnlock(), IO, writeFailure);
@@ -82,6 +82,7 @@ public final class DesktopCredentialController implements AutoCloseable {
         scope = target;
         pending = callback;
         io.execute(() -> {
+            if (closed) return;
             DesktopCredentialRepository.Snapshot state;
             try {
                 state = vault.snapshot(target);
@@ -141,6 +142,7 @@ public final class DesktopCredentialController implements AutoCloseable {
     private void open(String id, DesktopCredentialUnlock.Session session) {
         if (active != null) { deliver(active); return; }
         io.execute(() -> {
+            if (closed) return;
             DesktopCredentialLease lease;
             try {
                 lease = vault.open(owner, id, scope, session, snapshot);
@@ -153,6 +155,12 @@ public final class DesktopCredentialController implements AutoCloseable {
                 Failure failure = classify(problem);
                 owner.runOnUiThread(() -> fail(failure));
                 return;
+            }
+            // Give close() ownership before posting. A paused Activity must not have
+            // to drain the UI queue before it can zero a decrypted password.
+            synchronized (this) {
+                if (closed) { lease.close(); return; }
+                active = lease;
             }
             owner.runOnUiThread(() -> deliver(lease));
         });
@@ -167,6 +175,10 @@ public final class DesktopCredentialController implements AutoCloseable {
 
     private void deliver(DesktopCredentialLease lease) {
         if (!waiting()) { lease.close(); return; }
+        if (!vault.currentGeneration(scope, snapshot)) {
+            fail(Failure.CANCELLED);
+            return;
+        }
         active = lease;
         Callback callback = pending;
         pending = null;
@@ -233,7 +245,7 @@ public final class DesktopCredentialController implements AutoCloseable {
         return gate.awaitingDeviceCredential();
     }
 
-    @Override public void close() {
+    @Override public synchronized void close() {
         if (closed) return;
         closed = true;
         pending = null;

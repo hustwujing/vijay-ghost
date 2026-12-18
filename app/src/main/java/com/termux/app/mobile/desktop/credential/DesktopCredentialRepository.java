@@ -19,11 +19,15 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLongArray;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 import static com.termux.app.mobile.desktop.credential.DesktopCredentialStatus.*;
 import static com.termux.app.mobile.desktop.credential.DesktopCredentialType.*;
 
-/** Synchronous. All instances share the same preference file and transaction lock. */
+/** All instances share the same preference file and transaction lock. */
 public final class DesktopCredentialRepository {
     private static final TransactionGuard PROCESS_GUARD = new TransactionGuard();
 
@@ -32,7 +36,8 @@ public final class DesktopCredentialRepository {
         private Map<String, String> pendingRestore;
         private final Map<DesktopCredentialType, Outage> outages = new EnumMap<>(DesktopCredentialType.class);
         private final Set<DesktopCredentialType> resetting = EnumSet.noneOf(DesktopCredentialType.class);
-        private final long[] generations = new long[DesktopCredentialType.values().length];
+        private final Map<String, Long> slotGenerations = new ConcurrentHashMap<>();
+        private final AtomicLongArray generations = new AtomicLongArray(DesktopCredentialType.values().length);
     }
 
     interface Persistence {
@@ -155,7 +160,7 @@ public final class DesktopCredentialRepository {
             String key = shared(type);
             guard.outages.remove(type);
             guard.resetting.add(type);
-            guard.generations[type.ordinal()]++;
+            guard.generations.incrementAndGet(type.ordinal());
             try {
                 if (!tryCommit(Collections.singletonMap(key, "RESETTING"))) return false;
                 Map<String, String> changes = new HashMap<>();
@@ -196,11 +201,12 @@ public final class DesktopCredentialRepository {
     // storage key, and a late protocol result must not replace or stale another attempt.
     static final class Snapshot {
         final DesktopCredentialStatus status;
-        private final long generation;
+        private final long generation, slotGeneration;
         private final String value;
         private final String ciphertext;
 
-        Snapshot(String value, Record record, long generation) {
+        Snapshot(String value, Record record, long generation, long slotGeneration) {
+            this.slotGeneration = slotGeneration;
             this.generation = generation;
             this.value = value;
             status = record == null ? MISSING : record.status;
@@ -212,12 +218,19 @@ public final class DesktopCredentialRepository {
         synchronized (guard) {
             if (recoveryRequired()) return null;
             String value = persistence.get(scope.storageKey());
-            return new Snapshot(value, read(scope), guard.generations[scope.type().ordinal()]);
+            return new Snapshot(value, read(scope), guard.generations.get(scope.type().ordinal()),
+                guard.slotGenerations.getOrDefault(scope.generationKey(), 0L));
         }
     }
 
+    // UI delivery must be able to observe revocation without waiting for vault I/O.
+    boolean currentGeneration(DesktopCredentialScope scope, Snapshot snapshot) {
+        return snapshot.generation == guard.generations.get(scope.type().ordinal()) &&
+            snapshot.slotGeneration == guard.slotGenerations.getOrDefault(scope.generationKey(), 0L);
+    }
+
     private boolean matches(DesktopCredentialScope scope, Snapshot snapshot) {
-        return snapshot == null || (snapshot.generation == guard.generations[scope.type().ordinal()] &&
+        return snapshot == null || (currentGeneration(scope, snapshot) &&
             java.util.Objects.equals(snapshot.value, persistence.get(scope.storageKey())));
     }
 
@@ -301,8 +314,53 @@ public final class DesktopCredentialRepository {
         }
     }
 
+    /** A device identity reset must never leave credentials eligible for automatic reuse. */
+    public void resetDeviceKeyAsync(Runnable reset, Consumer<Boolean> done) {
+        DesktopCredentialController.IO.execute(() -> done.accept(resetDeviceKey(reset)));
+    }
+
+    boolean resetDeviceKey(Runnable reset) {
+        synchronized (guard) {
+            try {
+                if (!recover()) return false;
+                Map<String, String> changes = new HashMap<>();
+                for (DesktopCredentialType type : DesktopCredentialType.values()) {
+                    guard.generations.incrementAndGet(type.ordinal());
+                    if (blocked(type)) continue;
+                    for (String slot : storedSlots(type)) {
+                        String value = persistence.get(slot);
+                        if (value == null) continue;
+                        String[] parts = value.split(":", 4);
+                        if (parts.length == 3 && parts[0].matches("[0-9a-f]{64}") &&
+                            VALID.name().equals(parts[1]) && !parts[2].isEmpty() &&
+                            !parts[0].equals(persistence.get(damaged(slot)))) {
+                            changes.put(slot, parts[0] + ":" + NEEDS_UPDATE.name() + ":" + parts[2]);
+                        }
+                    }
+                }
+                if (!commit(changes)) return false;
+                // Keep the durable invalidation even if deleting the SSH key fails.
+                reset.run();
+                return true;
+            } catch (RuntimeException unavailable) {
+                return false;
+            }
+        }
+    }
+
+    private void invalidate(String key) {
+        guard.slotGenerations.merge(key, 1L, Long::sum);
+    }
+
+    private void invalidateMac(ConnectionShortcut old) {
+        for (MacAuth auth : MacAuth.values()) {
+            invalidate(DesktopCredentialScope.from(old, MAC_LOGIN, auth).generationKey());
+        }
+    }
+
     public boolean delete(DesktopCredentialScope scope) {
         synchronized (guard) {
+            invalidate(scope.generationKey());
             DesktopCredentialStatus state = status(scope);
             return state == MISSING || (state != RECOVERY_REQUIRED && clear(scope.storageKey()));
         }
@@ -331,10 +389,16 @@ public final class DesktopCredentialRepository {
     // can become protected between the check and healthy post-commit cleanup.
     boolean commitEdit(ConnectionShortcutRepository machines, ConnectionShortcut old,
                        ConnectionShortcut updated) {
+        return commitEdit(machines, old, updated, () -> true);
+    }
+
+    boolean commitEdit(ConnectionShortcutRepository machines, ConnectionShortcut old,
+                       ConnectionShortcut updated, BooleanSupplier active) {
         synchronized (guard) {
             if (old != null && (!machines.list().contains(old) || !protectedChanges(old, updated).isEmpty())) {
                 throw new IllegalStateException("Machine or credential changed");
             }
+            if (!active.getAsBoolean()) return false;
             machines.saveAndSelect(updated);
             return old == null || onShortcutChanged(old, updated);
         }
@@ -384,7 +448,12 @@ public final class DesktopCredentialRepository {
             !old.getId().equals(updated.getId()) || !old.getHost().equals(updated.getHost())) {
             return onShortcutDeleted(old);
         }
-        if (oldAuth != updatedAuth) return delete(DesktopCredentialScope.from(old, MAC_LOGIN, oldAuth));
+        if (oldAuth != updatedAuth) {
+            synchronized (guard) {
+                invalidate(DesktopCredentialScope.from(old, MAC_LOGIN, updatedAuth).generationKey());
+                return delete(DesktopCredentialScope.from(old, MAC_LOGIN, oldAuth));
+            }
+        }
         // Editing the SSH account invalidates only a matching ARD account. An
         // independent password may occupy the same slot even if auth is unknown.
         return old.getUser().equals(updated.getUser()) ||
@@ -396,6 +465,8 @@ public final class DesktopCredentialRepository {
         Map<String, String> changes = new HashMap<>();
         synchronized (guard) {
             if (!protectedChanges(old, null).isEmpty()) return false;
+            invalidate(DesktopCredentialScope.storageKey(old.getId(), WEBRTC));
+            invalidateMac(old);
             for (DesktopCredentialType type : DesktopCredentialType.values()) {
                 if (!blocked(type)) remove(changes, DesktopCredentialScope.storageKey(old.getId(), type));
             }

@@ -146,7 +146,7 @@ public class DesktopActivityTest {
         return fixture;
     }
 
-    private static final class ProofPipe extends Process {
+    private static class ProofPipe extends Process {
         final CountDownLatch writing = new CountDownLatch(1);
         final CountDownLatch flushing = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
@@ -700,5 +700,129 @@ public class DesktopActivityTest {
             ViewGroup group = (ViewGroup) view;
             for (int i = 0; i < group.getChildCount(); i++) collectTextViews(group.getChildAt(i), result);
         }
+    }
+
+    private ActivityController<DesktopActivity> startPrompt() {
+        Context context = RuntimeEnvironment.getApplication();
+        new ConnectionShortcutRepository(context).save(new ConnectionShortcut("office","Office","host","tester"));
+        return Robolectric.buildActivity(DesktopActivity.class,
+            new Intent(context, DesktopActivity.class).putExtra("shortcut","office")).setup();
+    }
+
+    @Test public void pauseBeforeDeliveryCannotOpenAPromptOnResume() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        java.util.concurrent.Executor io = ReflectionHelpers.getStaticField(DesktopCredentialController.class, "IO");
+        io.execute(() -> {
+            try { release.await(5, TimeUnit.SECONDS); }
+            catch (InterruptedException ex) { Thread.currentThread().interrupt(); }
+        });
+        try (ActivityController<DesktopActivity> owner = startPrompt()) {
+            owner.pause();
+            release.countDown();
+            CredentialFixture.awaitVault();
+            owner.resume();
+            DesktopCredentialPrompt prompt = ReflectionHelpers.getField(owner.get(), "prompt");
+            assertTrue(ReflectionHelpers.getField(prompt,"dialog") == null);
+            assertTrue((boolean) ReflectionHelpers.getField(owner.get(),"closed"));
+        } finally { release.countDown(); }
+    }
+
+    @Test public void pauseDuringEntryDismissesAndWipesEditor() {
+        try (ActivityController<DesktopActivity> owner = startPrompt()) {
+            CredentialFixture.awaitVault();
+            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            EditText input = dialog.getWindow().getDecorView().findViewWithTag("desktop_password");
+            input.append("sample");
+            owner.pause();
+            assertFalse(dialog.isShowing());
+            input.onTextContextMenuItem(android.R.id.undo);
+            assertEquals(0, input.length());
+        }
+    }
+
+    @Test public void pauseRevokesProofBeforeQueuedSuccessOrRejection() throws Exception {
+        for (boolean reject : new boolean[]{false,true}) {
+            try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
+                CredentialFixture fixture = afterProof(owner.get(), reject);
+                DesktopCredentialLease lease = ReflectionHelpers.getField(owner.get(), "password");
+                char[] owned = ReflectionHelpers.getField(lease, "password");
+                queueResult(owner.get(), reject);
+                owner.pause();
+                assertThrows(IllegalStateException.class, lease::copy);
+                assertTrue(java.util.Arrays.equals(owned, new char[owned.length]));
+                shadowOf(Looper.getMainLooper()).idle();
+                assertEquals(reject ? VALID : MISSING, fixture.vault.status(WEB));
+                fixture.vault.delete(WEB);
+            }
+        }
+    }
+
+    @Test public void pausePreservesAuthenticatedSessionAndLiveViewer() throws Exception {
+        try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
+            DesktopActivity activity = owner.get();
+            afterProof(activity, false);
+            macLine(activity, resultLine(false));
+            owner.pause().resume();
+            assertFalse((boolean)ReflectionHelpers.getField(activity,"closed"));
+            macLine(activity,"VG1 " + offer(false));
+            ReflectionHelpers.setField(activity,"answered",true);
+            assertTrue((boolean)ReflectionHelpers.callInstanceMethod(activity,"handleMessage",
+                ReflectionHelpers.ClassParameter.from(String.class,"{\"type\":\"playing\"}")));
+            WebView viewer = ReflectionHelpers.getField(activity,"viewer");
+            owner.pause().resume();
+            assertFalse((boolean)ReflectionHelpers.getField(activity,"closed"));
+            assertNotNull(viewer.getParent());
+        }
+    }
+
+    @Test public void onlyStdoutCanDecideAProofAndStderrIsDrainedIndependently() throws Exception {
+        for (boolean reject : new boolean[]{false,true}) {
+            try (ActivityController<DesktopActivity> owner = openDesktop(false)) {
+                DesktopActivity activity = owner.get();
+                CredentialFixture fixture = afterProof(activity,reject);
+                CountDownLatch drained = new CountDownLatch(1);
+                byte[] spoof = (resultLine(reject) + "\nVG-CHALLENGE invalid\n").getBytes(StandardCharsets.UTF_8);
+                Process child = new ProofPipe() {
+                    @Override public InputStream getErrorStream() {
+                        return new ByteArrayInputStream(spoof) {
+                            @Override public void close() { drained.countDown(); }
+                        };
+                    }
+                    @Override public InputStream getInputStream() {
+                        return new ByteArrayInputStream(new byte[0]) {
+                            @Override public synchronized int read(byte[] b,int off,int len) {
+                                try { assertTrue(drained.await(5,TimeUnit.SECONDS)); }
+                                catch (InterruptedException failed) { throw new AssertionError(failed); }
+                                return -1;
+                            }
+                        };
+                    }
+                };
+                activity.readServer(child,"test",false,() -> {});
+                shadowOf(Looper.getMainLooper()).idle();
+                assertEquals(reject ? VALID : MISSING,fixture.vault.status(WEB));
+                assertFalse((boolean)ReflectionHelpers.getField(activity,"closed"));
+                Process real = new ProofPipe() {
+                    @Override public InputStream getErrorStream() {
+                        return new ByteArrayInputStream((resultLine(!reject) + "\n").getBytes(StandardCharsets.UTF_8));
+                    }
+                    @Override public InputStream getInputStream() {
+                        return new ByteArrayInputStream((resultLine(reject) + "\n").getBytes(StandardCharsets.UTF_8));
+                    }
+                };
+                activity.readServer(real,"test",false,() -> {});
+                shadowOf(Looper.getMainLooper()).idle();
+                assertEquals(reject ? NEEDS_UPDATE : VALID,fixture.vault.status(WEB));
+                fixture.vault.delete(WEB);
+            }
+        }
+    }
+
+    @Test public void onlyAllowlistedSshDiagnosticsMapToFailures() {
+        assertNull(DesktopActivity.diagnostic(resultLine(true)));
+        assertNull(DesktopActivity.diagnostic(resultLine(false)));
+        assertNull(DesktopActivity.diagnostic("unrecognized diagnostic"));
+        assertEquals(DesktopActivity.Diagnostic.KEY,DesktopActivity.diagnostic("Permission denied (publickey)."));
+        assertEquals(DesktopActivity.Diagnostic.HOST,DesktopActivity.diagnostic("Host key verification failed."));
     }
 }

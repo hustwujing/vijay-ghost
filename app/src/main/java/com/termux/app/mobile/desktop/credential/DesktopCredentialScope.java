@@ -15,6 +15,7 @@ public final class DesktopCredentialScope {
 
     private final DesktopCredentialType type;
     private final String key;
+    private final boolean independent;
     private final String id;
 
     public DesktopCredentialScope(String shortcutId, String host, String user, DesktopCredentialType type) {
@@ -31,6 +32,7 @@ public final class DesktopCredentialScope {
             throw new IllegalArgumentException("Invalid desktop credential scope");
         }
         this.type = type;
+        independent = type == MAC_LOGIN && auth == MacAuth.VNC;
         key = storageKey(shortcutId, type);
         if (type != MAC_LOGIN) id = digest(key, host);
         else if (auth == MacAuth.VNC) id = digest(key, host, auth.name());
@@ -51,6 +53,9 @@ public final class DesktopCredentialScope {
     public String id() { return id; }
 
     String storageKey() { return key; }
+
+    // The two Mac auth schemes share storage but only ARD depends on the SSH user.
+    String generationKey() { return independent ? key + ".VNC" : key; }
 
     static String prefix(DesktopCredentialType type) {
         return "slot." + type.name() + ".";

@@ -66,6 +66,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
     private OnboardingStateRepository stateRepository;
     private ConnectionShortcutRepository shortcutRepository;
     private DesktopCredentialRepository desktopVault;
+    private DesktopCredentialEdit pendingEdit;
     private final DesktopCredentialUnlock editGate = new DesktopCredentialUnlock();
     private TextView statusView;
     private LinearLayout machineList;
@@ -223,6 +224,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
 
     @Override protected void onPause() {
         homeResumed=false;
+        if (pendingEdit != null) pendingEdit.pause();
         homeTotpCard.stop();
         ((TunnelStatusView) findViewById(R.id.mr_tunnel)).stop();
         connectionOperation.detach();
@@ -230,6 +232,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
     }
 
     @Override protected void onDestroy() {
+        cancelEdit();
         editGate.close();
         if (!isChangingConfigurations()) connectionOperation.abandon();
         super.onDestroy();
@@ -332,7 +335,13 @@ public final class MobileRelayActivity extends AppCompatActivity {
         startActivity(intent);
     }
 
+    private void cancelEdit() {
+        if (pendingEdit != null) pendingEdit.cancel();
+        pendingEdit = null;
+    }
+
     private void showShortcutDialog(ConnectionShortcut existing) {
+        cancelEdit();
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
         int padding = (int) (20 * getResources().getDisplayMetrics().density);
@@ -355,24 +364,37 @@ public final class MobileRelayActivity extends AppCompatActivity {
         RelayUi.label(form, "地址", host);
         TextView userLabel = RelayUi.text(this, "登录账号", 13, R.color.mr_secondary, true);
         RelayUi.space(form, 16);form.addView(userLabel);form.addView(user);
-        type.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                boolean bastion = position == 0;
-                host.setHint(bastion ? R.string.mobile_relay_shortcut_bastion :
-                    R.string.mobile_relay_shortcut_host);
-                user.setVisibility(bastion ? View.GONE : View.VISIBLE);
-                userLabel.setVisibility(bastion ? View.GONE : View.VISIBLE);
-                if (bastion) user.setText("");
-            }
-            @Override public void onNothingSelected(AdapterView<?> parent) { }
-        });
-        type.setSelection(existing != null && existing.getType() == ConnectionShortcut.Type.SSH ? 1 : 0);
         AlertDialog dialog = new AlertDialog.Builder(this)
             .setTitle(existing == null ? "添加机器" : "编辑机器")
             .setView(form)
             .setNegativeButton(R.string.mobile_relay_cancel, null)
             .setPositiveButton(R.string.mobile_relay_shortcut_save, null).create();
+        Runnable formChanged = () -> {
+            if (pendingEdit != null && pendingEdit.owns(dialog)) cancelEdit();
+        };
+        android.text.TextWatcher changed = new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { formChanged.run(); }
+            @Override public void afterTextChanged(android.text.Editable s) {}
+        };
+        for (EditText input : new EditText[]{name, host, user}) input.addTextChangedListener(changed);
+        type.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            private int previous = existing != null && existing.getType() == ConnectionShortcut.Type.SSH ? 1 : 0;
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (position != previous) formChanged.run();
+                previous = position;
+                boolean bastion = position == 0;
+                host.setHint(bastion ? R.string.mobile_relay_shortcut_bastion :
+                    R.string.mobile_relay_shortcut_host);
+                user.setVisibility(bastion ? View.GONE : View.VISIBLE);
+                userLabel.setVisibility(bastion ? View.GONE : View.VISIBLE);
+                if (bastion && user.length() > 0) user.setText("");
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) { }
+        });
+        type.setSelection(existing != null && existing.getType() == ConnectionShortcut.Type.SSH ? 1 : 0);
         RelayUi.sheet(dialog);
+        dialog.setOnDismissListener(ignored -> formChanged.run());
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
                 try {
                     String id = existing == null ? UUID.randomUUID().toString() : existing.getId();
@@ -380,8 +402,10 @@ public final class MobileRelayActivity extends AppCompatActivity {
                         ConnectionShortcut.Type.BASTION : ConnectionShortcut.Type.SSH;
                     ConnectionShortcut shortcut = new ConnectionShortcut(id, name.getText().toString(),
                         shortcutType, host.getText().toString(), user.getText().toString());
-                    new DesktopCredentialEdit(this, editGate, desktopVault, shortcutRepository, dialog, this::renderShortcuts)
-                        .save(existing, shortcut);
+                    cancelEdit();
+                    pendingEdit = new DesktopCredentialEdit(this, editGate, desktopVault, shortcutRepository,
+                        dialog, this::renderShortcuts);
+                    pendingEdit.save(existing, shortcut);
                 } catch (IllegalArgumentException invalid) {
                     host.setError("请检查名称、地址和登录账号");
                 }
@@ -557,8 +581,12 @@ public final class MobileRelayActivity extends AppCompatActivity {
             .setMessage(R.string.mobile_relay_device_key_recovery_message)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.mobile_relay_device_key_reset, (dialog, which) -> {
-                new DeviceSshKeyManager(this).resetAfterConfirmation();
-                statusView.setText(R.string.mobile_relay_device_key_reset_done);
+                desktopVault.resetDeviceKeyAsync(
+                    () -> new DeviceSshKeyManager(getApplicationContext()).resetAfterConfirmation(),
+                    success -> runOnUiThread(() -> {
+                        if (!isFinishing() && !isDestroyed()) statusView.setText(success
+                            ? R.string.mobile_relay_device_key_reset_done : R.string.mobile_relay_device_key_reset_failed);
+                    }));
             })
             .show();
     }

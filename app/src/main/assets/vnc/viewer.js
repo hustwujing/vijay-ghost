@@ -26,7 +26,7 @@ const errors = {
   QUEUE:'当前网络传输过慢，请重新连接。',
   TIMEOUT:'等待响应超时，请检查网络和 Mac 共享状态。'
 };
-let scheme, provided=false, submitted=false;
+let scheme, attempt, provided=false, submitted=false, acknowledged=false;
 function clearCredentials(){
   if(!rfb)return;
   const credentials=rfb._rfbCredentials;
@@ -59,6 +59,8 @@ stage(0,'正在检查 Relay 通道…');
 function stop(code) {
   if(ended)return;
   ended=true;
+  attempt=null;
+  submitted=acknowledged=false;
   clearCredentials();
   resetEcho();
   $('tools').hidden=true;
@@ -108,8 +110,8 @@ window.addEventListener('message',async event=>{
         // RFB 3.3 allows the server to pick the scheme.
         if(![2,30].includes(this._rfbAuthScheme)){stop('SCHEME');return false}
         if(ended)return false;
-        // noVNC 1.7 writes and flushes the response immediately before
-        // transitioning to SecurityResult, including the async ARD path.
+        // noVNC 1.7 emits one response via socket.send immediately before
+        // SecurityResult. The native SSH writer separately acknowledges it.
         if(this.ardPending){
           // A deferred sendCredentials resume can run after the last challenge
           // fragment has already started encryption. Only queued data is early.
@@ -120,11 +122,10 @@ window.addEventListener('message',async event=>{
         if(this._rfbInitState==='SecurityResult'){
           clearCredentials();
           // Even a single queued byte predates the response we just sent.
-          if(!provided || !this._sock.rQwait('premature security result',1)){
+          if(!submitted || !this._sock.rQwait('premature security result',1)){
             stop('PROTOCOL');
             return false;
           }
-          submitted=true;
         }
         return result;
       }
@@ -132,16 +133,16 @@ window.addEventListener('message',async event=>{
         // securityfailure can also mean pre-auth negotiation failed. Only a
         // complete SecurityResult after we sent a response can update the vault.
         if(ended || this._sock.rQwait('security result',4))return false;
-        if(!submitted){stop('PROTOCOL');return false}
-        submitted=false;
+        if(!submitted || !acknowledged){stop('PROTOCOL');return false}
+        submitted=acknowledged=false;
         const status=new DataView(this._sock.rQpeekBytes(4).buffer).getUint32(0);
         clearCredentials();
         if(status===0){
-          port.postMessage('credential-accepted');
+          port.postMessage('credential-accepted:'+attempt);
           stage(4,'密码已通过，等待首帧…');
           return super._handleSecurityResult();
         }
-        if(status===1)port.postMessage('credential-rejected');
+        if(status===1)port.postMessage('credential-rejected:'+attempt);
         stop(status===1?'AUTH':'PROTOCOL');
         return false;
       }
@@ -167,7 +168,11 @@ window.addEventListener('message',async event=>{
         if(ended)return;
         let str='';
         for(let i=0;i<bytes.length;i+=8192)str+=String.fromCharCode(...bytes.subarray(i,i+8192));
-        port.postMessage('b:'+btoa(str));
+        if(rfb?._rfbInitState==='Authentication' && provided){
+          if(!attempt || submitted){stop('PROTOCOL');return}
+          submitted=true;
+          port.postMessage('auth-response:'+attempt+':'+btoa(str));
+        }else port.postMessage('b:'+btoa(str));
       },
       close(){
         this.readyState='closed';
@@ -193,9 +198,11 @@ window.addEventListener('message',async event=>{
       if(ended)return;
       if(data==='dispose'){stop('CLOSED');return}
       if(data.startsWith('credential:')){
-        const prefix='credential:'+scheme+':';
+        const header='credential:'+scheme+':';
+        attempt=data.slice(header.length,header.length+32);
+        const prefix=header+attempt+':';
         if(!scheme || provided || rfb._rfbInitState!=='Authentication' ||
-           !data.startsWith(prefix)){stop('PROTOCOL');return}
+           !/^[0-9a-f]{32}$/.test(attempt) || !data.startsWith(prefix)){stop('PROTOCOL');return}
         const split=scheme==='ARD'?data.indexOf('\n',prefix.length):prefix.length-1;
         if((scheme==='ARD' && split<=prefix.length) || split+1>=data.length){stop('PROTOCOL');return}
         provided=true;
@@ -208,12 +215,24 @@ window.addEventListener('message',async event=>{
         finally{data=''}
         return;
       }
+      if(data.startsWith('auth-sent:')){
+        if(!submitted || acknowledged || data!=='auth-sent:'+attempt){stop('PROTOCOL');return}
+        acknowledged=true;
+        return;
+      }
       if(data==='relay')stage(1,'正在通过 SSH 访问这台 Mac 的屏幕共享…');
       if(data==='server')stage(2,'已收到 Mac 的响应，正在协商 VNC 协议…');
       if(data.startsWith('error:'))stop(data.slice(6));
       if(data.startsWith('b:')){
         try{
-          const str=atob(data.slice(2));
+          // Reject even one early byte. A native batch read before the SSH flush
+          // stays untagged even if its WebMessage arrives after the acknowledgment.
+          const separator=data.indexOf(':',2);
+          if((submitted && (!acknowledged || separator<0)) ||
+             (separator>=0 && data.slice(2,separator)!==attempt)){
+            stop('PROTOCOL');return;
+          }
+          const str=atob(data.slice(separator<0?2:separator+1));
           const bytes=new Uint8Array(str.length);
           for(let i=0;i<str.length;i++)bytes[i]=str.charCodeAt(i);
           socket.onmessage({data:bytes.buffer});
