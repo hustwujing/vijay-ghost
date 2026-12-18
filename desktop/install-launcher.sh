@@ -11,7 +11,17 @@ fi
 {
     echo '#!/bin/bash'
     echo '# Vijay Ghost Desktop launcher'
-    echo 'case "$1" in --password-control) set -- --control --password;; --password-view) set -- --view --password;; --view|--control|--demo) set -- "$1";; *) exit 2;; esac'
+    cat <<'LAUNCHER'
+[[ $# == 1 ]] || exit 2
+case "$1" in
+    --probe-control) set -- --probe --control;;
+    --probe-view) set -- --probe --view;;
+    --password-control) set -- --control --password;;
+    --password-view) set -- --view --password;;
+    --view|--control|--demo) set -- "$1";;
+    *) exit 2;;
+esac
+LAUNCHER
     printf 'exec %q run --offline --python 3.12 %q --stdio "$@"\n' "$uv" "$PWD/share.py"
 } > "$target"
 chmod 700 "$target"

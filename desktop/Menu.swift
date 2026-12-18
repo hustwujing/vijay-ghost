@@ -55,6 +55,11 @@ import UserNotifications
     }
 
     static func main() {
+        if CommandLine.arguments.contains("--desktop-probe") {
+            signal(SIGPIPE, SIG_IGN)
+            DesktopProbeDelegate.run(arguments: CommandLine.arguments)
+            return
+        }
         if CommandLine.arguments.contains("--permission-probe") { exit(Permissions.current().code) }
         signal(SIGPIPE, SIG_IGN)
         let app = NSApplication.shared
@@ -581,9 +586,13 @@ import UserNotifications
     @objc private func quit() { disconnect(); NSApp.terminate(nil) }
 
     func application(_ application: NSApplication, open urls: [URL]) {
+        if urls.contains(where: { $0.lastPathComponent.hasPrefix("probe-") }) {
+            DispatchQueue.global().async { DesktopProbe.respond(urls, expected: nil) }
+            return
+        }
         for url in urls {
-            guard let socket = Self.channel(for:url) else { continue }
-            let command = url.deletingPathExtension().lastPathComponent
+            guard let channel = DesktopChannel(url, probe: false), let socket = channel.connectSocket() else { continue }
+            let command = channel.command
             guard command.hasPrefix("password-") else {
                 try? socket.write(contentsOf:Data("ERROR version\n".utf8))
                 try? socket.close()
@@ -598,31 +607,6 @@ import UserNotifications
             sessions.add(peer)
             Task { await self.run(peer) }
         }
-    }
-
-    // The document is just a marker in a private, per-session temp directory.
-    private static func channel(for url:URL) -> FileHandle? {
-        let file = url.resolvingSymlinksInPath()
-        let folder = file.deletingLastPathComponent()
-        guard file.isFileURL, file.pathExtension == "vgsession",
-              ["app-view","app-control","web-view","web-control","password-view","password-control"].contains(file.deletingPathExtension().lastPathComponent),
-              ["/tmp", "/private/tmp"].contains(folder.deletingLastPathComponent().path),
-              let attr = try? FileManager.default.attributesOfItem(atPath:folder.path),
-              (attr[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
-              (attr[.posixPermissions] as? NSNumber)?.intValue == 0o700 else { return nil }
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        let path = folder.appendingPathComponent("screen.sock").path.utf8CString
-        guard path.count <= MemoryLayout.size(ofValue: address.sun_path) else { return nil }
-        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from:path.map { UInt8(bitPattern:$0) }) }
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return nil }
-        let size = socklen_t(MemoryLayout<sockaddr_un>.size)
-        let result = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to:sockaddr.self, capacity:1) { connect(fd,$0,size) }
-        }
-        guard result == 0 else { close(fd); return nil }
-        return FileHandle(fileDescriptor:fd, closeOnDealloc:true)
     }
 
     private func run(_ peer: DesktopSession) async {

@@ -11,17 +11,37 @@ import argparse
 import contextlib
 import asyncio
 import json
+import os
 import re
+import select
 import shlex
+import socket
+import subprocess
 import sys
 import tempfile
+import time
 from fractions import Fraction
 from pathlib import Path
 
-import av
-from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
-from aiortc.contrib.media import MediaPlayer
-from aiortc.codecs import vpx
+# Reject any probe input before loading the worker, including when native imports fail.
+PROBING = __name__ == "__main__" and "--probe" in sys.argv
+if PROBING:
+    if sys.argv[1:] not in (["--stdio", "--probe", "--control"], ["--stdio", "--probe", "--view"]):
+        raise SystemExit(2)
+    PROBE_DEADLINE = time.monotonic() + 5
+    if not select.select([sys.stdin], [], [], 5)[0] or os.read(sys.stdin.fileno(), 1):
+        raise SystemExit(2)
+
+try:
+    import av
+    from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
+    from aiortc.contrib.media import MediaPlayer
+    from aiortc.codecs import vpx
+except Exception:
+    if PROBING:
+        print("VG-PROBE 1 RUNTIME_UNAVAILABLE")
+        raise SystemExit(0)
+    raise
 
 ROOT = Path(__file__).resolve().parent
 PIPE = asyncio.subprocess.PIPE
@@ -239,6 +259,7 @@ async def main(args):
             with tempfile.TemporaryDirectory(dir="/tmp") as directory:
                 path = directory + "/screen.sock"
                 server = await asyncio.start_unix_server(accept, path)
+                os.chmod(path, 0o600)
                 source = "password" if args.password else ("app" if args.stdio else "web")
                 mode = "control" if args.control else "view"
                 request = Path(directory) / f"{source}-{mode}.vgsession"
@@ -359,7 +380,71 @@ async def main(args):
         await asyncio.gather(*(child.communicate() for child in children))
 
 
+PROBE_FRAMES = {b"VG-PROBE 1 " + state + b"\n" for state in
+                b"READY LOCKED LOGIN_WINDOW CLIENT_UNAVAILABLE RUNTIME_UNAVAILABLE PERMISSION_UNAVAILABLE".split()}
+CLIENT_UNAVAILABLE = b"VG-PROBE 1 CLIENT_UNAVAILABLE\n"
+
+
+def probe(control, app, opener="/usr/bin/open", timeout=5):
+    """Launch Services routes to the running app or a read-only cold delegate."""
+    deadline = time.monotonic() + timeout
+
+    def remaining():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError
+        return left
+
+    if not app.is_dir():
+        return CLIENT_UNAVAILABLE, 0
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory, socket.socket(socket.AF_UNIX) as server:
+            path = str(Path(directory) / "probe.sock")
+            server.bind(path)
+            os.chmod(path, 0o600)
+            server.listen(1)
+            marker = Path(directory) / ("probe-control.vgsession" if control else "probe-view.vgsession")
+            marker.touch(mode=0o600, exist_ok=False)
+            process = subprocess.run([opener, "-g", "-a", app, marker, "--args", "--desktop-probe", marker],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     timeout=remaining())
+            if process.returncode:
+                return CLIENT_UNAVAILABLE, 0
+            server.settimeout(remaining())
+            with server.accept()[0] as peer:
+                peer.shutdown(socket.SHUT_WR)
+                frame = bytearray()
+                while len(frame) <= 128:
+                    peer.settimeout(remaining())
+                    chunk = peer.recv(129 - len(frame))
+                    if not chunk:
+                        break
+                    frame.extend(chunk)
+                if bytes(frame) in PROBE_FRAMES:
+                    return bytes(frame), 0
+                # EX_DATAERR lets Android require an update without forwarding unknown app text.
+                return CLIENT_UNAVAILABLE, 65
+    except (OSError, subprocess.TimeoutExpired):
+        return CLIENT_UNAVAILABLE, 0
+
+
+def probe_cli(deadline):
+    try:
+        console = os.stat("/dev/console").st_uid
+    except OSError:
+        console = None
+    if console is not None and console != os.getuid():
+        frame, status = b"VG-PROBE 1 LOGIN_WINDOW\n", 0
+    else:
+        app = Path.home() / "Applications/Vijay Ghost Desktop.app"
+        frame, status = probe("--control" in sys.argv, app, timeout=deadline - time.monotonic())
+    sys.stdout.buffer.write(frame)
+    raise SystemExit(status)
+
+
 def cli():
+    if PROBING:
+        probe_cli(PROBE_DEADLINE)
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group(required=True)
     for name in ("demo", "view", "control"):

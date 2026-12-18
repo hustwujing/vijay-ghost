@@ -197,7 +197,7 @@ public final class RuntimeProvisioner {
         return commandRunner.status();
     }
 
-    static Map<String, String> termuxCommandEnvironment() {
+    public static Map<String, String> termuxCommandEnvironment() {
         Map<String, String> environment = new HashMap<>();
         environment.put("HOME", TermuxConstants.TERMUX_HOME_DIR_PATH);
         environment.put("PREFIX", TermuxConstants.TERMUX_PREFIX_DIR_PATH);
