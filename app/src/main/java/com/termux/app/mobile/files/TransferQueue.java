@@ -164,8 +164,8 @@ final class TransferQueue {
     // Serialize their record removal with Activity recreation and grant scans.
     private static final Object DOWNLOAD_RECORDS = new Object();
 
-    void discardPausedDownload(Job job) throws IOException {
-        if (job.upload() || !job.stopped || job.data.has("done") || !owner.equals(job.value("owner")))
+    void discardIdleDownload(Job job) throws IOException {
+        if (job.upload() || !job.stopped || !owner.equals(job.value("owner")))
             throw new IOException();
         synchronized (DOWNLOAD_RECORDS) {
             deleteFiles(job);

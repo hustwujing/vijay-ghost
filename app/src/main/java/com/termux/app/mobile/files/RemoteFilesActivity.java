@@ -261,13 +261,13 @@ public final class RemoteFilesActivity extends Activity {
         if (request == 18 && result == RESULT_OK && intent != null && intent.getData() != null) {
             String id = exportId;
             exportId = null;
-            WORK.execute(
-                    () ->
-                            runOnUiThread(
-                                    () -> {
-                                        Job j = tasks.get(id);
-                                        if (j != null) export(j, intent.getData());
-                                    }));
+            Runnable save = () -> {
+                Job j = tasks.get(id);
+                if (j != null) export(j, intent.getData());
+            };
+            // Claim the source before the user can delete it while WORK is busy.
+            if (queue != null) save.run();
+            else WORK.execute(() -> runOnUiThread(save));
             return;
         }
         if (request != 17 || result != RESULT_OK || intent == null) return;
@@ -382,6 +382,10 @@ public final class RemoteFilesActivity extends Activity {
                 if (busy) continue;
                 RelayUi.space(card, 8);
             }
+            if (saving.contains(j)) {
+                text(card, "正在保存…");
+                continue;
+            }
             TransferActions bar = new TransferActions(this);
             card.addView(bar);
             if (done) {
@@ -443,10 +447,12 @@ public final class RemoteFilesActivity extends Activity {
         j.stopped = true;
         Transfer t = running.get(j);
         if (t != null && t.withdraw()) running.remove(j);
-        boolean pausedDownload = !j.upload() && !j.data.has("done") && !running.containsKey(j);
+        // Completed copies and stopped downloads own only local files. An active
+        // writer must still finish on WORK before its files can be removed.
+        boolean idleDownload = !j.upload() && !running.containsKey(j);
         status.put(j, "正在取消…");
         render();
-        (pausedDownload ? DOWNLOAD_REMOVAL : WORK).execute(
+        (idleDownload ? DOWNLOAD_REMOVAL : WORK).execute(
                 () -> {
                     try {
                         if (j.upload() && !j.data.has("done") && j.data.optBoolean("owned")) {
@@ -457,7 +463,7 @@ public final class RemoteFilesActivity extends Activity {
                             } finally {
                                 queue.releaseUnused();
                             }
-                        } else if (pausedDownload) queue.discardPausedDownload(j);
+                        } else if (idleDownload) queue.discardIdleDownload(j);
                         else queue.discard(j);
                         runOnUiThread(
                                 () -> {
@@ -796,7 +802,8 @@ public final class RemoteFilesActivity extends Activity {
     }
 
     private void export(Job j, Uri destination) {
-        if (!"content".equals(destination.getScheme())) return;
+        if (!"content".equals(destination.getScheme()) || removing.contains(j) || !saving.add(j)) return;
+        render();
         WORK.execute(
                 () -> {
                     try {
@@ -811,6 +818,11 @@ public final class RemoteFilesActivity extends Activity {
                         runOnUiThread(() -> message("文件已保存"));
                     } catch (Exception e) {
                         error(e);
+                    } finally {
+                        runOnUiThread(() -> {
+                            saving.remove(j);
+                            if (!isDestroyed() && !isFinishing()) render();
+                        });
                     }
                 });
     }
