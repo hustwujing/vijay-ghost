@@ -13,6 +13,31 @@ public final class TransferService extends Service {
     private static final Set<Lease> active = new LinkedHashSet<>();
     private static TransferService service;
     private int startId;
+    private PowerManager.WakeLock cpu;
+    private long renewedAt;
+
+    // A foreground notification alone does not keep the CPU awake with the screen off.
+    // Renew only while receiving progress. A wedged connection cannot hold it indefinitely.
+    private void keepAwake() {
+        if (active.isEmpty()) return;
+        if (cpu == null) {
+            PowerManager power = getSystemService(PowerManager.class);
+            if (power == null) return;
+            cpu = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VijayGhost:Transfer");
+            cpu.setReferenceCounted(false);
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (!cpu.isHeld() || now - renewedAt >= 30000) {
+            cpu.acquire(90000);
+            renewedAt = now;
+        }
+    }
+
+    boolean cpuHeld() { return cpu != null && cpu.isHeld(); }
+
+    private void releaseCpu() {
+        if (cpuHeld()) cpu.release();
+    }
 
     static final class Lease implements AutoCloseable {
         private String title;
@@ -28,7 +53,9 @@ public final class TransferService extends Service {
         }
 
         void progress(int value, String label, boolean checking) {
-            if (!active.contains(this) || (percent == value && title.equals(label))) return;
+            if (!active.contains(this)) return;
+            if (service != null) service.keepAwake();
+            if (percent == value && title.equals(label) && checking == verifying) return;
             verifying = checking;
             title = label;
             percent = value;
@@ -70,6 +97,7 @@ public final class TransferService extends Service {
         service = this;
         startId = id;
         refresh();
+        keepAwake();
         return START_NOT_STICKY;
     }
 
@@ -98,6 +126,7 @@ public final class TransferService extends Service {
                         .setOnlyAlertOnce(true)
                         .setOngoing(true)
                         .build());
+        if (first == null) releaseCpu();
         if (first == null && stopSelfResult(startId)) {
             service = null;
             stopForeground(STOP_FOREGROUND_REMOVE);
@@ -106,6 +135,7 @@ public final class TransferService extends Service {
 
     @Override
     public void onDestroy() {
+        releaseCpu();
         if (service == this) service = null;
         super.onDestroy();
     }

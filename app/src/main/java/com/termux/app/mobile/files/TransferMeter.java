@@ -27,9 +27,9 @@ final class TransferMeter {
         return Math.min(99, (int) (100.0 * bytes / total));
     }
 
-    static long seconds(long pos, long total, long speed, boolean verifying) {
-        // A completed transfer still needs one independent remote read for verification.
-        double remaining = (total - pos) + (verifying ? 0.0 : (double) total);
+    static long seconds(long pos, long total, long speed, boolean extraRead) {
+        // Only include a full remote read when this transfer requires one.
+        double remaining = (total - pos) + (extraRead ? (double) total : 0.0);
         if (remaining <= 0) return 0;
         return speed <= 0 ? -1 : (long) Math.ceil(remaining / speed);
     }

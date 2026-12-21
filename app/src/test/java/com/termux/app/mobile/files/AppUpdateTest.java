@@ -53,6 +53,10 @@ public class AppUpdateTest {
             assertEquals(
                     android.app.Service.START_NOT_STICKY, service.onStartCommand(intent, 0, 1));
             first.progress(50);
+            first.progress(37, "校验中", true);
+            android.app.Notification progress = org.robolectric.Shadows.shadowOf(service).getLastForegroundNotification();
+            assertEquals(37,progress.extras.getInt(android.app.Notification.EXTRA_PROGRESS));
+            assertTrue(service.cpuHeld());
             first.close();
             first.close();
             assertNotNull(
@@ -60,6 +64,7 @@ public class AppUpdateTest {
             assertFalse(org.robolectric.Shadows.shadowOf(service).isStoppedBySelf());
             second.close();
             assertTrue(org.robolectric.Shadows.shadowOf(service).isStoppedBySelf());
+            assertFalse(service.cpuHeld());
             service.onStartCommand(intent, 0, 2);
             assertEquals(2, org.robolectric.Shadows.shadowOf(service).getStopSelfResultId());
         } finally {

@@ -176,6 +176,134 @@ public class TransferTest {
         });
     }
 
+    private RemoteDigest localHash() throws IOException {
+        return RemoteDigest.open(new ProcessBuilder("/bin/sh","-c",RemoteDigest.COMMAND)
+                .directory(tmp.getRoot()).start());
+    }
+
+    @Test public void serverDigestDoesNotReadBackTheDownload() throws Exception {
+        byte[] bytes = new byte[8*1024*1024 + 13];
+        new Random(22).nextBytes(bytes);
+        String name = "有 空格 $HOME ' & ; test.bin";
+        Files.write(tmp.newFile(name).toPath(), bytes);
+        TransferQueue q=queue("digest");
+        Job job=q.add("",name,null);
+        List<Long> offsets=new ArrayList<>();
+        List<Long> verified=new ArrayList<>();
+        try (SftpClient s=tracingServer(offsets)) {
+            s.digestSource = this::localHash;
+            q.run(job,s,new TransferQueue.Progress() {
+                public void update(long done,long total) {}
+                public void verifying(long done,long total) { verified.add(done); }
+            });
+        }
+        assertEquals(257,offsets.size());
+        assertEquals(1,Collections.frequency(offsets,0L));
+        assertEquals((long)bytes.length,(long)verified.get(verified.size()-1));
+        assertArrayEquals(bytes,qBytes(q.result(job)));
+    }
+
+    @Test public void digestMismatchCannotPublishOrSilentlyFallBack() throws Exception {
+        byte[] bytes=new byte[1024*1024];
+        File src=tmp.newFile("changed.bin");
+        Files.write(src.toPath(),bytes);
+        long time=src.lastModified();
+        TransferQueue q=queue("mismatch");
+        Job j=q.add("",src.getName(),null);
+        List<Long> offsets=new ArrayList<>();
+        try (SftpClient s=tracingServer(offsets)) {
+            s.digestSource = () -> {
+                try (RandomAccessFile edit=new RandomAccessFile(src,"rw")) { edit.write(42); }
+                assertTrue(src.setLastModified(time));
+                return localHash();
+            };
+            assertThrows(TransferQueue.Changed.class,()->q.run(j,s,(pos,total)->{}));
+        }
+        assertFalse(q.result(j).exists());
+        assertEquals(1,Collections.frequency(offsets,0L));
+    }
+
+    @Test public void checksumRejectsLinksAndParentTraversal() throws Exception {
+        File original=tmp.newFile("source.bin");
+        java.nio.file.Path alias=tmp.getRoot().toPath().resolve("link.bin");
+        Files.createSymbolicLink(alias,original.toPath());
+        Job j=queue("links").add("",original.getName(),null);
+        j.data.put("mtime",original.lastModified()/1000);
+        for (String name : new String[]{"link.bin","../source.bin","/source.bin"}) {
+            try (RemoteDigest helper=localHash()) {
+                assertNotNull(helper);
+                assertThrows(IOException.class,()->helper.read(j,name,0,(pos,total)->{}));
+            }
+        }
+    }
+
+    @Test public void closingFilesPageDuringDigestDoesNotStopVerification() throws Exception {
+        android.app.Application context = RuntimeEnvironment.getApplication();
+        com.termux.app.mobile.shortcut.ConnectionShortcut machine =
+                new com.termux.app.mobile.shortcut.ConnectionShortcut("transfer", "Studio","host","tester");
+        new com.termux.app.mobile.shortcut.ConnectionShortcutRepository(context).save(machine);
+        Intent intent = new Intent(context,RemoteFilesActivity.class).putExtra("shortcut","transfer");
+        org.robolectric.android.controller.ActivityController<RemoteFilesActivity> owner =
+                Robolectric.buildActivity(RemoteFilesActivity.class,intent).setup();
+        org.robolectric.android.controller.ServiceController<TransferService> service =
+                Robolectric.buildService(TransferService.class).create();
+        java.util.concurrent.CountDownLatch hashing = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch background = new java.util.concurrent.CountDownLatch(1);
+        byte[] data = new byte[1024*1024 + 3];
+        Files.write(tmp.newFile("background.bin").toPath(), data);
+        TransferQueue q=queue("background");
+        Job job=q.add("","background.bin",null);
+        try (TransferService.Lease lease=TransferService.begin(context,"文件"); SftpClient s=server()) {
+            service.get().onStartCommand(new Intent(context,TransferService.class),0,1);
+            java.lang.reflect.Constructor<?> constructor = Class.forName(
+                    RemoteFilesActivity.class.getName()+"$Transfer").getDeclaredConstructor(
+                    RemoteFilesActivity.class,TransferService.Lease.class,Job.class,String.class,Uri.class);
+            constructor.setAccessible(true);
+            TransferQueue.Progress progress=(TransferQueue.Progress)constructor.newInstance(
+                    owner.get(),lease,job,null,null);
+            s.digestSource=()->{
+                hashing.countDown();
+                try {
+                    if(!background.await(10,java.util.concurrent.TimeUnit.SECONDS)) throw new IOException();
+                } catch(InterruptedException e){ throw new InterruptedIOException(); }
+                return localHash();
+            };
+            java.util.concurrent.FutureTask<Void> task=new java.util.concurrent.FutureTask<>(()->{
+                q.run(job,s,progress);
+                return null;
+            });
+            new Thread(task).start();
+            assertTrue(hashing.await(10,java.util.concurrent.TimeUnit.SECONDS));
+            owner.pause().stop().destroy();
+            assertTrue(service.get().cpuHeld());
+            background.countDown();
+            task.get(10,java.util.concurrent.TimeUnit.SECONDS);
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            android.app.Notification last=org.robolectric.Shadows.shadowOf(service.get()).getLastForegroundNotification();
+            assertTrue(last.extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString().contains("校验中"));
+            assertEquals(100,last.extras.getInt(android.app.Notification.EXTRA_PROGRESS));
+            assertArrayEquals(data,qBytes(q.result(job)));
+        } finally {
+            background.countDown();
+            service.destroy();
+        }
+        assertFalse(service.get().cpuHeld());
+    }
+
+    @Test public void noRemoteInterpreterFallsBackToSftp() throws Exception {
+        byte[] bytes=new byte[1024*1024];
+        Files.write(tmp.newFile("compat.bin").toPath(),bytes);
+        TransferQueue q=queue("compat");
+        Job j=q.add("","compat.bin",null);
+        List<Long> offsets=new ArrayList<>();
+        try(SftpClient s=tracingServer(offsets)){
+            s.digestSource=()->RemoteDigest.open(new ProcessBuilder("/usr/bin/false").start());
+            q.run(j,s,(p,total)->{});
+        }
+        assertEquals(2,Collections.frequency(offsets,0L));
+        assertArrayEquals(bytes,qBytes(q.result(j)));
+    }
+
     @Test public void repeatedPauseResumesAtSavedRemoteOffset() throws Exception {
         byte[] data = new byte[TransferQueue.BLOCK * 9 + 57];
         new Random(904).nextBytes(data);

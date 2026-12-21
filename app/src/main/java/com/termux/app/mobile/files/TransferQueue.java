@@ -373,6 +373,7 @@ final class TransferQueue {
     interface Progress {
         void update(long bytes, long total);
         default void resuming(long bytes, long total) {}
+        default void requestingDigest(long total) {}
         default void verifying(long checked, long total) {}
     }
 
@@ -402,6 +403,18 @@ final class TransferQueue {
         }
         s.closeHandle(h);
         return hex(sha.digest());
+    }
+
+    private String downloadDigest(Job j, SftpClient s, String path, long size, Progress progress) throws Exception {
+        if (size >= RemoteDigest.THRESHOLD && s.digestSource != null) {
+            active(j);
+            progress.requestingDigest(size);
+            try (RemoteDigest remote = s.digestSource.open()) {
+                active(j);
+                if (remote != null) return remote.read(j, path, size, progress);
+            }
+        }
+        return digest(j, s, path, size, progress);
     }
 
     void cleanup(Job j, SftpClient s) throws Exception {
@@ -584,7 +597,7 @@ final class TransferQueue {
             active(j);
             String hash = d.has("prefix") && d.optLong("bytes") == e.size
                     ? j.value("prefix") : hex(sha.digest());
-            if (!digest(j, s, path, e.size, progress).equals(hash)) throw new Changed();
+            if (!downloadDigest(j, s, path, e.size, progress).equals(hash)) throw new Changed();
             e = s.stat(path);
             verify(d, j.value("name"), e.size, e.mtime);
             File dest = result(j);

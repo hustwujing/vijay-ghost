@@ -637,6 +637,10 @@ public final class RemoteFilesActivity extends Activity {
             publish(job.upload() ? "上传中" : "下载中", bytes, total, false, false);
         }
 
+        @Override public void requestingDigest(long total) {
+            publish("正在请求远端摘要…", total, total, false, true);
+        }
+
         @Override public void verifying(long checked, long total) {
             publish("校验中", checked, total, true, false);
         }
@@ -649,14 +653,15 @@ public final class RemoteFilesActivity extends Activity {
             previousPhase = phase;
             last = now;
             long speed = sampler.sample(pos,now);
-            long eta = TransferMeter.seconds(pos,total,speed,checking);
+            boolean extraRead = !checking && (job.upload() || total < RemoteDigest.THRESHOLD);
+            long eta = TransferMeter.seconds(pos,total,speed,extraRead);
             int percent = TransferMeter.percent(pos,total);
             long bytes = checking ? total : pos;
             main.post(() -> {
                 String headline = checking ? "校验中 · " + percent + "%" : phase;
                 String notice = eta > 0 && eta < 86400
                         ? headline + " · 预计还需 " + TransferMeter.duration(eta) : headline;
-                lease.progress(checking ? 100 : percent,notice,checking);
+                lease.progress(percent,notice,checking);
                 RemoteFilesActivity a = activity();
                 if (a == null || a.running.get(job) != this || a.removing.contains(job)) return;
                 a.transferred.put(job,bytes);
@@ -667,7 +672,7 @@ public final class RemoteFilesActivity extends Activity {
                     detail = android.text.format.Formatter.formatShortFileSize(a,speed) + "/秒";
                     if (eta > 0) detail += " · 预计还需 " + TransferMeter.duration(eta);
                 }
-                if (eta == 0) detail = "正在完成…";
+                if (eta == 0 && !resume) detail = checking ? "正在完成…" : "正在准备校验…";
                 a.estimates.put(job,job.stopped ? "" : detail);
                 a.showProgress(job);
             });

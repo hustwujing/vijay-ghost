@@ -23,6 +23,19 @@ final class SftpClient implements Closeable {
     }
 
     static SftpClient connect(Context c, ConnectionShortcut m, String expectedIdentity) throws IOException {
+        SftpClient s = start(c,m,expectedIdentity,command(m),SftpClient::new);
+        if (expectedIdentity != null) {
+            s.digestSource = () -> start(c,m,expectedIdentity,checksumCommand(m),RemoteDigest::open);
+        }
+        return s;
+    }
+
+    RemoteDigest.Source digestSource;
+
+    private interface Handshake<T> { T run(Process process) throws IOException; }
+
+    private static <T> T start(Context c, ConnectionShortcut m, String expectedIdentity,
+                               ProcessBuilder command, Handshake<T> handshake) throws IOException {
         synchronized (RelayConnectionLock.INSTANCE) {
             OnboardingState state = new OnboardingStateRepository(c).load();
             if (!state.isComplete()
@@ -34,10 +47,9 @@ final class SftpClient implements Closeable {
             new RuntimeProvisioner(c).configureConnection(state.getAccount(), m);
             if (!new RelayAuthenticator(c).isConnected()) throw new IOException();
             DeviceSshKeyManager key = new DeviceSshKeyManager(c);
-            ProcessBuilder b = command(m);
             try {
                 key.stageExistingPrivateKey();
-                return new SftpClient(b.start());
+                return handshake.run(command.start());
             } finally {
                 key.clearStagedPrivateKey();
             }
@@ -45,6 +57,18 @@ final class SftpClient implements Closeable {
     }
 
     static ProcessBuilder command(ConnectionShortcut m) {
+        ProcessBuilder builder = ssh(m);
+        builder.command().addAll(Arrays.asList("-s","target","sftp"));
+        return builder;
+    }
+
+    static ProcessBuilder checksumCommand(ConnectionShortcut m) {
+        ProcessBuilder builder = ssh(m);
+        builder.command().addAll(Arrays.asList("target",RemoteDigest.COMMAND));
+        return builder;
+    }
+
+    private static ProcessBuilder ssh(ConnectionShortcut m) {
         File config =
                 new File(
                         TermuxConstants.TERMUX_HOME_DIR,
@@ -70,10 +94,7 @@ final class SftpClient implements Closeable {
                         "-o",
                         "ServerAliveInterval=10",
                         "-o",
-                        "ServerAliveCountMax=2",
-                        "-s",
-                        "target",
-                        "sftp");
+                        "ServerAliveCountMax=2");
         b.environment().putAll(RuntimeProvisioner.termuxCommandEnvironment());
         return b;
     }
@@ -93,6 +114,16 @@ final class SftpClient implements Closeable {
         process = p;
         input = new DataInputStream(p.getInputStream());
         output = new DataOutputStream(p.getOutputStream());
+        drainErrors(p);
+        try {
+            request(1, 2);
+        } catch (IOException e) {
+            close();
+            throw e;
+        }
+    }
+
+    static void drainErrors(Process p) {
         new Thread(
                         () -> {
                             try (InputStream err = p.getErrorStream()) {
@@ -102,12 +133,6 @@ final class SftpClient implements Closeable {
                             }
                         })
                 .start();
-        try {
-            request(1, 2);
-        } catch (IOException e) {
-            close();
-            throw e;
-        }
     }
 
     public void close() {
