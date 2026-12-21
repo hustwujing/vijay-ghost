@@ -55,11 +55,81 @@ struct CurtainState {
     }
 }
 
+struct CurtainPointerArea {
+    let display: CGRect
+    let controls: CGRect
+
+    // AppKit measures from the lower left; pointer events use Quartz top-left coordinates.
+    init(display: CGRect, controls: CGRect, screen: CGRect) {
+        self.display = display
+        let sx = display.width / screen.width, sy = display.height / screen.height
+        self.controls = CGRect(x:display.minX + (controls.minX - screen.minX) * sx,
+                               y:display.minY + (screen.maxY - controls.maxY) * sy,
+                               width:controls.width * sx, height:controls.height * sy)
+    }
+
+    func blocks(_ point: CGPoint, remote: Bool) -> Bool {
+        !remote && display.contains(point) && !controls.contains(point)
+    }
+}
+
+// A normal click-through panel would also pass local clicks to the hidden Dock.
+// Scope the filter to the shared display and leave the recovery controls reachable.
+// No key events, pointer movement, event contents or positions are recorded.
+private final class CurtainPointerGuard {
+    let area: CurtainPointerArea
+    private var tap: CFMachPort?
+    private var source: CFRunLoopSource?
+    var authenticating = false
+    var enabled: Bool { tap.map { CGEvent.tapIsEnabled(tap:$0) } ?? false }
+
+    init(area:CurtainPointerArea) { self.area = area }
+
+    func start() -> Bool {
+        let types: [CGEventType] = [.leftMouseDown,.rightMouseDown,.otherMouseDown,
+                                    .leftMouseDragged,.rightMouseDragged,.otherMouseDragged,.scrollWheel]
+        let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
+        guard let port = CGEvent.tapCreate(tap:.cgSessionEventTap,place:.headInsertEventTap,
+            options:.defaultTap,eventsOfInterest:mask,callback:{ _,type,event,info in
+                guard let info, type != .tapDisabledByTimeout, type != .tapDisabledByUserInput
+                    else { return Unmanaged.passUnretained(event) }
+                let guardView = Unmanaged<CurtainPointerGuard>.fromOpaque(info).takeUnretainedValue()
+                let remote = event.getIntegerValueField(.eventSourceUnixProcessID) == Int64(getpid())
+                if !guardView.authenticating && guardView.area.blocks(event.location,remote:remote) { return nil }
+                return Unmanaged.passUnretained(event)
+            },userInfo:Unmanaged.passUnretained(self).toOpaque()) else { return false }
+        guard let loopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault,port,0) else {
+            CFMachPortInvalidate(port)
+            return false
+        }
+        tap = port
+        source = loopSource
+        CFRunLoopAddSource(CFRunLoopGetMain(),loopSource,.commonModes)
+        CGEvent.tapEnable(tap:port,enable:true)
+        return enabled
+    }
+
+    func stop() {
+        if let tap { CFMachPortInvalidate(tap) }
+        if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(),source,.commonModes) }
+        tap = nil
+        source = nil
+    }
+    deinit { stop() }
+}
+
+private final class CurtainPanel: NSPanel {
+    // AppKit normally constrains a window to the work area below the menu bar.
+    override func constrainFrameRect(_ frameRect:NSRect, to screen:NSScreen?) -> NSRect { frameRect }
+}
+
 @MainActor final class PrivacyCurtain: NSObject {
-    // Keep the same windows (and IDs) for the app lifetime. Ordered-out windows
+    // Keep the shared shade and control window IDs stable. Ordered-out windows
     // contribute no pixels and the source filter never excludes another app.
     private let shade = panel()
     private let controls = panel()
+    private var otherShades = [NSPanel]()
+    private var pointerGuard: CurtainPointerGuard?
     private var context: LAContext?
     private var state = CurtainState()
     private var stopSharing: (() -> Void)?
@@ -73,11 +143,11 @@ struct CurtainState {
     var paused: Bool { context != nil }
     var available: Bool { !busy && !active }
 
-    private static func panel() -> NSPanel {
-        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+    static func panel() -> NSPanel {
+        let panel = CurtainPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
-        panel.level = .floating
-        panel.collectionBehavior = [.canJoinAllSpaces]
+        panel.level = NSWindow.Level(rawValue:Int(CGWindowLevelForKey(.popUpMenuWindow)) + 1)
+        panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary,.stationary,.ignoresCycle]
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.hasShadow = false
@@ -89,18 +159,16 @@ struct CurtainState {
         super.init()
         shade.ignoresMouseEvents = true
         shade.backgroundColor = .black
-        let title = NSTextField(labelWithString: "远程共享中")
-        title.font = .boldSystemFont(ofSize: 22)
-        let buttons = NSStackView(views: [
-            NSButton(title: "本机显示桌面", target: self, action: #selector(reveal)),
-            NSButton(title: "停止共享", target: self, action: #selector(stop))
-        ])
-        let stack = NSStackView(views: [title, buttons])
-        stack.orientation = .vertical
-        stack.spacing = 16
-        stack.edgeInsets = NSEdgeInsets(top: 24, left: 32, bottom: 24, right: 32)
-        controls.contentView = stack
-        controls.setContentSize(stack.fittingSize)
+        shade.contentView = CurtainBackdrop(frame: .zero)
+        controls.level = NSWindow.Level(rawValue:shade.level.rawValue + 1)
+        controls.isOpaque = false
+        controls.backgroundColor = .clear
+        let bar = CurtainControls(frame: .zero)
+        bar.reveal.target = self
+        bar.reveal.action = #selector(reveal)
+        bar.stop.target = self
+        bar.stop.action = #selector(stop)
+        controls.contentView = bar
         for name in [NSApplication.didChangeScreenParametersNotification, NSApplication.willTerminateNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(reset(_:)), name: name, object: nil)
         }
@@ -133,6 +201,9 @@ struct CurtainState {
     @objc func reveal() {
         guard Self.localClick, let token = state.beginReveal() else { return }
         releaseInput?()
+        // Pause remote input and let the system authentication UI receive local clicks.
+        shade.ignoresMouseEvents = false
+        pointerGuard?.authenticating = true
         let auth = LAContext()
         context = auth
         Task {
@@ -140,6 +211,8 @@ struct CurtainState {
                 localizedReason: "在本机显示桌面，手机仍可查看和控制。")
             guard context === auth else { return }
             context = nil
+            pointerGuard?.authenticating = false
+            shade.ignoresMouseEvents = true
             if state.finishReveal(token, approved: ok == true) { end("local") }
             else { changed?("denied") }
         }
@@ -155,13 +228,27 @@ struct CurtainState {
         context = nil
         valid = nil
         stopSharing = nil
+        pointerGuard?.stop()
+        pointerGuard = nil
+        shade.ignoresMouseEvents = true
         shade.orderOut(nil)
         controls.orderOut(nil)
+        for panel in otherShades { panel.orderOut(nil) }
+        otherShades.removeAll()
         notify?(failed ? "failed" : reason)
     }
 
     private func visibleHere(_ panel: NSPanel) -> Bool {
         panel.isVisible && panel.isOnActiveSpace && panel.occlusionState.contains(.visible)
+    }
+
+    private func coversScreens(authenticating:Bool = false) -> Bool {
+        let panels = [shade] + otherShades
+        let screens = NSScreen.screens
+        return pointerGuard?.enabled == true && screens.count == panels.count &&
+            screens.allSatisfy { screen in
+                panels.contains { $0.frame == screen.frame && (authenticating ? $0.isVisible : visibleHere($0)) }
+            }
     }
 
     func check(requireCoverage: Bool = false) {
@@ -170,7 +257,7 @@ struct CurtainState {
         if state.visible {
             // A local authentication sheet can temporarily obscure the panels.
             let authenticating = paused && !requireCoverage
-            state.checkSpace(shadeVisible: authenticating ? shade.isVisible : visibleHere(shade),
+            state.checkSpace(shadeVisible: coversScreens(authenticating:authenticating),
                              controlsVisible: authenticating ? controls.isVisible : visibleHere(controls))
         }
         if !active { end() }
@@ -186,14 +273,26 @@ struct CurtainState {
         context = remote ? nil : auth
         self.valid = valid
         stopSharing = stop
-        let frame = screen.visibleFrame
+        let frame = screen.frame
+        // Keep buttons out of the phone's view of the Dock; only the shade covers it.
+        let safe = screen.visibleFrame
+        var bar = CurtainControls.placement(in:safe)
+        bar.origin.x = max(safe.minX,min(floor(frame.midX - bar.width / 2),safe.maxX - bar.width))
+        guard bar.width >= 236, frame.contains(bar) else { end("failed"); return }
         shade.setFrame(frame, display: false)
-        controls.setFrameOrigin(NSPoint(x: frame.midX - controls.frame.width / 2,
-                                        y: frame.minY + 12))
+        for other in NSScreen.screens where other !== screen {
+            let panel = Self.panel()
+            panel.backgroundColor = .black
+            panel.contentView = CurtainBackdrop(frame:.zero)
+            panel.setFrame(other.frame, display:false)
+            otherShades.append(panel)
+        }
+        controls.setFrame(bar, display: false)
+        controls.contentView?.layoutSubtreeIfNeeded()
         changed?("status")
         Task {
             let ok = remote ? true : try? await auth.evaluatePolicy(.deviceOwnerAuthentication,
-                localizedReason: "仅本次遮挡共享屏幕。手机 \(phone) 仍可查看和控制桌面，本机点击会穿透黑色区域。")
+                localizedReason: "仅本次遮挡本机所有屏幕。手机 \(phone) 仍可查看和控制共享桌面。")
             guard state.token == attempt else { return }
             context = nil
             guard state.authorize(attempt, approved: ok == true && valid()),
@@ -221,14 +320,19 @@ struct CurtainState {
                 excluded = true
             } catch { excluded = false }
             guard state.token == attempt else { return }
-            guard excluded, valid(), screen.visibleFrame == frame else { failed = true; end(); return }
+            guard excluded, valid(), screen.frame == frame else { failed = true; end(); return }
+            let area = CurtainPointerArea(display:CGDisplayBounds(id), controls:controls.frame, screen:frame)
+            let pointer = CurtainPointerGuard(area:area)
+            guard pointer.start() else { failed = true; end(); return }
+            pointerGuard = pointer
+            for panel in otherShades { panel.orderFrontRegardless() }
             shade.orderFrontRegardless()
             controls.orderFrontRegardless()
             // WindowServer may publish occlusion changes on the next run loop.
             for _ in 0..<20 {
                 guard state.token == attempt else { return }
-                guard valid(), screen.visibleFrame == frame else { end(); return }
-                if visibleHere(shade), visibleHere(controls), state.show(attempt, excluded: excluded) {
+                guard valid(), screen.frame == frame else { end(); return }
+                if coversScreens(), visibleHere(controls), state.show(attempt, excluded: excluded) {
                     changed?(remote ? "phone" : "local")
                     return
                 }
