@@ -143,10 +143,51 @@ public final class TunnelStatusView extends View {
         if(waiting())return RelayUi.color(getContext(),R.color.mr_orange);
         switch(snapshot.state){case HEALTHY:return RelayUi.color(getContext(),R.color.mr_green);case PARTIAL:return RelayUi.color(getContext(),R.color.mr_orange);case CHECKING:return RelayUi.color(getContext(),R.color.mr_blue);default:return RelayUi.color(getContext(),R.color.mr_secondary);}
     }
+    private boolean animateLink(){
+        return active && isShown() && getWindowVisibility()==VISIBLE &&
+            Settings.Global.getFloat(getContext().getContentResolver(),Settings.Global.ANIMATOR_DURATION_SCALE,1)>0;
+    }
+
+    /** Keep the verified badge steady while paired waves travel away from it. */
+    private void drawConnectedBadge(Canvas canvas,float width,float height,int color){
+        boolean animate=animateLink();
+        float phase=animate?(SystemClock.uptimeMillis()%1800)/1800f:.20f;
+        canvas.translate(width/2,height/2);
+        float scale=Math.min(1f,Math.min(width/64f,height/44f));
+        canvas.scale(scale,scale);
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(color);
+        paint.setAlpha(32);
+        canvas.drawCircle(0,0,16,paint);
+        paint.setAlpha(255);
+        canvas.drawCircle(0,0,12.5f,paint);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeWidth(2.5f);
+        paint.setColor(RelayUi.color(getContext(),R.color.mr_surface));
+        canvas.drawLine(-5,0,-1.5f,3.5f,paint);
+        canvas.drawLine(-1.5f,3.5f,5.5f,-4,paint);
+
+        paint.setColor(color);
+        paint.setStrokeWidth(2.3f);
+        for(int i=0;i<2;i++){
+            float t=(phase+i*.5f)%1f;
+            float radius=16+14*t;
+            paint.setAlpha((int)(255*Math.min(1,t*8)*(1-t*t)));
+            canvas.drawArc(-radius,-radius,radius,radius,-32,64,false,paint);
+            canvas.drawArc(-radius,-radius,radius,radius,148,64,false,paint);
+        }
+        if(animate)postInvalidateDelayed(40);
+    }
     @Override protected void onDraw(Canvas canvas){
         super.onDraw(canvas);float density=getResources().getDisplayMetrics().density;
         canvas.save();canvas.scale(density,density);float w=getWidth()/density,h=getHeight()/density;
         int color=tint();float left=compact?12:42,right=w-left,y=compact?h/2:42;
+        if(compact && homeStatus!=null && healthy()){
+            drawConnectedBadge(canvas,w,h,color);
+            canvas.restore();
+            return;
+        }
         paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(compact?1.7f:2);paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setColor(compact&&homeStatus==null?0xFF455166:RelayUi.color(getContext(),R.color.mr_border));
         canvas.drawLine(left+12,y,right-12,y,paint);
@@ -156,7 +197,7 @@ public final class TunnelStatusView extends View {
             paint.setColor(color);paint.setAlpha(flowing?180:90);
             canvas.drawLine(left+12,y-3,right-12,y-3,paint);
             canvas.drawLine(left+12,y+3,right-12,y+3,paint);paint.setAlpha(255);
-            boolean animate=active&&Settings.Global.getFloat(getContext().getContentResolver(),Settings.Global.ANIMATOR_DURATION_SCALE,1)>0;
+            boolean animate=animateLink();
             float phase=animate?(SystemClock.uptimeMillis()%2200)/2200f:.5f;
             float from=left+17,to=right-17;
             float forward=from+(to-from)*phase,backward=to-(to-from)*phase;

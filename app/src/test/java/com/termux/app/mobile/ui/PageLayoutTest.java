@@ -58,16 +58,24 @@ public class PageLayoutTest {
             }
             check("home",root,w,h);
             TunnelStatusView tunnel=root.findViewById(R.id.mr_tunnel);
+            tunnel.setSnapshot(new com.termux.app.mobile.runtime.RelayHealthProbe.Snapshot(
+                com.termux.app.mobile.runtime.RelayHealthProbe.State.HEALTHY,23456));
+            check("relay-connected",root,w,h);
+            Bitmap icon=Bitmap.createBitmap(tunnel.getWidth(),tunnel.getHeight(),Bitmap.Config.ARGB_8888);
+            tunnel.draw(new Canvas(icon));
+            assertEquals(RelayUi.color(a,R.color.mr_green),icon.getPixel(icon.getWidth()/2,icon.getHeight()/2-7));
             tunnel.performClick();
             android.app.AlertDialog details=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
             try {
-                details.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
                 com.termux.app.mobile.runtime.RelayRecoveryTest.previewVerification();
                 tunnel.setSnapshot(new com.termux.app.mobile.runtime.RelayHealthProbe.Snapshot(
                     com.termux.app.mobile.runtime.RelayHealthProbe.State.CHECKING,0));
                 check("relay-retry",root,w,h);
                 check("relay-details",details.getWindow().getDecorView(),w,h);
-            } finally { details.dismiss(); }
+            } finally {
+                details.dismiss();
+                ReflectionHelpers.setStaticField(com.termux.app.mobile.runtime.RelayTunnelService.class,"published",null);
+            }
             View add=root.findViewById(R.id.mobile_relay_add_shortcut_button);
             View settingsButton=root.findViewWithTag("open_settings");
             assertEquals(8,settingsButton.getLeft()-add.getRight());
