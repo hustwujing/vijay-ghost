@@ -362,8 +362,15 @@ public final class RemoteFilesActivity extends Activity {
                 if (!j.upload()) {
                     bar.addAction("打开", () -> confirm(j));
                     bar.addAction("另存为", () -> saveAs(j));
+                    bar.addAction("删除应用内副本", () -> {
+                        if (removing.contains(j) || saving.contains(j)) return;
+                        askDeleteCopy(this, j.value("name"), j.data.has("downloadUri"), () -> {
+                            if (tasks.get(j.value("id")) == j && !saving.contains(j)) cancel(j);
+                        });
+                    });
+                } else {
+                    bar.addAction("移除记录", () -> cancel(j));
                 }
-                bar.addAction(j.upload() ? "移除记录" : "删除应用内副本", () -> cancel(j));
             } else if (running.contains(j)) {
                 bar.addAction("暂停", () -> j.stopped = true);
                 bar.addAction("取消", () -> cancel(j));
@@ -375,6 +382,22 @@ public final class RemoteFilesActivity extends Activity {
                 bar.addAction("取消", () -> cancel(j));
             }
         }
+    }
+
+    static void askDeleteCopy(Activity host, String name, boolean savedToDownloads, Runnable delete) {
+        String keep = savedToDownloads
+                ? "远端原件、手机「下载」中的文件和其他另存的副本都会保留。"
+                : "远端原件和已另存的文件都会保留。如果没有另存，之后需要重新下载。";
+        AlertDialog dialog = new AlertDialog.Builder(host)
+                .setTitle("删除应用内副本？")
+                .setMessage("只会删除此文件的应用内副本和传输记录。\n" + keep
+                        + "\n\n文件名\n" + android.text.BidiFormatter.getInstance().unicodeWrap(name))
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认删除", (d, which) -> delete.run())
+                .create();
+        RelayUi.sheet(dialog);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setTextColor(RelayUi.color(host, R.color.mr_danger));
     }
 
     private final Set<Job> removing = new HashSet<>();
@@ -401,12 +424,18 @@ public final class RemoteFilesActivity extends Activity {
                                     deniedJobs.remove(j);
                                     removing.remove(j);
                                     render();
+                                    if (foreground && !j.upload() && j.data.has("done"))
+                                        message("已删除应用内副本和传输记录");
                                 });
                     } catch (Exception e) {
                         runOnUiThread(
                                 () -> {
                                     removing.remove(j);
-                                    status.put(j, "无法确认远端临时文件归属，未删除。请核对 " + j.temp());
+                                    if (!j.upload() && j.data.has("done")) {
+                                        if (foreground) message("未能完成删除，请刷新后重试");
+                                    } else {
+                                        status.put(j, "无法确认远端临时文件归属，未删除。请核对 " + j.temp());
+                                    }
                                     render();
                                 });
                     }
