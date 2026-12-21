@@ -396,6 +396,7 @@ enum DesktopTextFocus {
               AXUIElementSetAttributeValue(window,kAXPositionAttribute as CFString,p) == .success else { return false }
         return AXUIElementSetAttributeValue(window,kAXSizeAttribute as CFString,s) == .success
     }
+    private var scene=SlideScene()
     private var transitioning=false
     static func screenTarget(_ action:String, full:Bool) -> Bool? {
         if action=="fullscreen" {return !full}
@@ -419,7 +420,13 @@ enum DesktopTextFocus {
         guard unlocked(),
               let app=NSWorkspace.shared.frontmostApplication,
               app.processIdentifier != getpid() else { return "unavailable" }
-        let target=AXUIElementCreateApplication(app.processIdentifier)
+        // A presentation surface can sit above the focused editor without an
+        // AX window of its own. Never resize or close that underlying document.
+        let pid=app.processIdentifier
+        if SlideScene.showing(app,on:bounds) {
+            return scene.report("slideshow",pid:pid,bounds:bounds)
+        }
+        let target=AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(target,0.35)
         guard let window=element(target,kAXFocusedWindowAttribute),
               attribute(window,kAXRoleAttribute) as? String == kAXWindowRole,
@@ -428,11 +435,16 @@ enum DesktopTextFocus {
               let screen=NSScreen.screens.first(where: {
                   guard let id=$0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {return false}
                   return CGDisplayBounds(id.uint32Value)==bounds
-              }) else { return "unavailable" }
+              }) else {
+            return action=="status" ? scene.report("unavailable",pid:pid,bounds:bounds) : "unavailable"
+        }
         let area=Self.usable(screen.visibleFrame,on:screen.frame,captured:bounds)
         let saved=history.first { CFEqual($0.window,window) && $0.screen==bounds && Self.matches(rect,$0.filled) }
         let full=attribute(window,"AXFullScreen") as? Bool == true
-        if action=="status" {return Self.presentation(fullScreen:full,saved:saved != nil,frame:rect,area:area)}
+        if action=="status" {
+            let value=Self.presentation(fullScreen:full,saved:saved != nil,frame:rect,area:area)
+            return scene.report(value,pid:pid,bounds:bounds)
+        }
         if action=="arm" || action=="armFull" {
             armed=(window,.now,action=="arm" ? "close":"fullscreen",full)
             return "armed"

@@ -41,7 +41,7 @@ if [[ ${VG_RELEASE:-0} == 1 ]]; then flavor=VG_RELEASE; fi
 if [[ "${VG_LOCAL_DEVELOPMENT:-0}" == 1 ]]; then flavor=VG_LOCAL_DEVELOPMENT; fi
 bash runtime/stage.sh "$app/Contents/Resources/runtime" "$identity"
 for arch in arm64 x86_64; do
-    swiftc -D "$flavor" -target "$arch-apple-macos13.0" -parse-as-library -O Screen.swift Sessions.swift Permissions.swift DesktopReadiness.swift PermissionGuide.swift RemoteSetupWindow.swift ConnectionPassword.swift TrustedPhone.swift DesktopStatusProtocol.swift DesktopEnvironment.swift DesktopProbe.swift DesktopPowerLease.swift DesktopLogEvent.swift DesktopLogStore.swift DesktopSessionLog.swift DesktopLogExporter.swift DesktopDiagnosticsMenu.swift DesktopClipboard.swift PrivacyCurtain.swift CurtainViews.swift DeviceManager.swift Menu.swift -framework IOKit -o ".build/VijayGhost-$arch"
+    swiftc -D "$flavor" -target "$arch-apple-macos13.0" -parse-as-library -O SlideScene.swift Screen.swift Sessions.swift Permissions.swift DesktopReadiness.swift PermissionGuide.swift RemoteSetupWindow.swift ConnectionPassword.swift TrustedPhone.swift DesktopStatusProtocol.swift DesktopEnvironment.swift DesktopProbe.swift DesktopPowerLease.swift DesktopLogEvent.swift DesktopLogStore.swift DesktopSessionLog.swift DesktopLogExporter.swift DesktopDiagnosticsMenu.swift DesktopClipboard.swift PrivacyCurtain.swift CurtainViews.swift DeviceManager.swift Menu.swift -framework IOKit -o ".build/VijayGhost-$arch"
 done
 lipo -create .build/VijayGhost-arm64 .build/VijayGhost-x86_64 -output .build/VijayGhost
 icons=$(mktemp -d)
@@ -66,7 +66,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>Vijay Ghost Desktop</string>
 <key>CFBundleName</key><string>Vijay Ghost Desktop</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>29</string>
+<key>CFBundleVersion</key><string>30</string>
 <key>CFBundleShortVersionString</key><string>0.5.2</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>LSUIElement</key><true/>

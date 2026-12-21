@@ -525,7 +525,7 @@ function installWindowTools(quick,sendWindow,shortcut,enabled,pinned=false){
     finishSlides=onEnd;
     slides.hidden=!active;
     regular.hidden=active;
-    if(active)caption.textContent='请先点选放映画面。结束放映发送 Esc，保留文稿。';
+    if(active)caption.textContent='结束放映发送 Esc。若按键无效，请先点选放映画面。';
     else if(sendWindow)present('checking');
     else refresh();
   }
@@ -923,7 +923,7 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
     stop(){live=false;windows.cancel();sync()},
     cancel:()=>{windows.cancel();controls.reset()},
     curtain,
-    result:windows.result,poll:windows.poll,
+    result:windows.result,poll:windows.poll,rowHidden:()=>windows.box.hidden&&menu.hidden,
     refresh(){if(allowed()&&!windows.box.hidden)windows.refresh()}
   };
 }
@@ -1166,12 +1166,36 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     menu.dataset.side=right?'right':'left';
   }
   let label;
-  let slideMode=false;
+  let slideMode=false,sceneRevision=null,manualScene=false;
+  // The Mac assigns a new revision when the foreground app, captured display
+  // or presentation state changes. Repeated polls respect a manual choice.
+  function receiveWindow(message){
+    const match=/^(normal|maximized|fullscreen|slideshow|unavailable):([0-9]{1,9})$/.exec(message);
+    let value=message;
+    if(match){
+      const revision=Number(match[2]);
+      if(sceneRevision!==null && revision<sceneRevision)return;
+      if(sceneRevision!==null && revision!==sceneRevision)manualScene=false;
+      sceneRevision=revision;
+      value=match[1];
+      if(!manualScene){
+        const active=value==='slideshow';
+        if(active!==slideMode||prefs?.manualSlideControls?.())prefs?.setSlideControls?.(active,false);
+        chooseActions(active,false);
+      }
+      if(value==='slideshow')value='unavailable';
+    }
+    windowTools?.result(value);
+    tray?.result(value);
+  }
   let windowTools,windowModeButton,slideModeButton;
   function chooseActions(active,save=true){
     if(!control||!windowTools)return;
     if(save&&(!enabled()||document.hidden))return;
-    if(save)prefs?.setSlideControls?.(active);
+    if(save){
+      manualScene=true;
+      prefs?.setSlideControls?.(active,true);
+    }
     windowModeButton.setAttribute('aria-pressed',String(!active));
     slideModeButton.setAttribute('aria-pressed',String(active));
     if(active===slideMode)return;
@@ -1180,9 +1204,10 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     windowTools.setSlides(active,end);
     tray?.setSlides(active,end);
     if(menu.classList.contains('windowsOnly'))head.querySelector('strong').textContent=active?'放映控制':'当前窗口';
-    if(!active){windowTools.poll();tray?.poll()}
+    if(!active&&save){windowTools.poll();tray?.poll()}
   }
   function restoreActions(){
+    if(prefs?.manualSlideControls)manualScene=prefs.manualSlideControls();
     if(prefs?.slideControls)chooseActions(prefs.slideControls(),false);
   }
   let tray;
@@ -1268,7 +1293,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   details.textContent='连接详情';
   attach(details,'info');
   if(control)tray=installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorate,menu,session,prefs,guide});
-  if(control)chooseActions(prefs?.slideControls?.()===true,false);
+  if(control){manualScene=prefs?.manualSlideControls?.()===true;chooseActions(prefs?.slideControls?.()===true,false)}
   if(control&&!clipboard){
     const notice=document.createElement('small');
     notice.textContent='当前连接暂不支持自动同步';
@@ -1332,10 +1357,16 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
       place();
       return document.activeElement===input;
     },
-    windowResult(value){windowTools?.result(value);tray?.result(value)},
+    windowResult:receiveWindow,
     curtainState(state,blocked){tray?.curtain(state,blocked)},
     refreshWindows(){restoreActions();tray?.refresh()},
-    pollWindows(){windowTools?.poll();tray?.poll()},
+    pollWindows(){
+      if(!windowAction||!enabled()||document.hidden)return;
+      // The regular row is hidden while presenting; keep probing for exit.
+      if(slideMode||(!menu.hidden&&!menu.classList.contains('windowsOnly'))||tray?.rowHidden()){
+        windowAction('status');
+      }else {windowTools?.poll();tray?.poll()}
+    },
     displaySelected(index){
       if(displayButton)displayButton.dataset.value='显示器 '+index;
     },

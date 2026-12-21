@@ -182,5 +182,43 @@ with sync_playwright() as pw:
     assert page.locator('#windowSlideNext').is_visible()
     page.locator('#windowMode').click()
     assert page.locator('#windowMax').is_visible()
+    page.locator('#launcher').click()
+    def scene(value):
+        page.evaluate("value=>channel.onmessage({data:'window:'+value})",value)
+    page.evaluate("""()=>{
+        window.manual=true;slides=true;
+        DesktopPreferences.manualSlideControls=()=>manual;
+        DesktopPreferences.setSlideControls=(s,m)=>{slides=s;manual=m};
+        toolbar.refreshWindows();
+    }""")
+    scene("normal:1")
+    assert page.locator('#barSlideNext').is_visible()
+    scene("normal:2")
+    assert page.locator('#barMax').is_visible() and not page.evaluate("manual")
+    scene("slideshow:1")
+    assert page.locator('#barSlideNext').is_hidden()
+    scene("slideshow:3")
+    assert page.locator('#barSlideNext').is_visible()
+    page.evaluate("sent.length=0;toolbar.pollWindows()")
+    assert page.evaluate("sent.join()")=='window:status'
+    scene("unavailable")
+    assert page.locator('#barSlideNext').is_visible()
+    scene("fullscreen:4")
+    assert page.locator('#barMax').inner_text()=='退出全屏'
+    scene("slideshow:5")
+    page.locator('#launcher').click()
+    page.locator('#windowMode').click()
+    page.locator('#launcher').click()
+    scene("slideshow:5")
+    assert page.locator('#barSlideNext').is_hidden()
+    scene("maximized:6")
+    assert page.locator('#barMax').inner_text()=='还原'
+    scene("slideshow:7")
+    assert page.locator('#barSlideNext').is_visible()
+    page.locator('#barSlideEnd').click()
+    scene("slideshow:7")
+    assert page.locator('#barSlideNext').is_hidden()
+    scene("normal:8")
+    assert page.locator('#barMax').inner_text()=='最大化'
     assert not errors,errors
     browser.close()

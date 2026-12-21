@@ -69,9 +69,16 @@ final class DesktopWebView extends WebView {
             return viewer!=null && viewer.getContext() instanceof RemoteDesktopActivity &&
                 ((RemoteDesktopActivity)viewer.getContext()).slideControls;
         }
-        @JavascriptInterface public void setSlideControls(boolean enabled) {
-            if(viewer!=null && viewer.getContext() instanceof RemoteDesktopActivity)
-                ((RemoteDesktopActivity)viewer.getContext()).slideControls=enabled;
+        @JavascriptInterface public boolean manualSlideControls() {
+            return viewer!=null && viewer.getContext() instanceof RemoteDesktopActivity &&
+                ((RemoteDesktopActivity)viewer.getContext()).manualSlideControls;
+        }
+        @JavascriptInterface public void setSlideControls(boolean enabled, boolean manual) {
+            if(viewer!=null && viewer.getContext() instanceof RemoteDesktopActivity) {
+                RemoteDesktopActivity session=(RemoteDesktopActivity)viewer.getContext();
+                session.slideControls=enabled;
+                session.manualSlideControls=manual;
+            }
         }
         @JavascriptInterface public String loadMachine() { return preferences.getString("geometry", ""); }
         @JavascriptInterface public void saveMachine(String state) {

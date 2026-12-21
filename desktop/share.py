@@ -273,7 +273,7 @@ class Screen(VideoStreamTrack):
                 if getattr(self, "focus", None):
                     self.focus(focus[1].decode("ascii")+":"+focus[2].decode("ascii"))
                 continue
-            window = re.fullmatch(rb"VG-WINDOW (armed|normal|fullscreen|fullscreenUnsupported|busy|maximized|restored|closed|minimized|unsupported|unavailable|cancelled)\n", header)
+            window = re.fullmatch(rb"VG-WINDOW ((?:normal|fullscreen|maximized|slideshow|unavailable)(?::[0-9]{1,9})?|armed|fullscreenUnsupported|busy|restored|closed|minimized|unsupported|cancelled)\n", header)
             if window:
                 if getattr(self, "window_result", None):
                     self.window_result(window[1].decode("ascii"))
