@@ -353,7 +353,8 @@ public final class RemoteDesktopActivity extends Activity {
     private void showDetails() {
         if (!resumed || isFinishing() || isDestroyed()) return;
         boolean canUpgrade = upgradeAllowed();
-        overlay.showDetails(route, probeResult, probeTimings, stage, error, this::diagnostics, !canUpgrade ? null : () -> {
+        boolean keepingLogin = current != null && current.login != null && current.login.holdingLogin();
+        overlay.showDetails(route, probeResult, probeTimings, stage, error, keepingLogin, this::diagnostics, !canUpgrade ? null : () -> {
             if (!resumed || upgrade != null || current == null || current.stopped || route != Route.VNC) return;
             cancelSelection();
             ui.removeCallbacks(poll);
@@ -801,9 +802,13 @@ public final class RemoteDesktopActivity extends Activity {
             removeShield();
             candidate.view().setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
             overlay.hide(candidate.hasDetailsAction());
-            overlay.tip.show(Tip.UPGRADED, ConnectionTipView.DURATION);
+            // Both pages acknowledged the handoff. Tie the input-free VNC socket to this
+            // WebRTC session only, including its original deadline and revocation paths.
+            content.removeView(old.view());
+            if (old.holdLogin()) next.login = old;
+            else dispose(old);
+            overlay.tip.show(next.login == null ? Tip.UPGRADED : Tip.LOGIN_HELD, ConnectionTipView.DURATION);
             next.updateInput();
-            dispose(old);
         }
 
         void abort() {
@@ -828,6 +833,7 @@ public final class RemoteDesktopActivity extends Activity {
         final long generation = GENERATIONS.incrementAndGet();
         final boolean replacing = route == Route.VNC && planner.spent();
         private boolean stopped, authenticated, firstFrame, live, inputEnabled, pageReady;
+        private RemoteDesktopTransport login;
         private boolean disconnected, awaitingFrame, restoring;
 
         @Override public void connectivity(long token, boolean connected) {
@@ -1196,6 +1202,11 @@ public final class RemoteDesktopActivity extends Activity {
             if (this == current) ui.removeCallbacks(grace);
             stopped = true;
             updateInput();
+            if (login != null) {
+                RemoteDesktopTransport old = login;
+                login = null;
+                dispose(old);
+            }
             if (prompt != null) prompt.close();
             credentials.close();
             active = null;

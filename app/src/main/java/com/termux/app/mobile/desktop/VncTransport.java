@@ -50,7 +50,7 @@ final class VncTransport implements RemoteDesktopTransport {
         boolean queued, acknowledged;
     }
 
-    private enum Traffic { PROTOCOL, AUTH, INPUT, RELEASE, FENCE }
+    private enum Traffic { PROTOCOL, AUTH, INPUT, RELEASE, FENCE, HOLD }
 
     private static final class Frame {
         final byte[] bytes;
@@ -115,6 +115,9 @@ final class VncTransport implements RemoteDesktopTransport {
     private final BlockingQueue<Frame> outgoing = new ArrayBlockingQueue<>(256);
     private volatile Process tunnel;
     private volatile boolean closed;
+    private volatile boolean held;
+    // Writer-owned copy of the last EnableContinuousUpdates rectangle, never credentials.
+    private byte[] continuous;
     private volatile String problem = "SSH";
     private LocalFailure localFailure;
     private DesktopWebView viewer;
@@ -202,7 +205,7 @@ final class VncTransport implements RemoteDesktopTransport {
     }
 
     private void receive(String data) {
-        if (data == null || data.length() > 131072) return;
+        if (held || data == null || data.length() > 131072) return;
         if ("details".equals(data)) { listener.onDetails(generation); return; }
         if ("exit".equals(data)) {
             if (failed) host.finish(); // The session has closed. Only the error page is attached.
@@ -461,6 +464,16 @@ final class VncTransport implements RemoteDesktopTransport {
         Frame frame = outgoing.take();
         try {
             if (closed || (frame.response != null && !valid(frame.response))) return;
+            if (frame.traffic == Traffic.HOLD) {
+                if (continuous != null) {
+                    continuous[1] = 0;
+                    out.write(continuous);
+                    out.flush();
+                    continuous = null;
+                }
+                return;
+            }
+            if (held) return;
             if (frame.traffic == Traffic.FENCE) {
                 ui.post(() -> {
                     if (!closed && frame.epoch == inputEpoch) completeClear(frame.viewport);
@@ -469,6 +482,8 @@ final class VncTransport implements RemoteDesktopTransport {
             }
             if (frame.traffic == Traffic.RELEASE && !requiredRelease(frame)) return;
             if (frame.traffic == Traffic.INPUT && (!inputEnabled || frame.epoch != inputEpoch)) return;
+            if (frame.traffic == Traffic.PROTOCOL && authenticated && frame.bytes.length == 10 && frame.type() == 150)
+                continuous = frame.bytes[1] == 1 ? frame.bytes.clone() : null;
             out.write(frame.bytes);
             DesktopSessionLog log = listener == null ? null : listener.diagnostics();
             if (log != null) {
@@ -502,6 +517,7 @@ final class VncTransport implements RemoteDesktopTransport {
         byte[] buffer = new byte[32768];
         boolean first = true;
         for (int n; !closed && (n = input.read(buffer)) != -1;) {
+            if (held) continue;
             // Observe the flush before backpressure, encoding or UI scheduling can delay this batch.
             Attempt active = attempt;
             Attempt sent = active != null && active.flushed ? active : null;
@@ -513,6 +529,7 @@ final class VncTransport implements RemoteDesktopTransport {
                 connected.run();
             }
             window.acquire();
+            if (held) continue;
             String prefix = sent == null ? "b:" : "b:" + sent.id + ":";
             String data = prefix + Base64.encodeToString(buffer, 0, n, Base64.NO_WRAP);
             ui.post(() -> {
@@ -545,6 +562,7 @@ final class VncTransport implements RemoteDesktopTransport {
     private void error(String code) {
         ui.post(()->{
             if(closed)return;
+            if (held) { stopTunnel(); return; }
             localFailure = tunnelFailure(code);
             if (port != null && started) {
                 port.postMessage(new WebMessage("error:" + code));
@@ -567,7 +585,24 @@ final class VncTransport implements RemoteDesktopTransport {
         else emit(Event.FAILED);
     }
 
+    @Override public boolean holdLogin() {
+        // macOS can lock the login session as soon as the last VNC viewer disconnects.
+        // After the release fence, retire the renderer permanently, not the SSH socket.
+        if (closed || failed || !authenticated || !live || inputEnabled || pendingClear != null) return false;
+        if (held) return true;
+        held = true;
+        ui.removeCallbacks(timeout);
+        for (Frame frame; (frame = outgoing.poll()) != null;) frame.wipe();
+        outgoing.add(new Frame(new byte[0], null, Traffic.HOLD, inputEpoch));
+        window.release(); // Wake a reader waiting for an acknowledgement from the retired page.
+        detach();
+        return true;
+    }
+
+    @Override public boolean holdingLogin() { return held && !closed; }
+
     @Override public void setInputEnabled(boolean enabled) {
+        if (held) return;
         if (viewer == null || closed || !live) return;
         if (!enabled) inputEnabled = false;
         pendingClear = null;

@@ -698,6 +698,31 @@ public class VncTransportTest {
         assertEquals(1, pending.size());
     }
 
+    @Test public void heldLoginDropsViewerInputAndAllFrameRequests() throws Exception {
+        inputSession(true);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        packet("protocol",1,150,1,0,0,0,0,0,42,0,38);
+        transport.writeNext(out);
+        out.reset();
+        assertFalse(transport.holdLogin());
+        transport.setInputEnabled(false);
+        packet("protocol",2,3,1,0,0,0,0,0,42,0,38);
+        assertTrue(transport.holdLogin());
+        assertNull(ReflectionHelpers.getField(transport,"viewer"));
+        assertNull(ReflectionHelpers.getField(transport,"port"));
+        transport.setInputEnabled(true);
+        assertFalse((boolean)ReflectionHelpers.getField(transport,"inputEnabled"));
+        assertFalse((boolean)ReflectionHelpers.getField(transport,"closed"));
+        packet("input",2,5,1,0,7,0,8);
+        packet("protocol",2,3,1,0,0,0,0,0,42,0,38);
+        java.util.Queue<?> frames=ReflectionHelpers.getField(transport,"outgoing");
+        while (!frames.isEmpty()) transport.writeNext(out);
+        assertArrayEquals(new byte[]{(byte)150,0,0,0,0,0,0,42,0,38},out.toByteArray());
+        transport.readFrames(new java.io.ByteArrayInputStream(new byte[32768*12]),()->fail());
+        transport.close();
+        assertTrue((boolean)ReflectionHelpers.getField(transport,"closed"));
+    }
+
     @Test public void pausedWriterDropsAndWipesQueuedKeysAndPointerButPreservesProtocolAndReleases() throws Exception {
         inputSession(true);
         java.util.Queue<?> frames = ReflectionHelpers.getField(transport, "outgoing");

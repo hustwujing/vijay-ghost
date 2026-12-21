@@ -48,6 +48,9 @@ interface RemoteDesktopTransport extends AutoCloseable {
     void start(Listener listener);
     default void clipboard(String value) {}
     default void prioritizeHandshake(boolean active) {}
+    /** Retain only the authenticated screen sharing connection after input has drained. */
+    default boolean holdLogin() { return false; }
+    default boolean holdingLogin() { return false; }
     void setInputEnabled(boolean enabled);
     void clearInputState();
     /** Called after disabling native input. Null means the old page could not quiesce. */

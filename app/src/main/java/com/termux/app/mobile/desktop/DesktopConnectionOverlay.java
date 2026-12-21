@@ -116,7 +116,7 @@ final class DesktopConnectionOverlay extends FrameLayout {
         }
     }
 
-    void showDetails(Route route, ProbeResult probe, String timings, Event stage, String code, Runnable diagnostics, Runnable upgrade) {
+    void showDetails(Route route, ProbeResult probe, String timings, Event stage, String code, boolean keepingLogin, Runnable diagnostics, Runnable upgrade) {
         if (dialog != null && dialog.isShowing()) return;
         String method = route == Route.VNC ? "VNC" : route == Route.WEBRTC ? "WebRTC" : "—";
         String report = "连接方式  " + method + "\n预检  " + (probe == null ? "—" : probe.name())
@@ -124,6 +124,7 @@ final class DesktopConnectionOverlay extends FrameLayout {
             + "\n阶段  " + (stage == null ? "SELECTING" : stage.name())
             + "\n错误码  " + (code == null ? "—" : code);
         String advice = reason(probe);
+        if (keepingLogin) advice = "画面与操作均使用 WebRTC。为避免切换时 Mac 自动锁屏，本次会话保留 VNC 登录连接。退出时同时关闭，Mac 可能自动锁屏。";
         if ("PREPARE_TIMEOUT".equals(code)) advice="低延迟连接等待首帧超时，仍可使用当前桌面。";
         if ("INPUT_TRANSFER_TIMEOUT".equals(code)) advice="输入交接超时，已恢复兼容连接。";
         if ("DEVICE_PROOF_REJECTED".equals(code)) advice="设备验证未完成，请检查设备授权和连接记录。";

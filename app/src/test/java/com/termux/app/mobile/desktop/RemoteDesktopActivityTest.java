@@ -69,7 +69,13 @@ public class RemoteDesktopActivityTest {
         final long generation;
         Listener listener;
         int starts, enables, clears, closes, freezes;
-        boolean prioritizing;
+        boolean prioritizing, parked;
+        public boolean holdLogin() {
+            assertFalse(enabled);
+            assertEquals(0, closes);
+            parked = true;
+            return true;
+        }
         @Override public void prioritizeHandshake(boolean active) { prioritizing=active; }
         Route route;
         DesktopCredentialLease lease;
@@ -1108,11 +1114,34 @@ public class RemoteDesktopActivityTest {
             next.resumed.accept(true);
             assertCorrelation(old, next, "HANDOFF");
             next.resumed.accept(true);
-            assertEquals(1, old.closes);
+            assertTrue(old.parked);
+            assertNull(old.view.getParent());
+            assertEquals(0, old.closes);
             assertEquals(1, next.enables);
+            old.emit(Event.CLOSED);
+            assertTrue(next.enabled);
+            owner.pause().resume();
+            assertFalse(old.enabled);
+            assertEquals(0, old.closes);
+            assertTrue(next.enabled);
             owner.get().finish();
             assertEquals(1, old.closes);
             assertEquals(1, next.closes);
+        }
+    }
+
+    @Test public void upgradedConnectionFailureReleasesLoginOnce() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner = build(RemoteDesktopActivity.intent(context,"office",true))) {
+            Fake next = prepareUpgrade(owner), old = sessions.get(0);
+            next.live();
+            old.cleared.accept(Fake.VIEW);
+            next.resumed.accept(true);
+            assertTrue(old.parked);
+            assertEquals(0,old.closes);
+            next.emit(Event.CLOSED);
+            assertEquals(1,old.closes);
+            assertFalse(old.enabled);
+            assertTrue(owner.get().isFinishing());
         }
     }
 
