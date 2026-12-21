@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
-import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -138,7 +137,6 @@ final class DesktopConnectionOverlay extends FrameLayout {
             .setPositiveButton("关闭", null);
         if (upgrade != null) builder.setNegativeButton("检查低延迟连接", (d,i)->upgrade.run());
         dialog = builder.create();
-        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
     }
 

@@ -295,7 +295,9 @@ public final class RemoteDesktopActivity extends Activity {
         recovery = new DesktopReconnect(state == null ? now() : state.getLong("desktopStart", now()));
         if (state != null) recovery.attempts = state.getInt("desktopAttempts");
         log = DesktopSessionLog.start(DesktopLogStore.get(this), getIntent().getStringExtra("shortcut"));
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // Allow manual screenshots. Credential dialogs protect their own windows.
+        if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false);
         FrameLayout root = new FrameLayout(this);
         root.setSaveFromParentEnabled(false);
         root.setBackgroundColor(0xff0b1018);

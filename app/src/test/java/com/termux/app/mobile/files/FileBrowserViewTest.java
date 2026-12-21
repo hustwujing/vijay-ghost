@@ -45,6 +45,19 @@ public class FileBrowserViewTest {
         }
     }
 
+    @Test public void fileWindowAllowsScreenshots() {
+        android.content.Context c = org.robolectric.RuntimeEnvironment.getApplication();
+        new com.termux.app.mobile.shortcut.ConnectionShortcutRepository(c).save(
+                new com.termux.app.mobile.shortcut.ConnectionShortcut("files","Files","host","tester"));
+        android.content.Intent intent = new android.content.Intent(c,RemoteFilesActivity.class)
+                .putExtra("shortcut","files");
+        try (org.robolectric.android.controller.ActivityController<RemoteFilesActivity> owner =
+                Robolectric.buildActivity(RemoteFilesActivity.class,intent).create()) {
+            assertFalse(owner.get().isFinishing());
+            assertEquals(0,owner.get().getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE);
+        }
+    }
+
     @Test public void portrait() throws Exception { verify(390,780); }
     @Test public void landscape() throws Exception { verify(790,320); }
     @Test public void narrow() throws Exception { verify(280,496); }

@@ -58,7 +58,7 @@ public final class RemoteFilesActivity extends Activity {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false);
         for (ConnectionShortcut m : new ConnectionShortcutRepository(this).list())
             if (m.getId().equals(getIntent().getStringExtra("shortcut"))
                     && m.getType() == ConnectionShortcut.Type.SSH) machine = m;

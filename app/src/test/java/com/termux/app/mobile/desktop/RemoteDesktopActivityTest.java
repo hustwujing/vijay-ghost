@@ -412,7 +412,7 @@ public class RemoteDesktopActivityTest {
         }
     }
 
-    @Test public void singlePrivateSecureRootSurvivesHandledRotationWithoutReopeningInput() throws Exception {
+    @Test public void desktopAllowsScreenshotsAndKeepsInputAcrossRotation() throws Exception {
         try (ActivityController<RemoteDesktopActivity> owner = open()) {
             RemoteDesktopActivity activity = owner.get();
             ActivityInfo info = context.getPackageManager().getActivityInfo(intent.getComponent(), 0);
@@ -422,7 +422,8 @@ public class RemoteDesktopActivityTest {
                     context.getPackageManager().getActivityInfo(new android.content.ComponentName(context,
                         "com.termux.app.mobile.runtime." + name), 0));
             }
-            assertTrue((activity.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0);
+            assertEquals(0, activity.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE);
+            assertTrue((activity.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0);
             Fake first = sessions.get(0);
             assertFalse(first.enabled);
             first.live();
@@ -797,6 +798,7 @@ public class RemoteDesktopActivityTest {
     private String details(RemoteDesktopActivity activity) {
         tag(activity, "desktop_details").performClick();
         AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+        assertEquals(0, dialog.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE);
         String message = shadowOf(dialog).getMessage().toString();
         dialog.dismiss();
         for (String forbidden : new String[]{"host", "user", "Office", "office", "SDP", "candidate:", "password"})
