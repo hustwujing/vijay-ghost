@@ -38,21 +38,6 @@ public final class RemoteFilesActivity extends Activity {
     private final Set<Job> running = new HashSet<>();
     private volatile int generation;
 
-    private Button button(LinearLayout row, String label, Runnable action) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setOnClickListener(v -> action.run());
-        b.setAllCaps(false);
-        b.setTextColor(RelayUi.color(this,R.color.mr_blue));
-        b.setTextSize(14);
-        b.setPadding(0,0,0,0);
-        b.setBackground(RelayUi.surface(this,R.color.mr_blue_soft,12,false));
-        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(0,-2,1);
-        if(row.getChildCount()>0) params.setMarginStart(RelayUi.dp(this,6));
-        row.addView(b,params);
-        return b;
-    }
-
     private TextView text(LinearLayout parent, String label) {
         TextView t=RelayUi.text(this,label,14,R.color.mr_text,false);
         t.setPadding(0,RelayUi.dp(this,6),0,RelayUi.dp(this,8));
@@ -322,6 +307,7 @@ public final class RemoteFilesActivity extends Activity {
         submit(batch);
     }
 
+    private final Set<Job> saving = new HashSet<>();
     private final Set<Job> deniedJobs = new HashSet<>();
     private final Map<Job, String> status = new HashMap<>();
     private final Map<Job, TextView> labels = new HashMap<>();
@@ -329,7 +315,7 @@ public final class RemoteFilesActivity extends Activity {
     private void render() {
         browser.setCount(tasks.size());
         jobs.removeAllViews();
-        text(jobs, tasks.isEmpty() ? "暂无传输任务" : "支持后台传输。下载副本保留 24 小时，请及时另存为。");
+        text(jobs, tasks.isEmpty() ? "暂无传输任务" : "应用内副本保留 24 小时。保存到手机的文件可长期保留。");
         labels.clear();
         for (Job j : tasks.values()) {
             boolean done = j.data.has("done");
@@ -354,23 +340,39 @@ public final class RemoteFilesActivity extends Activity {
                     if (deniedJobs.contains(j) && !queue.expired(j) && !j.data.optBoolean("cancelled")) start(j);
                 }));
             }
-            LinearLayout bar = new LinearLayout(this);
+            if (done && !j.upload() && Build.VERSION.SDK_INT >= 29) {
+                boolean busy = saving.contains(j);
+                boolean saved = j.data.has("downloadUri");
+                if (saved) text(card, "手机下载 / " + j.value("downloadName"))
+                        .setTextColor(RelayUi.color(this, R.color.mr_green));
+                Button folder = RelayUi.button(this, busy ? "正在保存…" :
+                        saved ? "打开下载文件夹" : "保存并打开文件夹", true);
+                folder.setEnabled(!busy);
+                folder.setSingleLine(true);
+                folder.setAutoSizeTextTypeUniformWithConfiguration(12, 16, 1,
+                        android.util.TypedValue.COMPLEX_UNIT_SP);
+                folder.setOnClickListener(v -> saveToDownloads(j));
+                card.addView(folder);
+                if (busy) continue;
+                RelayUi.space(card, 8);
+            }
+            TransferActions bar = new TransferActions(this);
             card.addView(bar);
             if (done) {
                 if (!j.upload()) {
-                    button(bar, "打开", () -> confirm(j));
-                    button(bar, "另存为", () -> saveAs(j));
+                    bar.addAction("打开", () -> confirm(j));
+                    bar.addAction("另存为", () -> saveAs(j));
                 }
-                button(bar, j.upload() ? "移除记录" : "删除应用内副本", () -> cancel(j));
+                bar.addAction(j.upload() ? "移除记录" : "删除应用内副本", () -> cancel(j));
             } else if (running.contains(j)) {
-                button(bar, "暂停", () -> j.stopped = true);
-                button(bar, "取消", () -> cancel(j));
+                bar.addAction("暂停", () -> j.stopped = true);
+                bar.addAction("取消", () -> cancel(j));
             } else {
                 if (!queue.expired(j) && !j.data.optBoolean("cancelled")) {
-                    button(bar, "继续", () -> start(j));
-                    if (j.upload()) button(bar, "重选", () -> pick(j));
+                    bar.addAction("继续", () -> start(j));
+                    if (j.upload()) bar.addAction("重选", () -> pick(j));
                 }
-                button(bar, "取消", () -> cancel(j));
+                bar.addAction("取消", () -> cancel(j));
             }
         }
     }
@@ -539,7 +541,10 @@ public final class RemoteFilesActivity extends Activity {
             a.running.remove(j);
             if (!j.stopped && accessDenied(error)) a.deniedJobs.add(j);
             if (error != null) a.status.put(j, j.stopped ? "已暂停" : a.reason(error));
-            else if (j.upload() && a.foreground) a.browse(j.value("folder"));
+            else if (a.foreground) {
+                if (j.upload()) a.browse(j.value("folder"));
+                else a.message("已下载到应用内 · 文件 → 传输");
+            }
             a.render();
         }
     }
@@ -581,6 +586,48 @@ public final class RemoteFilesActivity extends Activity {
         return new Intent(Intent.ACTION_VIEW)
                 .setDataAndType(uri, apk ? "application/vnd.android.package-archive" : "*/*")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    }
+
+    @android.annotation.TargetApi(29)
+    private void saveToDownloads(Job j) {
+        if (removing.contains(j) || !saving.add(j)) return;
+        render();
+        WORK.execute(() -> {
+            try {
+                ContentResolver resolver = getContentResolver();
+                boolean existing = j.data.has("downloadUri");
+                Uri uri = existing ? Uri.parse(j.value("downloadUri"))
+                        : DownloadExport.save(resolver, queue.result(j), j.value("done"));
+                String actual = DownloadExport.savedName(resolver, uri);
+                if (existing && actual == null) {
+                    j.data.remove("downloadUri");
+                    j.data.remove("downloadName");
+                } else {
+                    j.data.put("downloadUri", uri.toString());
+                    j.data.put("downloadName", actual == null ? j.value("name") : actual);
+                }
+                queue.save(j);
+                runOnUiThread(() -> {
+                    saving.remove(j);
+                    if (isDestroyed() || isFinishing()) return;
+                    render();
+                    if (!foreground) return;
+                    if (existing && actual == null) {
+                        message("下载目录中未找到原副本，请重新保存");
+                        return;
+                    }
+                    if (!existing) message(actual == null ? "已保存到手机「下载」" : "已保存到下载 / " + actual);
+                    if (!DownloadExport.open(this)) message("请在系统文件管理器中打开「下载」");
+                });
+            } catch (Exception failure) {
+                runOnUiThread(() -> {
+                    saving.remove(j);
+                    if (isDestroyed() || isFinishing()) return;
+                    render();
+                    if (foreground) message("无法保存到下载目录，请检查存储空间或使用「另存为」");
+                });
+            }
+        });
     }
 
     private void saveAs(Job j) {
