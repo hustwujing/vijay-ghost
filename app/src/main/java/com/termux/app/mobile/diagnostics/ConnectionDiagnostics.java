@@ -29,7 +29,8 @@ public final class ConnectionDiagnostics {
             r.network=cap!=null&&cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
             for(Network n:cm.getAllNetworks()){NetworkCapabilities c=cm.getNetworkCapabilities(n);if(c!=null&&c.hasTransport(NetworkCapabilities.TRANSPORT_VPN))r.vpn=true;}
         }
-        r.health=new RelayHealthProbe().check();
+        RelayProgress live=RelayTunnelService.progress();
+        r.health=live!=null && live.health!=null?live.health:new RelayHealthProbe().check();
         r.authStages=AuthTrace.read();
         if(r.network){
             ExecutorService resolver=Executors.newSingleThreadExecutor(task->{Thread t=new Thread(task,"relay-dns-check");t.setDaemon(true);return t;});

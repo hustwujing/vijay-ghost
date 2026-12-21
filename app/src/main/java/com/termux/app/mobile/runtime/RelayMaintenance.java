@@ -9,6 +9,7 @@ public final class RelayMaintenance {
         Auth connect();
         void repair();
         void invalidate();
+        default boolean awaitVerification(int round) { return false; }
         default boolean canReuse() { return false; }
     }
     private final Backend backend;
@@ -19,6 +20,14 @@ public final class RelayMaintenance {
     public RelayMaintenance(Backend backend) { this.backend = backend; }
     public State state() { return state; }
     public void credentialsChanged() { blocked = false; failures = 0; }
+    /** During backoff only observe the existing path. Never reconnect or consume a retry. */
+    boolean verifyOnly() {
+        if(!backend.healthy())return false;
+        state=State.CONNECTED;
+        failures=0;
+        failedRepairs=0;
+        return true;
+    }
     public int tick() {
         return tick(false);
     }
@@ -26,7 +35,7 @@ public final class RelayMaintenance {
         // A deliberate retry starts a new countdown without clearing authentication blocks.
         if (manual) failures = 0;
         try {
-            if (backend.healthy()) { state = State.CONNECTED; failures = 0; failedRepairs = 0; return 15; }
+            if (verifyOnly()) return 15;
             if (blocked && !backend.canReuse()) { state = State.CREDENTIAL_REQUIRED; return 15; }
             state = State.CONNECTING;
             Auth auth = backend.connect();
@@ -35,7 +44,12 @@ public final class RelayMaintenance {
             }
             if (auth == Auth.CONNECTED) {
                 backend.repair();
-                if (backend.healthy()) { state = State.CONNECTED; failures = 0; failedRepairs = 0; return 15; }
+                // A newly allocated port may become reachable after the first probe.
+                // Recheck identity only, never repeat login or recreate the forward here.
+                for (int round=0; round<=2; round++) {
+                    if (round>0 && !backend.awaitVerification(round)) break;
+                    if (verifyOnly()) return 15;
+                }
                 if (++failedRepairs >= 2) {
                     // Reverse forwarding may fail while outbound terminals are still healthy.
                     // Existing masters use ServerAlive to expire a dead remote transport.

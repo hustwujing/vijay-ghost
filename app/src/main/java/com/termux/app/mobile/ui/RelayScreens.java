@@ -53,6 +53,7 @@ public final class RelayScreens {
         health.addView(text(a,"›",22,R.color.mr_secondary,false));
         health.setOnClickListener(v->status.performClick());
         tunnel.addView(health);
+        status.addRecoveryControls(tunnel);
         space(tunnel,12);
         divider(tunnel,0);
         Button phoneAccess=navigationLabel(a,"从其他电脑访问手机");

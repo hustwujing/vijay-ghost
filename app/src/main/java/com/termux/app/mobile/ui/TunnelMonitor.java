@@ -24,18 +24,13 @@ final class TunnelMonitor {
         executor.scheduleWithFixedDelay(()->check(version),0,15,TimeUnit.SECONDS);
     }
     private void check(int version) {
-        if(RelayTunnelService.retryPending())return;
+        if(RelayTunnelService.currentState()!=null || RelayTunnelService.retryPending())return;
         long revision=RelayTunnelService.retryRevision();
         RelayHealthProbe.Snapshot snapshot=new RelayHealthProbe().check();
         main.post(()->{
-            if(generation==version && observer!=null && !RelayTunnelService.retryPending()
+            if(RelayTunnelService.currentState()==null && generation==version && observer!=null && !RelayTunnelService.retryPending()
                 && revision==RelayTunnelService.retryRevision())observer.accept(snapshot);
         });
-    }
-    void refresh() {
-        if(executor==null||observer==null)return;
-        observer.accept(new RelayHealthProbe.Snapshot(RelayHealthProbe.State.CHECKING,0));
-        int version=generation;executor.execute(()->check(version));
     }
     void stop() {
         generation++;observer=null;

@@ -22,11 +22,15 @@ public final class AuthTrace {
     }
     private final File file;
     private final List<String> entries=new ArrayList<>();
-    public AuthTrace(File file){this.file=file;}
+    private final java.util.function.Consumer<String> observer;
+    public AuthTrace(File file){this(file,null);}
+    private AuthTrace(File file,java.util.function.Consumer<String> observer){this.file=file;this.observer=observer;}
+    public static AuthTrace production(java.util.function.Consumer<String> observer){return new AuthTrace(path(),observer);}
     public static AuthTrace production(){return new AuthTrace(path());}
     private static File path(){return new File(TermuxConstants.TERMUX_HOME_DIR,".local/state/mobile-relay/auth-stages");}
     public synchronized void record(String code){
         if(label(code)==null)return;
+        if(observer!=null)observer.accept(code);
         if(code.equals("started"))entries.clear();
         if(entries.size()==16)entries.remove(0);
         entries.add(System.currentTimeMillis()+" "+code);

@@ -626,7 +626,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
         }
     }
 
-    private void showRelayCredentialDialog(@Nullable ConnectionShortcut shortcut) {
+    public void showRelayCredentialDialog(@Nullable ConnectionShortcut shortcut) {
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
         TextView account = new TextView(this);

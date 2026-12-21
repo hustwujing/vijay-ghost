@@ -21,7 +21,7 @@ public final class ConnectionDiagnosis {
             case "port_unavailable":return "固定回连端口申请失败，可能被占用或被 Relay 拒绝。请更换端口或改用动态分配。";
             case "forward_unavailable":return "已登录 Relay，但手机回连端口尚未建立。";
             case "listener_start_failed":return "手机 SSH 监听无法启动，可能被旧进程占用。请在系统应用详情中强制停止 vijay ghost 后重新打开；已有终端会话会断开，配置和密钥会保留。";
-            case "verification_failed":return "手机回连检查失败，正在尝试重建通道。";
+            case "verification_failed":return "回连路径未通过手机身份验证，请检查网络和公司 VPN。";
             case "timeout":return "检查超时，请确认网络和公司 VPN 稳定。";
             case "paused":return "手机回连已暂停；其他设备暂时无法通过此通道访问手机。";
             case "relay_unavailable":return "Relay 尚未登录或连接已断开。";

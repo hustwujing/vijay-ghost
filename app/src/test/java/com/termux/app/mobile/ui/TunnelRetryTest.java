@@ -16,6 +16,8 @@ public class TunnelRetryTest {
         Assert.assertEquals("立即重试",dialog.getButton(DialogInterface.BUTTON_POSITIVE).getText().toString());
         dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        Assert.assertTrue(dialog.isShowing());
+        Assert.assertFalse(dialog.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled());
         Intent started=Shadows.shadowOf(RuntimeEnvironment.getApplication()).getNextStartedService();
         Assert.assertNotNull(started);Assert.assertEquals("retry",started.getAction());
         Assert.assertEquals(RelayTunnelService.class.getName(),started.getComponent().getClassName());

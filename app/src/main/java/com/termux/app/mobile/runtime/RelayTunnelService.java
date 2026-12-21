@@ -23,6 +23,38 @@ public final class RelayTunnelService extends Service {
     private static volatile long retryRequested, retryFinished;
     private static volatile long retryStarted;
     private long scheduledRetry;
+    private static volatile RelayProgress published;
+    private volatile RelayProgress attempt;
+    private RelayHealthProbe.Snapshot measured;
+    private int attempts;
+    private long lastSuccess;
+    private boolean repairing;
+    private long verificationStarted,probeStarted;
+    public static RelayProgress progress(){return published;}
+    public static boolean reconnecting(){
+        RelayProgress p=published;
+        return retryPending() || (p!=null && p.running());
+    }
+
+    private synchronized void advance(RelayProgress.Step step) {
+        if(destroyed || controls.isPaused() || attempt==null)return;
+        RelayProgress updated=attempt.advance(step,SystemClock.elapsedRealtime());
+        if(updated==attempt)return;
+        attempt=updated;
+        publishStep();
+    }
+
+    private synchronized void publishStep() {
+        if(destroyed || controls.isPaused())return;
+        published=attempt;
+        notifyStatus("正在重连 · "+attempt.step.title);
+    }
+
+    private void notifyStatus(String text) {
+        try {
+            if(!destroyed)((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(NOTIFICATION,notification(text));
+        } catch(RuntimeException ignored) { /* Notification delivery cannot change tunnel health. */ }
+    }
     public static boolean retryPending() {
         return retryRequested != retryFinished && SystemClock.elapsedRealtime()-retryStarted < 90000;
     }
@@ -32,7 +64,7 @@ public final class RelayTunnelService extends Service {
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private RelayMaintenance maintenance;
-    private ScheduledFuture<?> next;
+    private ScheduledFuture<?> next,followUp;
     private volatile boolean destroyed;
     private String account = "";
 
@@ -42,7 +74,7 @@ public final class RelayTunnelService extends Service {
     public static int retrySeconds() { return (int)Math.max(0,(nextCheckAt-SystemClock.elapsedRealtime()+999)/1000); }
     public static boolean isPaused(Context context) { return new ChannelControls(context).isPaused(); }
     public static synchronized void retryNow(Context context) {
-        if(isPaused(context) || retryPending())return;
+        if(isPaused(context) || reconnecting())return;
         nextCheckAt=0;
         retryStarted=SystemClock.elapsedRealtime();
         Intent i=new Intent(context,RelayTunnelService.class).setAction("retry")
@@ -51,7 +83,7 @@ public final class RelayTunnelService extends Service {
     }
     public static void setPaused(Context context,boolean paused) {
         new ChannelControls(context).setPaused(paused);
-        if(paused)retryFinished=retryRequested;
+        if(paused){retryFinished=retryRequested;published=null;}
         if(!paused){ensureStarted(context,false);return;}
         Intent i=new Intent(context,RelayTunnelService.class).setAction("pause");
         if(Build.VERSION.SDK_INT>=26)context.startForegroundService(i);else context.startService(i);
@@ -77,14 +109,25 @@ public final class RelayTunnelService extends Service {
         startForeground(NOTIFICATION, notification("正在连接 Relay"));
         maintenance = new RelayMaintenance(new RelayMaintenance.Backend() {
             public boolean healthy() {
-                if (PendingRelayPassword.has(account)) return false;
+                if (destroyed || controls.isPaused() || PendingRelayPassword.has(account)) return false;
+                probeStarted=SystemClock.elapsedRealtime();
                 RelayHealthProbe.Snapshot snapshot=new RelayHealthProbe().check();
+                measured=snapshot;
                 if(snapshot.state!=RelayHealthProbe.State.HEALTHY)failureReason=snapshot.reason;
+                if(repairing && attempt.running() && snapshot.port>0)advance(RelayProgress.Step.VERIFY);
                 return snapshot.state == RelayHealthProbe.State.HEALTHY;
             }
             public RelayMaintenance.Auth connect() {
-                if(controls.isPaused())return RelayMaintenance.Auth.RETRY;
-                RelayAuthenticator authenticator = new RelayAuthenticator(RelayTunnelService.this);
+                if(destroyed || controls.isPaused())return RelayMaintenance.Auth.RETRY;
+                if(published!=attempt)publishStep();
+                long started=attempt.started;
+                RelayAuthenticator authenticator = new RelayAuthenticator(RelayTunnelService.this,AuthTrace.production(code->{
+                    synchronized(RelayTunnelService.this){
+                        if(attempt==null || attempt.started!=started || !attempt.running())return;
+                        if("password_prompt".equals(code))advance(RelayProgress.Step.PASSWORD);
+                        if("otp_prompt".equals(code))advance(RelayProgress.Step.OTP);
+                    }
+                }));
                 boolean pending = PendingRelayPassword.has(account);
                 if (!pending && authenticator.isConnected()) return RelayMaintenance.Auth.CONNECTED;
                 if(!pending && controls.isAuthBlocked()){failureReason=controls.blockReason();return RelayMaintenance.Auth.CREDENTIAL_REQUIRED;}
@@ -106,10 +149,22 @@ public final class RelayTunnelService extends Service {
                     RelayMaintenance.Auth.CREDENTIAL_REQUIRED : RelayMaintenance.Auth.RETRY;
             }
             public void repair() {
-                if(controls.isPaused())return;
+                if(destroyed || controls.isPaused())return;
                 RuntimeProvisioner runtime = new RuntimeProvisioner(RelayTunnelService.this);
+                advance(RelayProgress.Step.FORWARD);
+                repairing=true;
                 runtime.stop();
-                runtime.start();
+                if(destroyed || controls.isPaused())return;
+                if(runtime.start())advance(RelayProgress.Step.VERIFY);
+                verificationStarted=SystemClock.elapsedRealtime();
+            }
+            public boolean awaitVerification(int round) {
+                if(measured==null || measured.state!=RelayHealthProbe.State.PARTIAL ||
+                    "port_unavailable".equals(measured.reason) || "listener_start_failed".equals(measured.reason) ||
+                    SystemClock.elapsedRealtime()-verificationStarted>=6000 || destroyed || controls.isPaused())return false;
+                try { Thread.sleep(round==1?400:1200); }
+                catch(InterruptedException stopped){Thread.currentThread().interrupt();return false;}
+                return !destroyed && !controls.isPaused();
             }
             public void invalidate() { new RelayAuthenticator().disconnect(); }
             public boolean canReuse() { return new RelayAuthenticator().isConnected(); }
@@ -126,10 +181,15 @@ public final class RelayTunnelService extends Service {
                 current=RelayMaintenance.State.PAUSED;failureReason="paused";nextCheckAt=0;
                 main.post(()->{if(controls.isPaused())stopSelf();});return;
             }
-            if (retry) scheduledRetry=intent.getLongExtra("retryTicket",0);
+            if (retry) {
+                long requested=intent.getLongExtra("retryTicket",0);
+                if(requested<=retryFinished || requested!=retryRequested)return;
+                scheduledRetry=requested;
+            }
             if (refresh) maintenance.credentialsChanged();
             if (next == null || next.isDone() || refresh || retry || PendingRelayPassword.has(new OnboardingStateRepository(this).load().getAccount())) {
                 if (next != null) next.cancel(false);
+                if (followUp != null) followUp.cancel(false);
                 schedule(0);
             }
         });
@@ -143,6 +203,31 @@ public final class RelayTunnelService extends Service {
         }
     }
 
+    // Keep the original retry deadline. A late forward can recover during backoff
+    // without running another login, prompting for OTP or cycling the SSH listener.
+    private void watchForward(RelayProgress expected,int seconds) {
+        if(destroyed || controls.isPaused() || expected==null || expected.state!=RelayMaintenance.State.RETRYING ||
+            expected.health==null || expected.health.state!=RelayHealthProbe.State.PARTIAL ||
+            "port_unavailable".equals(expected.reason) || "listener_start_failed".equals(expected.reason) ||
+            retrySeconds()<=seconds)return;
+        followUp=worker.schedule(()->{
+            synchronized(RelayConnectionLock.INSTANCE){
+                if(destroyed || controls.isPaused() || published!=expected || retryPending() ||
+                    !account.equals(new OnboardingStateRepository(this).load().getAccount()))return;
+                String previousReason=failureReason;
+                if(maintenance.verifyOnly()){
+                    next.cancel(false);
+                    attempt=expected.resumeVerification(probeStarted);
+                    complete(RelayMaintenance.State.CONNECTED,15);
+                    schedule(15);
+                }else {
+                    failureReason=previousReason;
+                    watchForward(expected,15);
+                }
+            }
+        },seconds,TimeUnit.SECONDS);
+    }
+
     private void check() {
         long ticket=scheduledRetry;
         scheduledRetry=0;
@@ -154,39 +239,68 @@ public final class RelayTunnelService extends Service {
             if (!state.isComplete() || !RuntimeReadiness.isReady()) {
                 main.post(this::stopSelf); return;
             }
-            if (!account.equals(state.getAccount())) {
+            boolean changed=!account.equals(state.getAccount());
+            if(changed){attempts=0;lastSuccess=0;}
+            boolean quiet=ticket==0 && !changed && !PendingRelayPassword.has(account) &&
+                (current==RelayMaintenance.State.CONNECTED || current==RelayMaintenance.State.CREDENTIAL_REQUIRED);
+            measured=null;
+            repairing=false;
+            attempt=RelayProgress.begin(++attempts,SystemClock.elapsedRealtime(),lastSuccess);
+            if(!quiet)publishStep();
+            android.net.ConnectivityManager cm=(android.net.ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
+            boolean offline=cm!=null && cm.getActiveNetwork()==null;
+            attempt=attempt.advance(RelayProgress.Step.RELAY,SystemClock.elapsedRealtime());
+            if(!quiet)publishStep();
+            if(changed) {
                 new RuntimeProvisioner(this).provision();
                 new RuntimeProvisioner(this).configureRelay(state.getAccount());
                 account = state.getAccount(); maintenance.credentialsChanged();
             }
             if (PendingRelayPassword.has(account)) maintenance.credentialsChanged();
             delay = maintenance.tick(ticket > 0);
-            if (current != RelayMaintenance.State.CONNECTED && maintenance.state()==RelayMaintenance.State.CONNECTED)
-                recoveryRevision++;
-            current = maintenance.state();
-            connectedAccount=current==RelayMaintenance.State.CONNECTED?account:"";
-            if(current==RelayMaintenance.State.CONNECTED)failureReason="verified";
-        }
-        String message;
-        switch (current) {
-            case CONNECTED: message = "通道已连通 · 已授权设备可访问本手机"; break;
-            case CREDENTIAL_REQUIRED: message = "需要更新登录凭证 · 打开 App 设置"; break;
-            default: message = "通道未连通 · " + delay + " 秒后自动重试，请确认公司 VPN 已开启";
-        }
-        if ("port_unavailable".equals(failureReason) && current==RelayMaintenance.State.RETRYING)
-            message="固定回连端口 "+new OnboardingStateRepository(this).load().getRelayPort()+" 申请失败，可能已占用。请在连接与诊断中更换端口。";
-        if (current==RelayMaintenance.State.RETRYING && failureReason.startsWith("credential_"))
-            message=com.termux.app.mobile.diagnostics.ConnectionDiagnosis.message(failureReason);
-        if (!destroyed) {
-            ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(NOTIFICATION, notification(message));
+            RelayMaintenance.State result=maintenance.state();
+            if(result==RelayMaintenance.State.CREDENTIAL_REQUIRED && controls.isAuthBlocked())
+                failureReason=controls.blockReason();
+            if(result==RelayMaintenance.State.RETRYING && offline && "relay_unavailable".equals(failureReason))
+                failureReason="network_offline";
+            if(quiet && result==RelayMaintenance.State.CREDENTIAL_REQUIRED && published!=null && published.state==result){
+                attempts--;
+                attempt=published;
+            }
+            if(result==RelayMaintenance.State.CONNECTED && !repairing){
+                if(quiet && published!=null && published.state==result)attempt=published;
+                else attempt=attempt.advance(RelayProgress.Step.VERIFY,probeStarted);
+            }
+            complete(result,delay);
         }
         } catch (RuntimeException unavailable) {
-            current = RelayMaintenance.State.RETRYING;
             failureReason="runtime_error";
+            complete(RelayMaintenance.State.RETRYING,delay);
         } finally {
             schedule(delay);
-            if(ticket>0)retryFinished=ticket;
+            if(repairing && !destroyed)watchForward(published,4);
+            if(ticket>0 && !destroyed && ticket==retryRequested)retryFinished=ticket;
         }
+    }
+
+    private synchronized void complete(RelayMaintenance.State result,int delay) {
+        if(destroyed || controls.isPaused() || attempt==null)return;
+        long now=SystemClock.elapsedRealtime();
+        attempt=attempt.finish(result,measured,failureReason,now);
+        if(result==RelayMaintenance.State.CONNECTED){
+            if(current!=result)recoveryRevision++;
+            attempts=0;
+            lastSuccess=attempt.lastSuccess;
+            failureReason="verified";
+        }
+        connectedAccount=result==RelayMaintenance.State.CONNECTED?account:"";
+        current=result;
+        nextCheckAt=now+delay*1000L;
+        published=attempt;
+        String message=result==RelayMaintenance.State.CONNECTED?"通道已连通 · 回连端口 "+measured.port:
+            com.termux.app.mobile.diagnostics.ConnectionDiagnosis.message(failureReason)+
+            (result==RelayMaintenance.State.RETRYING?" "+delay+" 秒后自动重试。":"");
+        notifyStatus(message);
     }
 
     private Notification notification(String message) {
@@ -199,7 +313,8 @@ public final class RelayTunnelService extends Service {
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
-    @Override public void onDestroy() {
+    @Override public synchronized void onDestroy() {
+        published=null;retryFinished=retryRequested;
         destroyed = true; current = controls.isPaused()?RelayMaintenance.State.PAUSED:null;connectedAccount="";nextCheckAt=0;
         worker.shutdownNow(); stopForeground(true);
         super.onDestroy();

@@ -20,6 +20,7 @@ public final class ConnectionDiagnosticsActivity extends AppCompatActivity {
     private static final String NO_PASSWORD="未保存 AD 密码，无法独立验证。已有连接可以继续使用。请在设置 → 登录凭证中更新密码。";
     private String report="";
     private PortSettingsCard ports;
+    private RelayProgress displayed;
     private long observedRetry;
     private boolean awaitingRetry;
     private Button retry;
@@ -34,10 +35,10 @@ public final class ConnectionDiagnosticsActivity extends AppCompatActivity {
         boolean paused=RelayTunnelService.isPaused(ConnectionDiagnosticsActivity.this);
         pause.setText(paused?"恢复手机回连":"暂停手机回连");
         RelayMaintenance.State state=RelayTunnelService.currentState();
-        status.setTextColor(RelayUi.color(ConnectionDiagnosticsActivity.this,paused?R.color.mr_secondary:state==RelayMaintenance.State.CONNECTED?R.color.mr_green:state==RelayMaintenance.State.CREDENTIAL_REQUIRED?R.color.mr_orange:R.color.mr_blue));
+        status.setTextColor(RelayUi.color(ConnectionDiagnosticsActivity.this,paused?R.color.mr_secondary:state==RelayMaintenance.State.CONNECTED?R.color.mr_green:state==RelayMaintenance.State.CREDENTIAL_REQUIRED?R.color.mr_danger:state==RelayMaintenance.State.RETRYING?R.color.mr_orange:R.color.mr_blue));
         status.setText(paused?"手机回连已暂停":state==RelayMaintenance.State.CONNECTED?"手机回连已连通":
             state==RelayMaintenance.State.CREDENTIAL_REQUIRED?"认证已暂停，请更新登录凭证或动态口令":
-            "正在维护手机回连 · 下次检查 / 重试 "+RelayTunnelService.retrySeconds()+" 秒");
+            state==RelayMaintenance.State.RETRYING?"回连未通过 · "+RelayTunnelService.retrySeconds()+" 秒后自动重试":"正在检查回连通道…");
         if(paused&&checks[4]!=null)checks[4].setStatus("已暂停，不再维持手机回连",StatusCard.Tone.UNKNOWN);
         if(validating){
             java.util.List<String> observed=verification.progress();
@@ -47,9 +48,16 @@ public final class ConnectionDiagnosticsActivity extends AppCompatActivity {
                 observed.isEmpty()?"正在准备独立验证":"正在验证已保存的 AD 密码";
             loginResult.setText(step+" · "+seconds+" 秒");
         }
-        boolean pending = !paused && RelayTunnelService.retryPending();
+        RelayProgress live=RelayTunnelService.progress();
+        boolean pending = !paused && RelayTunnelService.reconnecting();
+        if(!pending && !paused && live!=null && (live!=displayed || awaitingRetry)){
+            displayed=live;
+            renderTunnel(live.health,live.reason);
+            details.setText(ConnectionDiagnosis.message(live.reason));
+        }
         long revision = RelayTunnelService.retryRevision();
         retry.setEnabled(!pending && !paused);
+        retry.setText(pending?"重连中…":"立即重试");
         if (pending) {
             markRetry();
         } else if (!validating && diagnose!=null && diagnose.isEnabled() &&
@@ -123,28 +131,37 @@ public final class ConnectionDiagnosticsActivity extends AppCompatActivity {
         awaitingRetry=true;
         report="";
         retry.setEnabled(false);
-        status.setText("正在重连并验证回连通道…");
+        RelayProgress live=RelayTunnelService.progress();
+        status.setText(live!=null && live.running()?live.description(SystemClock.elapsedRealtime()):"正在重连并验证回连通道…");
         status.setTextColor(RelayUi.color(this,R.color.mr_blue));
         checks[4].setStatus("等待本次重连验证",StatusCard.Tone.CHECKING);
+        checks[5].setStatus("检查 Relay 会话",StatusCard.Tone.CHECKING);
         details.setText("验证完成后将自动更新。");
     }
     private void runDiagnosis(){
         runDiagnosis(true);
     }
     private void runDiagnosis(boolean interactive){
-        if(RelayTunnelService.retryPending()){markRetry();return;}
+        if(RelayTunnelService.reconnecting()){markRetry();return;}
         long revision=RelayTunnelService.retryRevision();
         if(diagnose==null||!diagnose.isEnabled()||validating)return;diagnose.setEnabled(false);lastCheckStarted=SystemClock.elapsedRealtime();
         if(interactive){details.setText("正在检查网络与通道…");for(StatusCard c:checks)c.setStatus("正在检测",StatusCard.Tone.CHECKING);}
         worker.execute(()->{ConnectionDiagnostics.Report result=null;try{result=ConnectionDiagnostics.run(getApplicationContext());}catch(RuntimeException failed){ }
             ConnectionDiagnostics.Report value=result;handler.post(()->{if(isFinishing()||isDestroyed())return;
-                if(RelayTunnelService.retryPending() || revision!=RelayTunnelService.retryRevision()){
+                if(RelayTunnelService.reconnecting() || revision!=RelayTunnelService.retryRevision()){
                     diagnose.setEnabled(true);
-                    markRetry();
+                    awaitingRetry=true;
+                    if(RelayTunnelService.reconnecting())markRetry();
                     return;
                 }
                 if(value==null){report="";details.setText("诊断暂不可用，请稍后重试。");for(StatusCard c:checks)c.setStatus("检测未完成",StatusCard.Tone.UNKNOWN);}
-                else{report=value.text();renderChecks(value);details.setText(ConnectionDiagnosis.message(value.reason));stages.setText("历史登录阶段（含自动登录）\n"+value.authStages);}
+                else{
+                    RelayProgress latest=RelayTunnelService.progress();
+                    if(latest!=null && !latest.running() && !RelayTunnelService.isPaused(this)){
+                        value.health=latest.health;
+                        value.reason=latest.reason;
+                    }
+                    report=value.text();renderChecks(value);details.setText(ConnectionDiagnosis.message(value.reason));stages.setText("历史登录阶段（含自动登录）\n"+value.authStages);}
                 diagnose.setEnabled(true);});});
     }
     private boolean saved() {
@@ -203,17 +220,22 @@ public final class ConnectionDiagnosticsActivity extends AppCompatActivity {
     private void renderChecks(ConnectionDiagnostics.Report r){
         checks[0].setStatus(r.network?"已检测到互联网连接":"请检查 Wi-Fi 或移动数据",r.network?StatusCard.Tone.PASS:StatusCard.Tone.FAIL);
         boolean healthy=r.health!=null&&r.health.state==RelayHealthProbe.State.HEALTHY;
-        ports.update(r.health);
+
         checks[1].setStatus(r.vpn?"检测到 VPN，请确认已连接公司网络":healthy?"未检测到 VPN，回连已通过验证":"未检测到 VPN，请检查公司网络",
             r.vpn?StatusCard.Tone.PASS:healthy?StatusCard.Tone.INFO:StatusCard.Tone.WARNING);
         checks[2].setStatus(r.dns?"域名解析成功":r.network?"无法解析域名":"等待网络恢复",r.dns?StatusCard.Tone.PASS:r.network?StatusCard.Tone.FAIL:StatusCard.Tone.UNKNOWN);
         checks[3].setStatus(r.tcp?"SSH 端口可达":r.dns?"端口不可达，检查 VPN / 防火墙":"等待域名解析",r.tcp?StatusCard.Tone.PASS:r.dns?StatusCard.Tone.FAIL:StatusCard.Tone.UNKNOWN);
+        renderTunnel(r.health,r.reason);
+    }
+    private void renderTunnel(RelayHealthProbe.Snapshot health,String reason){
+        ports.update(health);
+        boolean healthy=health!=null && health.state==RelayHealthProbe.State.HEALTHY;
         boolean paused=RelayTunnelService.isPaused(this);
-        RelayHealthProbe.Session session=r.health==null?RelayHealthProbe.Session.UNKNOWN:r.health.session;
+        RelayHealthProbe.Session session=health==null?RelayHealthProbe.Session.UNKNOWN:health.session;
         checks[5].setStatus(session==RelayHealthProbe.Session.PRESENT?"SSH 主连接在运行，目标机器单独检查":
             session==RelayHealthProbe.Session.MISSING?"未检测到 SSH 主连接":"当前会话状态待确认",
             session==RelayHealthProbe.Session.PRESENT?StatusCard.Tone.PASS:StatusCard.Tone.UNKNOWN);
-        checks[4].setStatus(paused?"已暂停":healthy?"已验证手机身份与回连路径 · "+r.health.port:ConnectionDiagnosis.message(r.reason),paused?StatusCard.Tone.UNKNOWN:healthy?StatusCard.Tone.PASS:StatusCard.Tone.WARNING);
+        checks[4].setStatus(paused?"已暂停":healthy?"已验证手机身份与回连路径 · "+health.port:ConnectionDiagnosis.message(reason),paused?StatusCard.Tone.UNKNOWN:healthy?StatusCard.Tone.PASS:StatusCard.Tone.WARNING);
     }
     @Override protected void onResume(){super.onResume();refreshCredentialState();if(pause!=null)update.run();}
     @Override protected void onPause(){handler.removeCallbacks(update);super.onPause();}

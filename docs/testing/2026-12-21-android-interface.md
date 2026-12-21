@@ -36,3 +36,10 @@ export VG_UI_PREVIEW="$PWD/desktop/.build/ui-review"
 export VG_TREE_PREVIEW="$VG_UI_PREVIEW"
 ./gradlew :app:testDebugUnitTest --rerun-tasks --tests 'com.termux.app.mobile.ui.PageLayoutTest' --tests 'com.termux.app.mobile.files.FileBrowserViewTest' --tests 'com.termux.app.mobile.files.TransferProgressViewTest'
 ```
+
+### Relay 重连与状态同步
+
+- 首页点手机回连卡片打开实时详情。重连期间显示阶段和总耗时，复用已有会话时未执行的密码、动态口令步骤显示「跳过」。可复制不含账号、密码和口令的诊断摘要。
+- 在公司网络恢复后只点一次「立即重试」，保持详情打开。确认重试期间不能重复提交，通过手机身份与回连路径验证后，首页、详情、诊断和通知均显示已连通，端口一致。无需退出页面或再次重试。
+- 端口刚分配时模拟首次验证失败，确认只追加验证，不重复登录或重建。若仍未通过，显示原因和倒计时。退避期间原回连恢复时可提前转绿。固定端口冲突、手机监听启动失败时直接展示相应原因。
+- 暂停后显示灰色，恢复后重新验证。凭据被拒绝时检查登录提示，重试不解除认证保护，原密码仍保留。回连未通过时，已有终端和远程桌面的状态独立显示。

@@ -17,7 +17,7 @@ public class RelayMaintenanceTest {
         Assert.assertEquals(calls,b.auths);
         Assert.assertEquals(RelayMaintenance.State.CREDENTIAL_REQUIRED,m.state());
     }
-    static final class Backend implements RelayMaintenance.Backend {
+    static class Backend implements RelayMaintenance.Backend {
         boolean healthy, repaired, reusable;
         int auths, repairs, resets;
         RelayMaintenance.Auth auth = RelayMaintenance.Auth.CONNECTED;
@@ -76,5 +76,45 @@ public class RelayMaintenanceTest {
         Backend b=new Backend();b.reusable=true;
         RelayMaintenance m=new RelayMaintenance(b);m.tick();m.tick();m.tick();
         Assert.assertEquals(0,b.resets);
+    }
+
+    @Test public void delayedForwardIsVerifiedOnFirstClickWithoutAnotherLogin() {
+        Backend b=new Backend(){
+            int probes;
+            public boolean healthy(){return ++probes==3;}
+            public boolean awaitVerification(int round){return true;}
+        };
+        RelayMaintenance m=new RelayMaintenance(b);
+        m.tick(true);
+        Assert.assertEquals(RelayMaintenance.State.CONNECTED,m.state());
+        Assert.assertEquals(1,b.auths);
+        Assert.assertEquals(1,b.repairs);
+    }
+    @Test public void repeatedPartialResultsStayUnverifiedWithBoundedProbes() {
+        int[] probes={0};
+        Backend b=new Backend(){
+            public boolean healthy(){probes[0]++;return false;}
+            public boolean awaitVerification(int round){return true;}
+        };
+        RelayMaintenance m=new RelayMaintenance(b);
+        m.tick(true);
+        Assert.assertEquals(RelayMaintenance.State.RETRYING,m.state());
+        Assert.assertEquals(4,probes[0]);
+        Assert.assertEquals(1,b.repairs);
+    }
+
+    @Test public void recoveryDuringBackoffDoesNotRebuildOrExtendDeadline(){
+        Backend b=new Backend();
+        RelayMaintenance m=new RelayMaintenance(b);
+        Assert.assertEquals(15,m.tick());
+        Assert.assertFalse(m.verifyOnly());
+        Assert.assertEquals(RelayMaintenance.State.RETRYING,m.state());
+        b.healthy=true;
+        Assert.assertTrue(m.verifyOnly());
+        Assert.assertEquals(RelayMaintenance.State.CONNECTED,m.state());
+        Assert.assertEquals(1,b.auths);
+        Assert.assertEquals(1,b.repairs);
+        b.healthy=false;
+        Assert.assertEquals(15,m.tick());
     }
 }
