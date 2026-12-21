@@ -100,6 +100,7 @@ public class WebRtcTransportTest {
             assertNotNull(save);
             assertTrue(save.isChecked());
             assertTrue(shadowOf(dialog).getMessage().toString().contains("保存的密码已失效"));
+            assertTrue(shadowOf(dialog).getMessage().toString().contains("Vijay Ghost"));
             assertTrue(save.getText().toString().contains("安全保存"));
             EditText field = dialog.getWindow().getDecorView().findViewWithTag("desktop_password");
             assertEquals(0, field.length());

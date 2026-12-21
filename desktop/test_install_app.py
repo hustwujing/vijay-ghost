@@ -55,9 +55,14 @@ class Install(unittest.TestCase):
         path = (root or self.new) / "Contents/Info.plist"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(plistlib.dumps(dict(CFBundleIdentifier=identifier, CFBundleVersion=version,
-                                            CFBundleExecutable="Vijay Ghost Desktop")))
+                                            CFBundleShortVersionString="0.5.2", CFBundleExecutable="Vijay Ghost Desktop")))
 
     def output(self, *args):
+        if "--authorize-upgrade" in args:
+            self.approvals += 1
+            if self.persistent or (args[-1] == "--retry-keychain" and getattr(self,"grant_retry",False)):
+                self.failed = ""
+            return "authorized"
         if self.failed == "ticket" and "stapler" in args:
             raise ValueError("bad ticket")
         if self.failed == "requirement" and "-r-" in args:
@@ -85,6 +90,70 @@ class Install(unittest.TestCase):
             self.install()
         self.assertEqual(self.launch.read_text(), self.old)
         self.assertEqual(plistlib.loads((self.target/"Contents/Info.plist").read_bytes())["CFBundleVersion"], "11")
+
+    def test_private_update(self):
+        pin = "A"*40
+        self.assertIsNone(installer.check_update(self.home, 11, pin))
+        staged = installer.stage_update(self.home, self.new, pin)
+        self.assertEqual(staged.parent.stat().st_mode & 0o777, 0o700)
+        with self.assertRaises(FileExistsError):
+            installer.stage_update(self.home, self.new, pin)
+        self.assertEqual(installer.check_update(self.home, 11, pin), dict(build=12, version="0.5.2"))
+        self.assertEqual(self.launch.read_text(), self.old)
+        self.assertFalse(self.observed)
+        self.failed = "trustedKeychain"
+        with self.assertRaisesRegex(ValueError, "trustedKeychain"):
+            installer.apply_update(self.home, 11, 12, "0.5.2", pin)
+        self.assertEqual(self.launch.read_text(), self.old)
+        self.assertTrue(self.observed)
+        self.failed = ""
+        installer.apply_update(self.home, 11, 12, "0.5.2", pin)
+        self.assertIsNone(installer.check_update(self.home, 12, pin))
+        with self.assertRaises(ValueError):
+            installer.stage_update(self.home, self.new, pin)
+
+    @patch.dict(os.environ, VG_INTERACTIVE_UPGRADE="1")
+    def test_approval_requires_persistent_access_in_new_process(self):
+        self.failed = "password"
+        self.approvals = 0
+        self.persistent = False
+        with self.assertRaisesRegex(ValueError, "password"):
+            self.install()
+        self.assertEqual(self.launch.read_text(), self.old)
+        self.assertEqual(self.approvals, 2)
+        self.grant_retry = True
+        self.install()
+        self.assertEqual(self.approvals, 4)
+
+    def test_revalidate_approved_update(self):
+        pin = "A"*40
+        staged = installer.stage_update(self.home, self.new, pin)
+        self.failed = "signature"
+        with self.assertRaises(ValueError):
+            installer.check_update(self.home, 11, pin)
+        self.failed = ""
+        with self.assertRaisesRegex(ValueError, "Approved"):
+            installer.apply_update(self.home, 11, 12, "0.5.1", pin)
+        with self.assertRaisesRegex(ValueError, "Approved"):
+            installer.apply_update(self.home, 10, 12, "0.5.2", pin)
+        self.plist("13", root=staged)
+        with self.assertRaisesRegex(ValueError, "Approved"):
+            installer.apply_update(self.home, 11, 12, "0.5.2", pin)
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            installer.check_update(self.home, 11, pin)
+        self.assertEqual(self.launch.read_text(), self.old)
+        self.assertFalse(self.observed)
+
+    def test_unsafe_update_directory(self):
+        pin = "A"*40
+        root = installer.updates(self.home, create=True)
+        root.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, "private"):
+            installer.check_update(self.home, 11, pin)
+        root.rmdir()
+        root.symlink_to(self.home)
+        with self.assertRaisesRegex(ValueError, "Unsafe"):
+            installer.stage_update(self.home, self.new, pin)
 
     def test_invalid(self):
         self.plist("12", "wrong")

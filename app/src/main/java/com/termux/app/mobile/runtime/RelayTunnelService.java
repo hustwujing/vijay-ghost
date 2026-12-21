@@ -17,6 +17,8 @@ public final class RelayTunnelService extends Service {
     private static volatile RelayMaintenance.State current;
     private static volatile String connectedAccount="";
     private static volatile long nextCheckAt;
+    private static volatile long recoveryRevision;
+    public static long recoveryRevision() { return recoveryRevision; }
     private static volatile String failureReason="relay_unavailable";
     private static volatile long retryRequested, retryFinished;
     private static volatile long retryStarted;
@@ -40,7 +42,8 @@ public final class RelayTunnelService extends Service {
     public static int retrySeconds() { return (int)Math.max(0,(nextCheckAt-SystemClock.elapsedRealtime()+999)/1000); }
     public static boolean isPaused(Context context) { return new ChannelControls(context).isPaused(); }
     public static synchronized void retryNow(Context context) {
-        if(isPaused(context))return;
+        if(isPaused(context) || retryPending())return;
+        nextCheckAt=0;
         retryStarted=SystemClock.elapsedRealtime();
         Intent i=new Intent(context,RelayTunnelService.class).setAction("retry")
             .putExtra("retryTicket",++retryRequested);
@@ -74,6 +77,7 @@ public final class RelayTunnelService extends Service {
         startForeground(NOTIFICATION, notification("正在连接 Relay"));
         maintenance = new RelayMaintenance(new RelayMaintenance.Backend() {
             public boolean healthy() {
+                if (PendingRelayPassword.has(account)) return false;
                 RelayHealthProbe.Snapshot snapshot=new RelayHealthProbe().check();
                 if(snapshot.state!=RelayHealthProbe.State.HEALTHY)failureReason=snapshot.reason;
                 return snapshot.state == RelayHealthProbe.State.HEALTHY;
@@ -81,15 +85,23 @@ public final class RelayTunnelService extends Service {
             public RelayMaintenance.Auth connect() {
                 if(controls.isPaused())return RelayMaintenance.Auth.RETRY;
                 RelayAuthenticator authenticator = new RelayAuthenticator(RelayTunnelService.this);
-                if (authenticator.isConnected()) return RelayMaintenance.Auth.CONNECTED;
-                if(controls.isAuthBlocked()){failureReason=controls.blockReason();return RelayMaintenance.Auth.CREDENTIAL_REQUIRED;}
+                boolean pending = PendingRelayPassword.has(account);
+                if (!pending && authenticator.isConnected()) return RelayMaintenance.Auth.CONNECTED;
+                if(!pending && controls.isAuthBlocked()){failureReason=controls.blockReason();return RelayMaintenance.Auth.CREDENTIAL_REQUIRED;}
                 RuntimeProvisioner runtime = new RuntimeProvisioner(RelayTunnelService.this);
                 runtime.configureRelay(account);
                 RelayConnectionController controller=new RelayConnectionController(new AndroidKeystoreRelayCredentialStore(RelayTunnelService.this),authenticator);
-                RelayConnectionController.Outcome outcome = controller.connectSaved(account);
-                if (outcome == RelayConnectionController.Outcome.CONNECTED) return RelayMaintenance.Auth.CONNECTED;
+                RelayConnectionController.Outcome outcome = pending ? controller.connectPending(account) : controller.connectSaved(account);
+                if (outcome == RelayConnectionController.Outcome.CONNECTED) {
+                    if (pending) controls.setAuthBlocked(false);
+                    return RelayMaintenance.Auth.CONNECTED;
+                }
+                if (pending) {
+                    failureReason=controller.failureReason();
+                    return RelayMaintenance.Auth.RETRY;
+                }
                 if(outcome==RelayConnectionController.Outcome.AUTH_REJECTED || outcome==RelayConnectionController.Outcome.NEEDS_VERIFICATION || outcome==RelayConnectionController.Outcome.NEEDS_CREDENTIAL){failureReason=controller.failureReason();controls.blockAuth(failureReason);}
-                else failureReason="relay_unavailable";
+                else failureReason=controller.failureReason();
                 return outcome == RelayConnectionController.Outcome.AUTH_REJECTED || outcome == RelayConnectionController.Outcome.NEEDS_CREDENTIAL || outcome == RelayConnectionController.Outcome.NEEDS_VERIFICATION ?
                     RelayMaintenance.Auth.CREDENTIAL_REQUIRED : RelayMaintenance.Auth.RETRY;
             }
@@ -116,7 +128,7 @@ public final class RelayTunnelService extends Service {
             }
             if (retry) scheduledRetry=intent.getLongExtra("retryTicket",0);
             if (refresh) maintenance.credentialsChanged();
-            if (next == null || next.isDone() || refresh || retry) {
+            if (next == null || next.isDone() || refresh || retry || PendingRelayPassword.has(new OnboardingStateRepository(this).load().getAccount())) {
                 if (next != null) next.cancel(false);
                 schedule(0);
             }
@@ -147,7 +159,10 @@ public final class RelayTunnelService extends Service {
                 new RuntimeProvisioner(this).configureRelay(state.getAccount());
                 account = state.getAccount(); maintenance.credentialsChanged();
             }
-            delay = maintenance.tick();
+            if (PendingRelayPassword.has(account)) maintenance.credentialsChanged();
+            delay = maintenance.tick(ticket > 0);
+            if (current != RelayMaintenance.State.CONNECTED && maintenance.state()==RelayMaintenance.State.CONNECTED)
+                recoveryRevision++;
             current = maintenance.state();
             connectedAccount=current==RelayMaintenance.State.CONNECTED?account:"";
             if(current==RelayMaintenance.State.CONNECTED)failureReason="verified";
@@ -160,6 +175,8 @@ public final class RelayTunnelService extends Service {
         }
         if ("port_unavailable".equals(failureReason) && current==RelayMaintenance.State.RETRYING)
             message="固定回连端口 "+new OnboardingStateRepository(this).load().getRelayPort()+" 申请失败，可能已占用。请在连接与诊断中更换端口。";
+        if (current==RelayMaintenance.State.RETRYING && failureReason.startsWith("credential_"))
+            message=com.termux.app.mobile.diagnostics.ConnectionDiagnosis.message(failureReason);
         if (!destroyed) {
             ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(NOTIFICATION, notification(message));
         }
@@ -167,8 +184,8 @@ public final class RelayTunnelService extends Service {
             current = RelayMaintenance.State.RETRYING;
             failureReason="runtime_error";
         } finally {
-            if(ticket>0)retryFinished=ticket;
             schedule(delay);
+            if(ticket>0)retryFinished=ticket;
         }
     }
 

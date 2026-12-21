@@ -16,16 +16,21 @@ public final class AuthProgressView extends View {
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
     private Set<String> stages=Collections.emptySet();
     private boolean running;
+    private String label(int index) {
+        if (index!=4 || stages.contains("authenticated")) return LABELS[index];
+        return running ? "等待验证结果" : "验证未通过";
+    }
     public AuthProgressView(Context context){super(context);setMinimumHeight(RelayUi.dp(context,224));}
     public void setStages(List<String> values,boolean running){
         this.stages=new HashSet<>(values);this.running=running;
         StringBuilder description=new StringBuilder("独立登录验证");
-        for(int i=0;i<CODES.length;i++)description.append("，").append(LABELS[i]).append(stages.contains(CODES[i])?"已完成":"未完成");
+        for(int i=0;i<CODES.length;i++)description.append("，").append(label(i)).append(stages.contains(CODES[i])?"已完成":i==4?"":"未完成");
         setContentDescription(description.toString());invalidate();
     }
     @Override protected void onDraw(Canvas c){
         super.onDraw(c);float density=getResources().getDisplayMetrics().density;c.save();c.scale(density,density);
         boolean done=stages.contains("authenticated");boolean failed=stages.contains("auth_rejected")||stages.contains("password_rejected")||stages.contains("otp_rejected")||stages.contains("transport_failed")||stages.contains("timeout")||stages.contains("credential_missing")||stages.contains("otp_unavailable");
+        if(!running&&!done)failed=true;
         int reached=-1;for(int i=0;i<CODES.length;i++)if(stages.contains(CODES[i]))reached=i;
         int active=Math.min(4,reached+1);
         paint.setStrokeWidth(1.6f);paint.setStrokeCap(Paint.Cap.ROUND);
@@ -38,7 +43,7 @@ public final class AuthProgressView extends View {
             c.drawCircle(13,y,6,paint);
             if(complete){paint.setColor(RelayUi.color(getContext(),R.color.mr_surface));paint.setStyle(Paint.Style.STROKE);c.drawLine(10,y,12,y+2,paint);c.drawLine(12,y+2,16,y-2,paint);}
             paint.setStyle(Paint.Style.FILL);paint.setTextSize(14*getResources().getDisplayMetrics().scaledDensity/density);
-            paint.setColor(RelayUi.color(getContext(),complete?R.color.mr_green:R.color.mr_text));c.drawText(LABELS[i],34,y+5,paint);
+            paint.setColor(RelayUi.color(getContext(),complete?R.color.mr_green:failed&&i==4?R.color.mr_orange:R.color.mr_text));c.drawText(label(i),34,y+5,paint);
         }
         c.restore();
         if(running&&!done&&!failed&&Settings.Global.getFloat(getContext().getContentResolver(),Settings.Global.ANIMATOR_DURATION_SCALE,1)>0)postInvalidateDelayed(60);

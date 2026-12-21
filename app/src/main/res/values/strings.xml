@@ -79,7 +79,7 @@
     <string name="mobile_relay_credential_delete">删除已保存的 Relay 密码</string>
     <string name="mobile_relay_account_change">更换账号并注册动态口令</string>
     <string name="mobile_relay_credential_account">AD 账号：%1$s</string>
-    <string name="mobile_relay_credential_prompt">请使用注册动态口令时的 AD 密码。你可以选择保存，失效后重新输入。</string>
+    <string name="mobile_relay_credential_prompt">请输入 AD 密码。勾选保存后，只有新密码登录成功才会替换原密码。不勾选则仅本次使用，保留已保存的密码。</string>
     <string name="mobile_relay_credential_continue">验证并继续</string>
     <string name="mobile_relay_credential_verified">Relay 登录验证成功</string>
     <string name="mobile_relay_credential_deleted">已删除保存的密码；当前连接可继续使用</string>

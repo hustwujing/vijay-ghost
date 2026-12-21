@@ -30,6 +30,7 @@ import com.termux.app.mobile.ui.RelayUi;
 import com.termux.app.mobile.ui.RelayScreens;
 import com.termux.app.mobile.credential.AndroidKeystoreRelayCredentialStore;
 import com.termux.app.mobile.credential.RelayCredentialStore;
+import com.termux.app.mobile.runtime.PendingRelayPassword;
 import com.termux.app.mobile.totp.AndroidKeystoreTotpSecretStore;
 import com.termux.app.mobile.totp.TotpConfiguration;
 import com.termux.app.mobile.totp.TotpParser;
@@ -96,9 +97,13 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
         OnboardingState existing = stateRepository.load();
         accountInput.setText(existing.getAccount());
         if (!existing.getAccount().isEmpty()) {
-            char[] saved = credentialStore.get(existing.getAccount());
-            savePassword.setChecked(saved != null);
-            if (saved != null) Arrays.fill(saved, '\0');
+            try {
+                char[] saved = credentialStore.get(existing.getAccount());
+                savePassword.setChecked(saved != null);
+                if (saved != null) Arrays.fill(saved, '\0');
+            } catch (RuntimeException unavailable) {
+                savePassword.setChecked(false);
+            }
         }
         updateAction();
         accountInput.addTextChangedListener(new android.text.TextWatcher() {
@@ -292,8 +297,7 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
                 OnboardingState.Step.COMPLETE : OnboardingState.Step.RELAY;
             stateRepository.save(new OnboardingState(nextStep, account,
                 account.equals(previous.getAccount()) ? previous.getRelayPort() : 0, true, previous.isRuntimeProvisioned()));
-            if (savePassword.isChecked()) credentialStore.put(account, pendingPassword);
-            else credentialStore.delete(account);
+            PendingRelayPassword.stage(account, savePassword.isChecked() ? pendingPassword : null);
             returnHome();
         } catch (RuntimeException invalidSecret) {
             status.setText(R.string.enrollment_invalid_seed);

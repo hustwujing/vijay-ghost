@@ -47,6 +47,7 @@ interface RemoteDesktopTransport extends AutoCloseable {
     default boolean hasDetailsAction() { return false; }
     void start(Listener listener);
     default void clipboard(String value) {}
+    default void prioritizeHandshake(boolean active) {}
     void setInputEnabled(boolean enabled);
     void clearInputState();
     /** Called after disabling native input. Null means the old page could not quiesce. */

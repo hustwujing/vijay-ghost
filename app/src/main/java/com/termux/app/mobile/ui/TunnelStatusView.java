@@ -39,20 +39,30 @@ public final class TunnelStatusView extends View {
     public void setCompact(boolean value){compact=value;invalidate();}
     public void start(){if(active)return;active=true;retryRevision=RelayTunnelService.retryRevision();awaitingRetry=RelayTunnelService.retryPending();monitor.start(this::setSnapshot);post(countdown);}
     public void stop(){active=false;monitor.stop();removeCallbacks(countdown);}
-    public void setSnapshot(RelayHealthProbe.Snapshot value){snapshot=value;updateDescription();invalidate();}
+    private android.widget.TextView sessionLabel;
+    public void bindSession(android.widget.TextView view){sessionLabel=view;renderSession();}
+    private void renderSession(){
+        if(sessionLabel==null)return;
+        sessionLabel.setText("手机 → Relay 会话 · "+snapshot.sessionLabel()+"\n"+
+            "连接电脑请看机器状态，上方回连只用于访问本手机。");
+    }
+    public void setSnapshot(RelayHealthProbe.Snapshot value){snapshot=value;renderSession();updateDescription();invalidate();}
     public RelayHealthProbe.State getState(){return snapshot.state;}
     private String label(){
         if(RelayTunnelService.isPaused(getContext()))return "回连已暂停";
         if(RelayTunnelService.retryPending())return "正在重连并验证";
+        if(RelayTunnelService.currentState()==RelayMaintenance.State.RETRYING &&
+                "credential_unavailable".equals(RelayTunnelService.failureReason()))return "密码暂时无法读取";
+        if("listener_start_failed".equals(snapshot.reason))return "手机监听启动失败";
         if("port_unavailable".equals(snapshot.reason))return "固定端口不可用";
         if(snapshot.state!=RelayHealthProbe.State.HEALTHY && snapshot.state!=RelayHealthProbe.State.RUNTIME_UNAVAILABLE){
             RelayMaintenance.State maintenance=RelayTunnelService.currentState();
             if(maintenance==RelayMaintenance.State.CREDENTIAL_REQUIRED)return "需要登录凭证";
-            if(maintenance==RelayMaintenance.State.CONNECTING || maintenance==RelayMaintenance.State.RETRYING)return RelayTunnelService.retrySeconds()>0?RelayTunnelService.retrySeconds()+" 秒后重试":"正在自动重连";
+            if(maintenance==RelayMaintenance.State.CONNECTING || maintenance==RelayMaintenance.State.RETRYING)return RelayTunnelService.retrySeconds()>0?RelayTunnelService.retrySeconds()+" 秒后自动重试":"正在自动重连";
         }
         switch(snapshot.state){case HEALTHY:return "通道已连通";case CHECKING:return "正在检查";case PARTIAL:return "通道待恢复";case RUNTIME_UNAVAILABLE:return "运行环境未就绪";default:return "尚未连接";}
     }
-    private void updateDescription(){setContentDescription("Relay："+label()+"，点按查看详情");}
+    private void updateDescription(){setContentDescription("Relay 会话"+snapshot.sessionLabel()+"，手机回连："+label()+"，点按查看详情");}
     private int tint(){
         if(RelayTunnelService.isPaused(getContext()))return RelayUi.color(getContext(),R.color.mr_secondary);
         if(snapshot.state!=RelayHealthProbe.State.HEALTHY && snapshot.state!=RelayHealthProbe.State.RUNTIME_UNAVAILABLE){
@@ -110,7 +120,8 @@ public final class TunnelStatusView extends View {
             snapshot.state==RelayHealthProbe.State.RUNTIME_UNAVAILABLE?"连接组件尚未准备完成。请等待初始化；若准备失败，可返回设置点击“重试准备环境”。无需重新注册账号。":
             snapshot.state==RelayHealthProbe.State.CHECKING?"正在检查连接，请稍候。":
             "通道尚未通过检查，App 会持续检查并自动重连。请确认公司 VPN 已开启；若提示需要凭证，请到设置更新并保存登录密码。";
-        detail+="\n\n这条通道用于让其他设备通过 Relay 回连本手机，需要先在“访问这台手机”中授权。手机访问堡垒机是另一条连接，成功进入堡垒机不代表回连通道一定可用。";
+        detail="手机 → Relay 会话 · "+snapshot.sessionLabel()+"\nRelay → 手机回连 · "+label()+"\n\n"+detail;
+        detail+="\n\n会话已建立表示本机 SSH 主连接在运行。新建到 Mac 的连接仍需单独检查。回连异常时，已有终端和桌面仍可能正常使用。";
         detail+="\n\n保持后台运行和通知权限有助于维持连接。若华为系统强制结束 App，请重新打开，通道会自动恢复。";
         int fixed=new com.termux.app.mobile.OnboardingStateRepository(getContext()).load().getRelayPort();
         detail+="\n\n回连端口  "+(fixed>0?"固定 "+fixed:"动态分配")+(snapshot.port>0?" · 当前 "+snapshot.port:"");
@@ -121,14 +132,18 @@ public final class TunnelStatusView extends View {
             detail+="\n\n最近状态："+com.termux.app.mobile.diagnostics.ConnectionDiagnosis.message(reason);
         }
         if(snapshot.state!=RelayHealthProbe.State.CHECKING)detail+="\n最近检查  "+DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(snapshot.checkedAt));
-        new AlertDialog.Builder(getContext()).setTitle("Relay · "+label()).setMessage(detail)
+        new AlertDialog.Builder(getContext()).setTitle("Relay 连接详情").setMessage(detail)
             .setNegativeButton("关闭",null).setNeutralButton("诊断与控制",(d,w)->getContext().startActivity(new android.content.Intent(getContext(),com.termux.app.mobile.diagnostics.ConnectionDiagnosticsActivity.class)))
             .setPositiveButton(paused?"恢复回连":blocked?"查看认证诊断":healthy?"重新检查":"立即重试",(d,w)->{
                 if(paused)RelayTunnelService.setPaused(getContext(),false);
                 else if(blocked){getContext().startActivity(new android.content.Intent(getContext(),com.termux.app.mobile.diagnostics.ConnectionDiagnosticsActivity.class));return;}
-                else if(!healthy)RelayTunnelService.retryNow(getContext());
+                else if(!healthy) {
+                    RelayTunnelService.retryNow(getContext());
+                    awaitingRetry=true;
+                    setSnapshot(new RelayHealthProbe.Snapshot(RelayHealthProbe.State.CHECKING,0));
+                    return;
+                }
                 monitor.refresh();
-                if(!healthy)android.widget.Toast.makeText(getContext(),"已请求重连；若已有连接任务，将在其结束后立即重试",android.widget.Toast.LENGTH_SHORT).show();
             }).show();
     }
     @Override protected void onDetachedFromWindow(){stop();super.onDetachedFromWindow();}

@@ -13,6 +13,10 @@ public final class ConnectionDiagnosis {
             case "auth_rejected":return "Relay 认证未通过，但未明确指出原因。已保留密码；请查看认证阶段，并使用“重新验证登录”检查。";
             case "otp_unavailable":return "收到动态口令提示后无法生成当前口令，请检查 App 中的动态口令配置。";
             case "credential_missing":return "没有可用的已保存登录密码，自动重连需要先保存登录凭证。";
+            case "credential_unavailable":return "暂时无法读取已保存的 AD 密码，原记录已保留。请解锁手机后重试。";
+            case "credential_save_failed":return "登录成功，但未能保存新密码，请检查手机安全存储。";
+            case "credential_superseded":return "凭据设置已变化，本次未保存密码。";
+            case "password_not_checked":return "已连接，但 Relay 未要求提交 AD 密码，原凭据未更改。";
             case "otp_rejected":return "动态口令未通过或已过期，请检查手机自动时间及动态口令配置；不会继续自动尝试认证。";
             case "port_unavailable":return "固定回连端口申请失败，可能被占用或被 Relay 拒绝。请更换端口或改用动态分配。";
             case "forward_unavailable":return "已登录 Relay，但手机回连端口尚未建立。";

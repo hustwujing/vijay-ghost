@@ -109,6 +109,7 @@ final class DesktopCredentialPrompt implements DesktopCredentialController.Promp
         String message = (update && canSave ? reason + "\n" : "") + "连接 " + machine.getName()
             + "，请输入" + label + "。";
         if (ard) message += "其他账号仅用于本次连接。";
+        if (auth == null) message += "\n请使用 Mac 菜单栏的 Vijay Ghost 中设置的连接密码。Mac 登录密码和 Relay 密码用于其他步骤。";
         if (auth == MacAuth.VNC) message += "请勿使用 Mac 登录密码或 Relay 密码。";
         if (switched) message += "\n服务器认证方式已变化，密码仅用于本次连接。";
         if (auth != null) message += secureDevice() ? "\n安全保存或使用已保存的密码前，需要先解锁手机。"

@@ -32,6 +32,7 @@ import com.termux.app.mobile.desktop.credential.DesktopCredentialScope;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialScope.MacAuth;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialType;
 import com.termux.app.mobile.runtime.DesktopStatusProtocol.Failure;
+import com.termux.app.mobile.runtime.RelayTunnelService;
 import com.termux.app.mobile.shortcut.ConnectionShortcut;
 import com.termux.app.mobile.shortcut.ConnectionShortcutRepository;
 
@@ -67,11 +68,18 @@ public final class RemoteDesktopActivity extends Activity {
     }
 
     TransportFactory factory = this::createTransport;
-    BiFunction<ConnectionShortcut, Boolean, ProbeResult> probe = (target, requestControl) -> {
-        try (DesktopProbeClient client = new DesktopProbeClient(this, target)) {
-            return client.probe(requestControl);
+    BiFunction<ConnectionShortcut, Boolean, ProbeResult> probe;
+    private ProbeResult probeMachine(ConnectionShortcut target, boolean requestControl, boolean upgrading) {
+        if (probe != null) return probe.apply(target, requestControl);
+        try (DesktopProbeClient client = new DesktopProbeClient(this, target, upgrading)) {
+            ProbeResult result = client.probe(requestControl);
+            client.recordTimings(log);
+            String times = client.timings();
+            Thread worker = Thread.currentThread();
+            ui.post(() -> { if (selection == worker) probeTimings = times; });
+            return result;
         }
-    };
+    }
     private final Handler ui = new Handler(Looper.getMainLooper());
     private FrameLayout content;
     private DesktopConnectionOverlay overlay;
@@ -80,7 +88,16 @@ public final class RemoteDesktopActivity extends Activity {
     private Route route;
     private DesktopRoutePlanner planner;
     private Thread selection;
-    private ProbeResult probeResult;
+    private volatile ProbeResult probeResult;
+    private volatile String upgradeMessage;
+    String routeReason() {
+        if (upgradeMessage != null) return upgradeMessage;
+        ProbeResult last = probeResult;
+        if (last == ProbeResult.READY) return "上次预检通过，可在详情中检查低延迟连接。";
+        return DesktopConnectionOverlay.reason(last);
+    }
+    private String probeTimings;
+    private int transientChecks;
     private Event stage;
     private String error;
     private DesktopProgress progress;
@@ -96,6 +113,27 @@ public final class RemoteDesktopActivity extends Activity {
     private Network network;
     private boolean vpn, observing;
     private final Runnable expiry = this::finish;
+    private final Runnable remind = this::showRenewal;
+    private View renewal;
+    private boolean waiting;
+
+    private void showRenewal() {
+        if (!resumed || isFinishing() || renewal != null || current == null || !current.live) return;
+        android.widget.Button button = new android.widget.Button(this);
+        button.setTag("desktop_renew");
+        button.setText("会话将在 1 分钟内结束 · 重新连接");
+        button.setOnClickListener(v -> {
+            if (!resumed || isFinishing() || machine == null) return;
+            ConnectionShortcut previous = machine;
+            if (!loadMachine() || !previous.equals(machine)) { finish(); return; }
+            Intent next = intent(this, machine.getId(), control);
+            finish();
+            startActivity(next);
+        });
+        renewal = button;
+        overlay.addView(button, new FrameLayout.LayoutParams(-2,-2,
+            android.view.Gravity.BOTTOM | android.view.Gravity.CENTER_HORIZONTAL));
+    }
     private final Runnable grace = this::interrupted;
     private final Runnable handoffTimeout = () -> { if (current != null && current.restoring) finish(); };
     private final ConnectivityManager.NetworkCallback observer = new ConnectivityManager.NetworkCallback() {
@@ -116,6 +154,10 @@ public final class RemoteDesktopActivity extends Activity {
         if (!resumed || java.util.Objects.equals(network, next)) return;
         Network before = network;
         network = next;
+        if (recovering && waiting && current == null && next != null && (!vpn || isVpn(next))) {
+            waitForNetwork();
+            return;
+        }
         if (before != null && current != null && !current.stopped) {
             if (current.live) interrupted();
             else if (recovering) {
@@ -161,15 +203,30 @@ public final class RemoteDesktopActivity extends Activity {
     }
 
     private void waitForNetwork() {
+        if (!resumed) return;
+        waiting = false;
         long delay = recovery.next(now());
-        if (delay < 0) { finish(); return; }
+        if (delay < 0) {
+            if (now() >= recovery.deadline) { finish(); return; }
+            overlay.show("重连未成功，请检查 Mac 电源和 Relay 连接。", () -> {
+                if (!resumed || !recovering || current != null) return;
+                recovery.attempts = 0;
+                waitForNetwork();
+            });
+            return;
+        }
         overlay.show("网络已断开，正在重连 " + recovery.attempts + "/5", null);
         long ticket = recovery.generation;
         ui.postDelayed(() -> {
             if (!resumed || !recovering || ticket != recovery.generation || current != null) return;
             if (now() >= recovery.deadline) { finish(); return; }
             network = networks.getActiveNetwork();
-            if (network == null || (vpn && !isVpn(network))) { waitForNetwork(); return; }
+            if (network == null || (vpn && !isVpn(network))) {
+                waiting = true;
+                recovery.attempts--;
+                overlay.show(vpn ? "等待 VPN 恢复后自动重连…" : "等待网络恢复后自动重连…", null);
+                return;
+            }
             vpn = isVpn(network);
             ConnectionShortcut previous = machine;
             if (!loadMachine() || !previous.equals(machine)) { finish(); return; }
@@ -285,7 +342,14 @@ public final class RemoteDesktopActivity extends Activity {
     }
 
     private void showDetails() {
-        if (resumed && !isFinishing() && !isDestroyed()) overlay.showDetails(route, probeResult, stage, error, this::diagnostics);
+        if (!resumed || isFinishing() || isDestroyed()) return;
+        boolean canUpgrade = upgradeAllowed();
+        overlay.showDetails(route, probeResult, probeTimings, stage, error, this::diagnostics, !canUpgrade ? null : () -> {
+            if (!resumed || upgrade != null || current == null || current.stopped || route != Route.VNC) return;
+            cancelSelection();
+            ui.removeCallbacks(poll);
+            probeLogin(true);
+        });
     }
 
     private boolean loadMachine() {
@@ -313,6 +377,9 @@ public final class RemoteDesktopActivity extends Activity {
         stage = null;
         error = null;
         probeResult = null;
+        upgradeMessage = null;
+        probeTimings = null;
+        transientChecks = 0;
         overlay.show("正在检查 Mac 的连接状态…", null);
         if (!restoringSelection) overlay.tip.show(Tip.SELECTING, ConnectionTipView.DURATION);
         restoringSelection = false;
@@ -321,7 +388,7 @@ public final class RemoteDesktopActivity extends Activity {
         selection = new Thread(() -> {
             Thread worker = Thread.currentThread();
             ProbeResult result;
-            try { result = probe.apply(target, requested); }
+            try { result = probeMachine(target, requested, false); }
             catch (RuntimeException unavailable) { result = ProbeResult.CANCELLED; }
             ProbeResult selected = result;
             ui.post(() -> {
@@ -356,6 +423,7 @@ public final class RemoteDesktopActivity extends Activity {
 
     private void cancelSelection() {
         if (selection != null) {
+            if (transport != null) transport.prioritizeHandshake(false);
             // DesktopProbeClient retires SSH and clears its staged key off the main thread.
             recordProbe(ProbeResult.CANCELLED);
             selection.interrupt();
@@ -497,45 +565,69 @@ public final class RemoteDesktopActivity extends Activity {
     }
 
     private Upgrade upgrade;
-    private int pollsRemaining = 60;
-    private final Runnable poll = this::probeLogin;
+    private long nextPoll, relayRevision;
+    private final Runnable poll = new Runnable() {
+        @Override public void run() {
+            if (!canPoll() || selection != null) return;
+            long remaining = nextPoll - now();
+            if (remaining > 0 && relayRevision == RelayTunnelService.recoveryRevision()) {
+                ui.postDelayed(this, Math.min(5000,remaining));
+                return;
+            }
+            probeLogin(false);
+        }
+    };
 
-    private boolean canPoll() {
+    private boolean upgradeAllowed() {
         return resumed && !isFinishing() && !isDestroyed() && route == Route.VNC
             && current != null && current.live && !current.disconnected && !current.stopped && !planner.spent()
-            && (probeResult == ProbeResult.LOCKED || probeResult == ProbeResult.LOGIN_WINDOW)
+            && upgrade == null
             && !getIntent().hasExtra("transport") && !getIntent().getBooleanExtra("updateCredential", false);
+    }
+
+    private boolean canPoll() {
+        return upgradeAllowed() && now() < recovery.deadline &&
+            (probeResult == ProbeResult.LOCKED || probeResult == ProbeResult.LOGIN_WINDOW
+            || probeResult == ProbeResult.TIMEOUT || probeResult == ProbeResult.UNAVAILABLE);
     }
 
     private void schedulePoll() {
         ui.removeCallbacks(poll);
-        if (pollsRemaining > 0 && canPoll() && selection == null) ui.postDelayed(poll, 5000);
+        if (!canPoll() || selection != null) return;
+        relayRevision = RelayTunnelService.recoveryRevision();
+        nextPoll = now() + (transientChecks >= 3 ? 30000 : 5000);
+        ui.postDelayed(poll, 5000);
     }
 
-    private void probeLogin() {
-        if (!canPoll() || selection != null || pollsRemaining == 0) return;
-        pollsRemaining--;
+    private void probeLogin(boolean manual) {
+        if (!upgradeAllowed() || selection != null || (!manual && !canPoll())) return;
+        if (manual) Toast.makeText(this,"正在检查低延迟连接…",Toast.LENGTH_SHORT).show();
+        transport.prioritizeHandshake(true);
+        upgradeMessage = "正在检查低延迟连接。";
         ConnectionShortcut target = machine;
         boolean requested = control;
         selection = new Thread(() -> {
             Thread worker = Thread.currentThread();
             ProbeResult result;
-            try { result = probe.apply(target, requested); }
+            try { result = probeMachine(target, requested, true); }
             catch (RuntimeException unavailable) { result = ProbeResult.CANCELLED; }
             ProbeResult selected = result;
             ui.post(() -> {
                 if (selection != worker) return;
                 selection = null;
-                if (!canPoll()) return;
+                if (transport != null) transport.prioritizeHandshake(false);
+                if (!upgradeAllowed()) return;
                 recordProbe(selected);
-                if (selected == ProbeResult.TIMEOUT || selected == ProbeResult.UNAVAILABLE) {
-                    schedulePoll();
-                    return;
-                }
                 probeResult = selected;
+                upgradeMessage = null;
+                if (selected == ProbeResult.TIMEOUT || selected == ProbeResult.UNAVAILABLE)
+                    transientChecks++;
+                else transientChecks = 0;
+                if (manual && selected != ProbeResult.READY)
+                    Toast.makeText(this, DesktopConnectionOverlay.reason(selected) + " 已保留当前连接。",Toast.LENGTH_LONG).show();
                 if (selected == ProbeResult.READY) {
                     upgrade = new Upgrade();
-                    upgrade.acquire();
+                    upgrade.acquire(manual);
                 } else schedulePoll();
             });
         }, "desktop-login");
@@ -544,6 +636,7 @@ public final class RemoteDesktopActivity extends Activity {
 
     private void cancelUpgrade() {
         ui.removeCallbacks(poll);
+        upgradeMessage = null;
         if (upgrade != null) {
             upgrade.paused = false; // lifecycle teardown or old-session failure must not resume input
             upgrade.abort();
@@ -557,21 +650,37 @@ public final class RemoteDesktopActivity extends Activity {
         final DesktopProgress panel = new DesktopProgress(RemoteDesktopActivity.this, control, action -> {
             if (current == next && resumed) restart(route, control && action != DesktopProgress.Recovery.VIEW_ONLY);
         });
-        final Runnable timeout = () -> {
-            handoff.onTimeout(next.generation);
-            abort();
-        };
+        final Runnable timeout = this::timedOut;
         RemoteDesktopTransport candidate;
         View offer;
-        long deadline;
+        long deadline, started;
         boolean paused;
 
-        void acquire() {
+        void timedOut() {
+            if (upgrade != this) return;
+            handoff.onTimeout(next.generation);
+            failed(paused ? "INPUT_TRANSFER_TIMEOUT" : "PREPARE_TIMEOUT",
+                paused ? "输入交接超时" : "低延迟连接准备超时", DesktopLogEvent.Outcome.TIMEOUT);
+        }
+
+        void failed(String code, String message, DesktopLogEvent.Outcome outcome) {
+            if (upgrade != this) return;
+            error = code;
+            upgradeMessage = message + "，已保留兼容连接。";
+            log.record(Level.WARN, Component.ROUTER, DesktopLogEvent.Event.HANDOFF, b ->
+                b.stage(DesktopLogEvent.Stage.SWITCHING).outcome(outcome).durationMs(now()-started));
+            abort();
+            if (resumed && !isFinishing())
+                Toast.makeText(RemoteDesktopActivity.this, upgradeMessage, Toast.LENGTH_LONG).show();
+        }
+
+        void acquire(boolean manual) {
             next.scope = DesktopCredentialScope.from(machine, DesktopCredentialType.WEBRTC, null);
             next.prompt = new DesktopCredentialPrompt(RemoteDesktopActivity.this, machine, control, null, false);
             String attempt = java.util.UUID.randomUUID().toString().replace("-", "");
             next.credentials.request(next.scope, attempt, (status, entry) -> {
                 if (upgrade != this || !resumed) return;
+                if (manual) { next.prompt.show(status, entry); return; }
                 android.widget.Button button = new android.widget.Button(RemoteDesktopActivity.this);
                 button.setText("切换到低延迟连接");
                 button.setTag("desktop_upgrade");
@@ -593,7 +702,10 @@ public final class RemoteDesktopActivity extends Activity {
                 next.credentialSource();
                 next.active = lease;
                 next.saveRequested = save;
-                deadline = android.os.SystemClock.uptimeMillis() + DesktopHandoff.TIMEOUT_MS;
+                started = now();
+                error = null;
+                upgradeMessage = "正在准备低延迟连接，当前桌面仍可操作。";
+                deadline = android.os.SystemClock.uptimeMillis() + DesktopHandoff.PREPARE_MS;
                 ui.postAtTime(timeout, deadline);
                 overlay.tip.show(Tip.OPTIMIZING, ConnectionTipView.DURATION);
                 candidate = factory.create(Route.WEBRTC, next.generation);
@@ -605,6 +717,7 @@ public final class RemoteDesktopActivity extends Activity {
                 content.addView(shield, 1);
                 candidate.setInputEnabled(false);
                 log.record(Level.INFO, Component.ROUTER, DesktopLogEvent.Event.HANDOFF, b -> b.outcome(DesktopLogEvent.Outcome.STARTED));
+                transport.prioritizeHandshake(true);
                 candidate.start(next);
             });
         }
@@ -618,19 +731,30 @@ public final class RemoteDesktopActivity extends Activity {
 
         boolean valid() {
             if (upgrade != this) return false;
-            if (resumed && !isFinishing() && !isDestroyed() && next.credentials.attemptCurrent()
-                    && android.os.SystemClock.uptimeMillis() < deadline) return true;
-            abort();
-            return false;
+            if (!resumed || isFinishing() || isDestroyed() || !next.credentials.attemptCurrent()) {
+                abort();
+                return false;
+            }
+            if (android.os.SystemClock.uptimeMillis() >= deadline) { timedOut(); return false; }
+            return true;
         }
 
-        void event(Event event) {
+        void event(Event event, Failure failure) {
             if (!valid()) return;
-            if (event == Event.FAILED || event == Event.CLOSED) { abort(); return; }
+            if (event == Event.FAILED || event == Event.CLOSED) {
+                String message = failure == Failure.DEVICE_PROOF_REJECTED ? "设备验证未完成" :
+                    failure == Failure.PASSWORD_REJECTED ? "桌面连接密码未通过" :
+                    failure == Failure.ICE_DIRECT_FAILED ? "低延迟媒体连接未建立" : "低延迟连接未能建立";
+                failed(failure == null ? "HANDOFF_FAILED" : failure.name(),message,DesktopLogEvent.Outcome.FAILURE);
+                return;
+            }
             if (event == Event.AUTHENTICATED && next.verified) next.authenticated = true;
             if (event == Event.FIRST_FRAME && next.authenticated) next.firstFrame = true;
             long token = next.generation;
             if (event != Event.LIVE || !next.firstFrame || !handoff.onFirstFrame(token)) return;
+            ui.removeCallbacks(timeout);
+            deadline = android.os.SystemClock.uptimeMillis() + DesktopHandoff.INPUT_TRANSFER_MS;
+            ui.postAtTime(timeout,deadline);
             paused = true;
             current.inputEnabled = false;
             transport.setInputEnabled(false);
@@ -647,7 +771,10 @@ public final class RemoteDesktopActivity extends Activity {
         }
 
         void commit() {
-            log.record(Level.INFO, Component.ROUTER, DesktopLogEvent.Event.HANDOFF, b -> b.outcome(DesktopLogEvent.Outcome.SUCCESS));
+            log.record(Level.INFO, Component.ROUTER, DesktopLogEvent.Event.HANDOFF, b ->
+                b.outcome(DesktopLogEvent.Outcome.SUCCESS).durationMs(now()-started));
+            upgradeMessage = null;
+            error = null;
             upgrade = null;
             ui.removeCallbacks(timeout);
             current.retire();
@@ -672,12 +799,14 @@ public final class RemoteDesktopActivity extends Activity {
 
         void abort() {
             if (upgrade != this) return;
+            if (error == null) upgradeMessage = null;
             upgrade = null;
             handoff.cancel();
             ui.removeCallbacks(timeout);
             removeOffer();
             next.retire();
             if (candidate != null) {
+                if (transport != null) transport.prioritizeHandshake(false);
                 dispose(candidate);
                 removeShield();
                 overlay.tip.dismiss();
@@ -694,7 +823,10 @@ public final class RemoteDesktopActivity extends Activity {
 
         @Override public void connectivity(long token, boolean connected) {
             if (!accepts(token) || this != current || !live) return;
-            if (!resumed) { finish(); return; }
+            if (!resumed) {
+                if (!connected) disconnected = true;
+                return;
+            }
             if (connected) {
                 awaitingFrame = disconnected && !restoring;
                 return;
@@ -773,7 +905,7 @@ public final class RemoteDesktopActivity extends Activity {
                 log.record(Level.WARN, component, DesktopLogEvent.Event.DISCONNECT, b -> {
                     if (failure != null) b.code(DesktopLogEvent.Code.valueOf(failure.name()));
                 });
-            if (this != current) { upgrade.event(event); return; }
+            if (this != current) { upgrade.event(event,failure); return; }
             switch (event) {
                 case AUTHENTICATED:
                     if (scope != null && !verified) return;
@@ -824,7 +956,7 @@ public final class RemoteDesktopActivity extends Activity {
                 if (failure == LocalFailure.HOST_KEY_REJECTED) b.code(DesktopLogEvent.Code.HOST_KEY_REJECTED);
                 if (failure == LocalFailure.SSH_UNAVAILABLE) b.code(DesktopLogEvent.Code.SSH_UNAVAILABLE);
             });
-            if (this != current) upgrade.abort();
+            if (this != current) upgrade.failed(failure.name(),"新连接失败",DesktopLogEvent.Outcome.FAILURE);
             else fail(null, failure);
         }
 
@@ -1083,8 +1215,20 @@ public final class RemoteDesktopActivity extends Activity {
         if (observing) networks.unregisterNetworkCallback(observer);
         observing = false;
         content.setVisibility(View.INVISIBLE);
-        if ((recovering && (current == null || !current.credentials.awaitingDeviceCredential()))
-                || (current != null && current.disconnected)) finish();
+        ui.removeCallbacks(remind);
+        if (recovering && (current == null || !current.credentials.awaitingDeviceCredential())) {
+            ui.removeCallbacks(handoffTimeout);
+            recovery.generation++;
+            if (current == null && !waiting && recovery.attempts > 0) recovery.attempts--;
+            waiting = false;
+            removeSession();
+            discardCover();
+        } else if (current != null && current.disconnected) {
+            ui.removeCallbacks(grace);
+            ui.removeCallbacks(handoffTimeout);
+            current.awaitingFrame = false;
+            current.restoring = false;
+        }
         cancelUpgrade();
         cancelSelection();
         if (current != null && !current.stopped) {
@@ -1105,9 +1249,12 @@ public final class RemoteDesktopActivity extends Activity {
         if (now() >= recovery.deadline) { finish(); return; }
         ui.removeCallbacks(expiry);
         ui.postDelayed(expiry, recovery.deadline - now());
+        ui.postDelayed(remind, Math.max(0, recovery.deadline - now() - 60000));
         content.setVisibility(View.VISIBLE);
         networks.registerDefaultNetworkCallback(observer);
         observing = true;
+        if (recovering && current == null) { waitForNetwork(); return; }
+        if (current != null && current.disconnected && !current.stopped) { interrupted(); return; }
         changed(networks.getActiveNetwork());
         if (recovering && current == null) return;
         if (current == null) start();

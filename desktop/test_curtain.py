@@ -12,16 +12,24 @@ async def check():
     reader = asyncio.StreamReader()
     track = Screen(reader, io.StringIO())
     received = []
+    windows, displays = [], []
+    focus = []
+    track.focus = focus.append
+    track.window_result = windows.append
+    track.display = displays.append
     track.curtain = received.append
-    payload = b"VG-CURTAIN on status\n[2,2]\n" + bytes(16) + b"VG-CURTAIN off local\n"
+    payload = b"VG-FOCUS 12 text\nVG-WINDOW maximized\nVG-DISPLAY single\nVG-CURTAIN on status\n[2,2]\n" + bytes(16) + b"VG-CURTAIN off local\n"
     for byte in payload:
         reader.feed_data(bytes([byte]))
+    reader.feed_data(b"VG-WINDOW fullscreen\nVG-WINDOW restored\n")
     reader.feed_eof()
     try:
         await track.read()
     except asyncio.IncompleteReadError:
         pass
     assert received == ["on:status", "off:local"]
+    assert windows == ["maximized","fullscreen","restored"] and displays == ["single"]
+    assert focus == ["12:text"]
     assert track.latest == bytes(16)
     assert not track.wire.getvalue()
 

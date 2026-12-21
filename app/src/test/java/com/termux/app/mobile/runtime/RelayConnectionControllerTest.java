@@ -6,6 +6,99 @@ import org.junit.Assert;
 import org.junit.Test;
 
 public class RelayConnectionControllerTest {
+    @Test public void deletingPasswordKeepsSessionButForbidsFreshVerification() {
+        FakeStore store = new FakeStore();
+        FakeRunner runner = new FakeRunner();
+        runner.connected = true;
+        runner.result = RelayAuthenticator.Result.CONNECTED;
+        RelayConnectionController controller = controller(store, runner);
+        store.put("tester","synthetic".toCharArray());
+        store.delete("tester");
+        Assert.assertEquals(RelayConnectionController.Outcome.CONNECTED, controller.connectSaved("tester"));
+        Assert.assertEquals(RelayConnectionController.Outcome.NEEDS_CREDENTIAL, controller.verifySaved("tester"));
+        Assert.assertEquals("credential_missing",controller.failureReason());
+        Assert.assertEquals(0,runner.calls);
+        Assert.assertNull(store.password);
+    }
+
+    @Test public void deletedDuringVerificationInvalidatesEvenSuccessfulReply() {
+        FakeStore store = new FakeStore();
+        store.put("tester","synthetic".toCharArray());
+        RelayAuthenticator.Runner runner = new RelayAuthenticator.Runner() {
+            public boolean isConnected() { return true; }
+            public RelayAuthenticator.Result authenticate(char[] password) {
+                PendingRelayPassword.clear();
+                store.delete("tester");
+                return RelayAuthenticator.Result.CONNECTED;
+            }
+        };
+        RelayConnectionController controller = new RelayConnectionController(store,new RelayAuthenticator(runner));
+        Assert.assertEquals(RelayConnectionController.Outcome.ERROR,controller.verifySaved("tester"));
+        Assert.assertEquals("credential_superseded",controller.failureReason());
+    }
+    @Test public void enrollmentAndImportRequireRealPasswordSuccessEvenWithLiveMaster() {
+        FakeStore store=new FakeStore();
+        store.password="old".toCharArray();
+        FakeRunner runner=new FakeRunner();
+        runner.connected=true;
+        RelayConnectionController controller=controller(store,runner);
+        for (RelayAuthenticator.Result result : RelayAuthenticator.Result.values()) {
+            if(result==RelayAuthenticator.Result.CONNECTED)continue;
+            runner.result=result;
+            PendingRelayPassword.stage("tester","candidate".toCharArray());
+            Assert.assertFalse(PendingRelayPassword.has("other"));
+            controller.connectPending("tester");
+            Assert.assertFalse(PendingRelayPassword.has("tester"));
+            Assert.assertArrayEquals("old".toCharArray(),store.password);
+            Assert.assertEquals(0,store.putCount+store.deleteCount);
+        }
+        runner.result=RelayAuthenticator.Result.CONNECTED;
+        PendingRelayPassword.stage("tester","new".toCharArray());
+        Assert.assertEquals(RelayConnectionController.Outcome.CONNECTED, controller.connectPending("tester"));
+        Assert.assertArrayEquals("new".toCharArray(),store.password);
+        Assert.assertEquals(1,store.putCount);
+    }
+
+    @Test public void explicitDeletionSupersedesLateSuccess() {
+        FakeStore store = new FakeStore();
+        RelayAuthenticator.Runner runner = new RelayAuthenticator.Runner() {
+            public boolean isConnected() {return false;}
+            public RelayAuthenticator.Result authenticate(char[] p) {
+                PendingRelayPassword.clear();
+                return RelayAuthenticator.Result.CONNECTED;
+            }
+        };
+        new RelayConnectionController(store,new RelayAuthenticator(runner))
+            .connectProvided("tester","late".toCharArray(),true);
+        Assert.assertEquals(0,store.putCount);
+    }
+
+    @Test public void transientReadFailureNeverRequestsPasswordOrBlocksAuthentication() {
+        FakeStore store = new FakeStore();
+        store.unavailable=true;
+        FakeRunner runner=new FakeRunner();
+        RelayConnectionController c=controller(store,runner);
+        Assert.assertEquals(RelayConnectionController.Outcome.ERROR,c.connectSaved("tester"));
+        Assert.assertEquals(RelayConnectionController.Outcome.ERROR,c.verifySaved("tester"));
+        Assert.assertEquals("credential_unavailable",c.failureReason());
+        Assert.assertEquals(0,runner.calls+store.putCount+store.deleteCount);
+    }
+    @Test public void onceOnlyAndAllFailedUpdatesLeaveOldPasswordUntouched() {
+        FakeStore store=new FakeStore();
+        store.password="old".toCharArray();
+        FakeRunner runner=new FakeRunner();
+        RelayConnectionController c=controller(store,runner);
+        for (RelayAuthenticator.Result result : RelayAuthenticator.Result.values()) {
+            runner.result=result;
+            c.connectProvided("tester","candidate".toCharArray(),result!=RelayAuthenticator.Result.CONNECTED);
+            Assert.assertArrayEquals("old".toCharArray(),store.password);
+            Assert.assertEquals(0,store.deleteCount+store.putCount);
+        }
+        runner.result=RelayAuthenticator.Result.CONNECTED;
+        c.connectProvided("tester","new".toCharArray(),true);
+        Assert.assertEquals(1,store.putCount);
+        Assert.assertArrayEquals("new".toCharArray(),store.password);
+    }
     @Test public void blockedManualAndBackgroundConnectionsShareTheSameGate() {
         FakeStore store=new FakeStore();store.password="saved".toCharArray();FakeRunner runner=new FakeRunner();
         Assert.assertEquals(RelayConnectionController.Outcome.AUTH_REJECTED,controller(store,runner).connectSaved("tester",true));
@@ -128,11 +221,13 @@ public class RelayConnectionControllerTest {
         private int putCount;
         private int deleteCount;
         private int getCount;
+        boolean unavailable;
         @Override public void put(String account, char[] value) {
             password = value.clone();
             putCount++;
         }
         @Override public char[] get(String account) {
+            if (unavailable) throw new IllegalStateException();
             getCount++;
             return password == null ? null : password.clone();
         }

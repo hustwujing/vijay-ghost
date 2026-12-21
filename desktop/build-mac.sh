@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 [[ -z ${VG_APP:-} || $VG_APP == "$HOME/Applications/Vijay Ghost Desktop.app" ]] ||
     { echo "Only the standard per-user install path is supported" >&2; exit 1; }
+[[ ${VG_STAGE_UPDATE-0} =~ ^[01]$ ]] || { echo "VG_STAGE_UPDATE must be 0 or 1" >&2; exit 2; }
 signing=(--timestamp=none)
 if [[ ${VG_RELEASE:-0} == 1 ]]; then
     [[ -n ${VG_DEVELOPER_ID:-} && $VG_DEVELOPER_ID != - &&
@@ -65,8 +66,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>Vijay Ghost Desktop</string>
 <key>CFBundleName</key><string>Vijay Ghost Desktop</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>11</string>
-<key>CFBundleShortVersionString</key><string>0.2.7</string>
+<key>CFBundleVersion</key><string>20</string>
+<key>CFBundleShortVersionString</key><string>0.5.2</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>LSUIElement</key><true/>
 <key>CFBundleDocumentTypes</key><array><dict>
@@ -80,8 +81,13 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 install -m 755 .build/VijayGhost "$app/Contents/MacOS/Vijay Ghost Desktop"
+install -m 644 install_app.py install-launcher.sh "$app/Contents/Resources/"
+if [[ -n ${VG_VERSION:-} ]]; then
+    [[ $VG_VERSION =~ ^[0-9]{1,9}([.][0-9]{1,9}){2}$ ]] || exit 2
+    plutil -replace CFBundleShortVersionString -string "$VG_VERSION" "$app/Contents/Info.plist"
+fi
 if [[ -n ${VG_BUILD_NUMBER:-} ]]; then
-    [[ $VG_BUILD_NUMBER =~ ^[0-9]+$ ]] || exit 2
+    [[ $VG_BUILD_NUMBER =~ ^[1-9][0-9]{0,17}$ ]] || exit 2
     plutil -replace CFBundleVersion -string "$VG_BUILD_NUMBER" "$app/Contents/Info.plist"
 fi
 if [[ ${VG_RELEASE:-0} == 1 ]]; then
@@ -93,6 +99,10 @@ if [[ ${VG_RELEASE:-0} == 1 ]]; then
     ditto -c -k --keepParent "$app" "$stage/submission.zip"
     xcrun notarytool submit "$stage/submission.zip" --keychain-profile "$VG_NOTARY_PROFILE" --wait
     xcrun stapler staple "$app"
+fi
+if [[ ${VG_STAGE_UPDATE:-0} == 1 ]]; then
+    ./install-app.sh --stage-update "$app"
+    exit 0
 fi
 ./install-app.sh "$app"
 echo "已安装 $HOME/Applications/Vijay Ghost Desktop.app"

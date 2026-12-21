@@ -69,6 +69,8 @@ public class RemoteDesktopActivityTest {
         final long generation;
         Listener listener;
         int starts, enables, clears, closes, freezes;
+        boolean prioritizing;
+        @Override public void prioritizeHandshake(boolean active) { prioritizing=active; }
         Route route;
         DesktopCredentialLease lease;
         DesktopCredentialController.Failure problem;
@@ -139,6 +141,44 @@ public class RemoteDesktopActivityTest {
         return owner;
     }
 
+    @Test public void machinePreferencesAreBoundedAndIsolated() {
+        DesktopWebView.ToolbarPreferences a = new DesktopWebView.ToolbarPreferences(context,".a",null);
+        DesktopWebView.ToolbarPreferences b = new DesktopWebView.ToolbarPreferences(context,".b",null);
+        a.saveMachine("free,2100000,trackpad");
+        a.saveMachine("original,2000000,pan");
+        a.saveMachine("free,64000001,direct");
+        a.saveQuality("text");
+        a.saveQuality("invalid");
+        a.saveTray(false,"posk:1011:01");
+        a.saveTray(false,"ssss:1111:11");
+        a.saveTray(true,"ksop:1000:10");
+        assertEquals("posk:1011:01",a.tray(false));
+        assertEquals("ksop:1000:10",a.tray(true));
+        assertEquals("ksop:1111:11",b.tray(false));
+        a.saveDisplay(2);
+        a.saveDisplay(9);
+        assertEquals("free,2100000,trackpad",a.loadMachine());
+        assertEquals("text",a.quality());
+        assertEquals(2,a.display());
+        assertEquals("",b.loadMachine());
+        assertEquals("network",b.quality());
+        assertEquals(0,b.display());
+    }
+
+    @Test public void renewalStartsFreshSessionWithoutExtendingOldLease() {
+        try (ActivityController<RemoteDesktopActivity> owner = open()) {
+            Fake old=sessions.get(0);
+            old.live();
+            shadowOf(Looper.getMainLooper()).idleFor(19,TimeUnit.MINUTES);
+            tag(owner.get(),"desktop_renew").performClick();
+            assertTrue(owner.get().isFinishing());
+            assertEquals(1,old.closes);
+            Intent next=shadowOf(owner.get()).getNextStartedActivity();
+            assertEquals("office",next.getStringExtra("shortcut"));
+            assertFalse(next.hasExtra("transport"));
+        }
+    }
+
     @Test public void reconnectGraceAndStaleCallbacks() {
         try (ActivityController<RemoteDesktopActivity> owner = open()) {
             Fake old = sessions.get(0);
@@ -201,7 +241,7 @@ public class RemoteDesktopActivityTest {
         }
     }
 
-    @Test public void reconnectCancelledOnPause() {
+    @Test public void reconnectSuspendsUntilForeground() {
         try (ActivityController<RemoteDesktopActivity> owner = open()) {
             Fake old = sessions.get(0);
             old.live();
@@ -212,6 +252,10 @@ public class RemoteDesktopActivityTest {
             assertEquals(1, sessions.size());
             assertFalse(old.enabled);
             assertEquals(1, old.closes);
+            assertFalse(owner.get().isFinishing());
+            owner.resume();
+            shadowOf(Looper.getMainLooper()).idleFor(2, TimeUnit.SECONDS);
+            assertEquals(2, sessions.size());
         }
     }
 
@@ -1073,11 +1117,14 @@ public class RemoteDesktopActivityTest {
     @Test public void stalledUpgradeRetainsVncThroughDeadline() throws Exception {
         try (ActivityController<RemoteDesktopActivity> owner = build(RemoteDesktopActivity.intent(context,"office",false))) {
             Fake next = prepareUpgrade(owner), old = sessions.get(0);
-            shadowOf(Looper.getMainLooper()).idleFor(9999, TimeUnit.MILLISECONDS);
+            shadowOf(Looper.getMainLooper()).idleFor(DesktopHandoff.PREPARE_MS-1, TimeUnit.MILLISECONDS);
             assertTrue(old.enabled);
             assertEquals(0, next.closes);
             next.live();
             shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.MILLISECONDS);
+            assertFalse(old.enabled);
+            assertEquals(0,next.closes);
+            shadowOf(Looper.getMainLooper()).idleFor(DesktopHandoff.INPUT_TRANSFER_MS-1, TimeUnit.MILLISECONDS);
             old.cleared.accept(Fake.VIEW);
             assertTrue(old.enabled);
             assertEquals(0, old.closes);
@@ -1129,7 +1176,8 @@ public class RemoteDesktopActivityTest {
     @Test public void firstFrameAfterPreparationDeadlineCannotInterruptVnc() throws Exception {
         try (ActivityController<RemoteDesktopActivity> owner = build(RemoteDesktopActivity.intent(context,"office",true))) {
             Fake next = prepareUpgrade(owner), old = sessions.get(0);
-            shadowOf(Looper.getMainLooper()).idleFor(10, TimeUnit.SECONDS);
+            shadowOf(Looper.getMainLooper()).idleFor(DesktopHandoff.PREPARE_MS, TimeUnit.MILLISECONDS);
+            assertTrue(owner.get().routeReason().contains("准备超时"));
             next.live();
             assertNull(old.cleared);
             assertTrue(old.enabled);
@@ -1138,8 +1186,60 @@ public class RemoteDesktopActivityTest {
         }
     }
 
-    @Test public void onlyForegroundLoginRecoveryPollsAndOfferExpiresWithoutRetry() throws Exception {
-        for (ProbeResult result : new ProbeResult[]{ProbeResult.CLIENT_UNAVAILABLE, ProbeResult.LOCKED}) {
+    @Test public void slowRecoveryStillOffersUpgradeAfterThreeFailuresWithoutLosingInput() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner=build(RemoteDesktopActivity.intent(context,"office",true))) {
+            RemoteDesktopActivity a=owner.get();
+            a.probe=(target,control)->ProbeResult.TIMEOUT;
+            owner.setup();
+            awaitSelection(a);
+            Fake vnc=sessions.get(0);
+            vnc.live();
+            java.util.concurrent.atomic.AtomicInteger calls=new java.util.concurrent.atomic.AtomicInteger();
+            a.probe=(target,control)->calls.incrementAndGet()<=3?ProbeResult.UNAVAILABLE:ProbeResult.READY;
+            for(int i=0;i<3;i++){
+                shadowOf(Looper.getMainLooper()).idleFor(5,TimeUnit.SECONDS);
+                awaitSelection(a);
+                assertTrue(vnc.enabled);
+            }
+            shadowOf(Looper.getMainLooper()).idleFor(29,TimeUnit.SECONDS);
+            assertEquals(3,calls.get());
+            shadowOf(Looper.getMainLooper()).idleFor(1,TimeUnit.SECONDS);
+            awaitSelection(a);
+            CredentialFixture.awaitVault();
+            assertEquals(4,calls.get());
+            assertNotNull(tag(a,"desktop_upgrade"));
+            assertTrue(vnc.enabled);
+        }
+    }
+
+    @Test public void relayRecoveryAcceleratesBackoffAndStopsAtHostRejection() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner=build(RemoteDesktopActivity.intent(context,"office",true))) {
+            RemoteDesktopActivity a=owner.get();
+            a.probe=(target,control)->ProbeResult.TIMEOUT;
+            owner.setup();
+            awaitSelection(a);
+            Fake vnc=sessions.get(0);
+            vnc.live();
+            ReflectionHelpers.setField(a,"transientChecks",3);
+            java.util.concurrent.atomic.AtomicInteger calls=new java.util.concurrent.atomic.AtomicInteger();
+            a.probe=(target,control)->{calls.incrementAndGet();return ProbeResult.HOST_KEY_REJECTED;};
+            owner.pause().resume();
+            shadowOf(Looper.getMainLooper()).idleFor(5,TimeUnit.SECONDS);
+            assertEquals(0,calls.get());
+            Class<?> service=com.termux.app.mobile.runtime.RelayTunnelService.class;
+            long revision=ReflectionHelpers.getStaticField(service,"recoveryRevision");
+            ReflectionHelpers.setStaticField(service,"recoveryRevision",revision+1);
+            shadowOf(Looper.getMainLooper()).idleFor(5,TimeUnit.SECONDS);
+            awaitSelection(a);
+            shadowOf(Looper.getMainLooper()).idleFor(60,TimeUnit.SECONDS);
+            assertEquals(1,calls.get());
+            assertTrue(vnc.enabled);
+            assertFalse(vnc.prioritizing);
+        }
+    }
+
+    @Test public void foregroundLoginAndTimeoutRecoveryPollAndOfferExpiresWithoutRetry() throws Exception {
+        for (ProbeResult result : new ProbeResult[]{ProbeResult.CLIENT_UNAVAILABLE, ProbeResult.LOCKED, ProbeResult.TIMEOUT}) {
             sessions.clear();
             try (ActivityController<RemoteDesktopActivity> owner = build(RemoteDesktopActivity.intent(context,"office",true))) {
                 RemoteDesktopActivity activity = owner.get();
@@ -1159,10 +1259,10 @@ public class RemoteDesktopActivityTest {
                     awaitSelection(activity);
                 }
                 CredentialFixture.awaitVault();
-                assertEquals(result == ProbeResult.LOCKED, tag(activity, "desktop_upgrade") != null);
+                assertEquals(result != ProbeResult.CLIENT_UNAVAILABLE, tag(activity, "desktop_upgrade") != null);
                 shadowOf(Looper.getMainLooper()).idleFor(30, TimeUnit.SECONDS);
                 assertNull(tag(activity, "desktop_upgrade"));
-                assertEquals(result == ProbeResult.LOCKED ? 2 : 0, polls.get());
+                assertEquals(result == ProbeResult.CLIENT_UNAVAILABLE ? 0 : 2, polls.get());
                 assertEquals(1, sessions.size());
                 assertTrue(sessions.get(0).enabled);
             }

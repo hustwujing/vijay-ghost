@@ -57,6 +57,19 @@ import com.termux.app.mobile.totp.SensitiveClipboard;
 
 
 public final class MobileRelayActivity extends AppCompatActivity {
+    private com.termux.app.mobile.files.UpdateController updates;
+    private final com.termux.app.mobile.ui.MachineStatusMonitor machines =
+        new com.termux.app.mobile.ui.MachineStatusMonitor();
+
+    private android.content.SharedPreferences favorites() {
+        return getSharedPreferences("machine_home", MODE_PRIVATE);
+    }
+
+    private void refreshMachines() {
+        if (homeResumed && !showingSettings && !CONNECTING.get() && !provisioning &&
+                stateRepository.isComplete() && RuntimeReadiness.isReady()) machines.start(this);
+        else machines.stop();
+    }
     public static final String ACTION_ENROLLMENT_FINISHED = "com.vghost.ENROLLMENT_FINISHED";
 
     @Override protected void onNewIntent(Intent intent) {
@@ -175,6 +188,8 @@ public final class MobileRelayActivity extends AppCompatActivity {
         wireSettings("background",com.termux.app.mobile.background.BackgroundSettingsActivity.class);
         wireSettings("terminal_preferences",com.termux.app.mobile.terminal.TerminalSettingsActivity.class);
         wireSettings("backup",com.termux.app.mobile.backup.BackupActivity.class);
+        updates = new com.termux.app.mobile.files.UpdateController(this);
+        getWindow().getDecorView().findViewWithTag("updates").setOnClickListener(v -> updates.settings());
     }
 
     private void wireSettings(String tag,Class<?> activity) {
@@ -185,6 +200,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         homeResumed=true;
+        updates.resume();
         SensitiveClipboard.clearExpired(this);
         OnboardingState state = stateRepository.load();
         renderState(state);
@@ -201,6 +217,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
 
     private void showSettings(boolean show) {
         showingSettings = show;
+        if (homeResumed) refreshMachines();
         findViewById(R.id.mr_home).setVisibility(show ? View.GONE : View.VISIBLE);
         findViewById(R.id.mr_settings).setVisibility(show ? View.VISIBLE : View.GONE);
         if(homeTotpCard!=null){if(show||!homeResumed)homeTotpCard.stop();else homeTotpCard.start();}
@@ -225,6 +242,8 @@ public final class MobileRelayActivity extends AppCompatActivity {
 
     @Override protected void onPause() {
         homeResumed=false;
+        machines.stop();
+        updates.pause();
         if (pendingEdit != null) pendingEdit.pause();
         homeTotpCard.stop();
         ((TunnelStatusView) findViewById(R.id.mr_tunnel)).stop();
@@ -233,6 +252,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
     }
 
     @Override protected void onDestroy() {
+        machines.close();
         cancelEdit();
         editGate.close();
         if (!isChangingConfigurations()) connectionOperation.abandon();
@@ -269,7 +289,12 @@ public final class MobileRelayActivity extends AppCompatActivity {
     }
 
     private void renderShortcuts() {
-        List<ConnectionShortcut> shortcuts = shortcutRepository.list();
+        machines.clear();
+        android.content.SharedPreferences home = favorites();
+        String recent = home.getString("recent", "");
+        List<ConnectionShortcut> shortcuts = new java.util.ArrayList<>(shortcutRepository.list());
+        shortcuts.sort(java.util.Comparator.comparingInt(m ->
+            (home.getBoolean("pin." + m.getId(),false) ? 0 : 2) + (recent.equals(m.getId()) ? 0 : 1)));
         machineList.removeAllViews();
         findViewById(R.id.mr_empty).setVisibility(shortcuts.isEmpty() ? View.VISIBLE : View.GONE);
         ((TextView) findViewById(R.id.mr_count)).setText(shortcuts.size() + " 台");
@@ -286,8 +311,27 @@ public final class MobileRelayActivity extends AppCompatActivity {
             View edit = RelayUi.iconButton(this, "more", "编辑 " + shortcut.getName());
             edit.setOnClickListener(v -> showShortcutDialog(shortcut));heading.addView(edit);card.addView(heading);
             RelayUi.space(card, 18);
-            card.addView(RelayUi.text(this, shortcut.getType() == ConnectionShortcut.Type.BASTION ?
-                "公司堡垒机" : "Linux / Mac", 12, R.color.mr_secondary, true));
+            String id = shortcut.getId();
+            boolean pinned = home.getBoolean("pin." + id, false);
+            LinearLayout meta = RelayUi.row(this);
+            TextView availability = RelayUi.text(this, shortcut.getType() == ConnectionShortcut.Type.BASTION ?
+                "公司堡垒机" : "Linux / Mac · 检查状态", 13, R.color.mr_secondary, true);
+            availability.setTag("availability_" + id);
+            meta.addView(availability,new LinearLayout.LayoutParams(0,-2,1));
+            TextView pin = RelayUi.text(this,pinned ? "★ 已置顶" : "☆ 置顶",14,R.color.mr_blue,true);
+            pin.setTag("pin_" + id);
+            pin.setGravity(android.view.Gravity.CENTER);
+            pin.setOnClickListener(v -> {
+                home.edit().putBoolean("pin." + id, !pinned).apply();
+                renderShortcuts();
+            });
+            meta.addView(pin, RelayUi.dp(this,84),RelayUi.dp(this,48));
+            card.addView(meta);
+            if (shortcut.getType()==ConnectionShortcut.Type.SSH) {
+                availability.setMinHeight(RelayUi.dp(this,48));
+                availability.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                machines.bind(shortcut, availability);
+            }
             RelayUi.space(card, 6);
             TextView host = RelayUi.text(this, shortcut.getHost(), 14, R.color.mr_text, false);
             host.setTextIsSelectable(true);card.addView(host);
@@ -320,7 +364,17 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 files.setEnabled(connect.isEnabled());
                 files.setOnClickListener(v -> startActivity(new Intent(this,
                     com.termux.app.mobile.files.RemoteFilesActivity.class).putExtra("shortcut", shortcut.getId())));
+                RelayUi.space(card, 10);
                 card.addView(files);
+                if (recent.equals(id) && home.getBoolean("desktopRecent",false)) {
+                    boolean control = home.getBoolean("control",false);
+                    Button resume = RelayUi.button(this,control ? "最近使用 · 控制桌面" : "最近使用 · 仅查看",true);
+                    resume.setEnabled(connect.isEnabled());
+                    resume.setTag("recent_" + id);
+                    resume.setOnClickListener(v -> openDesktop(shortcut,control));
+                    RelayUi.space(card, 10);
+                    card.addView(resume);
+                }
             } else {
                 card.addView(connect);
             }
@@ -332,9 +386,12 @@ public final class MobileRelayActivity extends AppCompatActivity {
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);params.bottomMargin = RelayUi.dp(this, 16);
             machineList.addView(card, params);
         }
+        refreshMachines();
     }
 
     private void openDesktop(ConnectionShortcut shortcut, boolean control) {
+        favorites().edit().putString("recent",shortcut.getId()).putBoolean("desktopRecent",true)
+            .putBoolean("control",control).apply();
         startActivity(RemoteDesktopActivity.intent(this, shortcut.getId(), control));
     }
 
@@ -436,6 +493,8 @@ public final class MobileRelayActivity extends AppCompatActivity {
             return;
         }
         activeShortcutId = shortcut == null ? null : shortcut.getId();
+        if (shortcut != null) favorites().edit().putString("recent",shortcut.getId())
+            .putBoolean("desktopRecent",false).apply();
         renderShortcuts();
         setConnectionControlsEnabled(false);
         statusView.setText(R.string.mobile_relay_connecting);
@@ -455,7 +514,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
                     controller.connectSaved(state.getAccount(),new com.termux.app.mobile.runtime.ChannelControls(this).isAuthBlocked()) :
                     controller.connectProvided(state.getAccount(), password, save);
                 if (outcome != RelayConnectionController.Outcome.CONNECTED) {
-                    if(outcome!=RelayConnectionController.Outcome.ERROR)
+                    if(password==null && outcome!=RelayConnectionController.Outcome.ERROR)
                         new com.termux.app.mobile.runtime.ChannelControls(this).blockAuth(controller.failureReason());
                     result = activity -> {
                         if (outcome == RelayConnectionController.Outcome.NEEDS_CREDENTIAL)
@@ -464,13 +523,15 @@ public final class MobileRelayActivity extends AppCompatActivity {
                             activity.statusView.setText("动态口令未通过，请检查手机自动时间和口令配置，再更新登录凭证。");
                         else if(outcome==RelayConnectionController.Outcome.AUTH_REJECTED)
                             activity.statusView.setText("Relay 认证未通过，不能确定是密码错误。已保留凭据，请到连接诊断查看认证阶段。");
-                        else activity.statusView.setText("Relay 登录失败，请确认公司 VPN 已开启，并在设置 → 连接诊断中检查原因。");
+                        else activity.statusView.setText(com.termux.app.mobile.diagnostics.ConnectionDiagnosis.message(controller.failureReason()));
                     };
                     return;
                 }
                 if (shortcut == null) {
                     result = activity -> {
-                        activity.statusView.setText(R.string.mobile_relay_credential_verified);
+                        if ("password_not_checked".equals(controller.failureReason()))
+                            activity.statusView.setText("Relay 已连接，但本次未验证 AD 密码，已保留原凭据。");
+                        else activity.statusView.setText(R.string.mobile_relay_credential_verified);
                         RelayTunnelService.ensureStarted(activity, password!=null);
                     };
                     return;
@@ -515,8 +576,21 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 getString(R.string.mobile_relay_account_change)}, (dialog, which) -> {
                 if (which == 0) showRelayCredentialDialog(null);
                 else if (which == 1) {
-                    credentialStore.delete(stateRepository.load().getAccount());
-                    statusView.setText(R.string.mobile_relay_credential_deleted);
+                    String account = stateRepository.load().getAccount();
+                    new AlertDialog.Builder(this)
+                        .setTitle("删除已保存的 AD 密码？")
+                        .setMessage("账号 " + account + " 下次登录时需要重新输入密码。当前连接和动态口令不受影响。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("确认删除", (d, i) -> {
+                            if (!account.equals(stateRepository.load().getAccount())) return;
+                            com.termux.app.mobile.runtime.PendingRelayPassword.clear();
+                            try {
+                                credentialStore.delete(account);
+                                statusView.setText(R.string.mobile_relay_credential_deleted);
+                            } catch (RuntimeException failed) {
+                                statusView.setText("未能确认密码已删除，请检查设备存储后重试。");
+                            }
+                        }).show();
                 } else startActivity(new Intent(this, TotpEnrollmentActivity.class));
             }).show();
     }

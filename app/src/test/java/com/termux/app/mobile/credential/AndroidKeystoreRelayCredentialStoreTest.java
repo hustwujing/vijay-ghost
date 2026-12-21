@@ -36,7 +36,7 @@ public class AndroidKeystoreRelayCredentialStoreTest {
     }
 
     @Test
-    public void corruptCiphertextIsDeletedAndTreatedAsMissing() {
+    public void unreadableCiphertextSurvivesAndCanBeReadAfterRecovery() {
         MemoryPersistence persistence = new MemoryPersistence();
         persistence.put("wujing03", "corrupt");
         AndroidKeystoreRelayCredentialStore store = new AndroidKeystoreRelayCredentialStore(
@@ -47,8 +47,11 @@ public class AndroidKeystoreRelayCredentialStoreTest {
                 }
             });
 
-        Assert.assertNull(store.get("wujing03"));
-        Assert.assertNull(persistence.get("wujing03"));
+        Assert.assertThrows(IllegalStateException.class, () -> store.get("wujing03"));
+        Assert.assertEquals("corrupt",persistence.get("wujing03"));
+        AndroidKeystoreRelayCredentialStore recovered =
+            new AndroidKeystoreRelayCredentialStore(persistence,new ReversingCrypto());
+        Assert.assertArrayEquals("tpurroc".toCharArray(),recovered.get("wujing03"));
     }
 
     private static final class MemoryPersistence

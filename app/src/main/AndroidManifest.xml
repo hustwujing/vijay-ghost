@@ -28,6 +28,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.READ_LOGS" />
@@ -50,6 +52,8 @@
         android:theme="@style/Theme.TermuxApp.DayNight.DarkActionBar"
         tools:targetApi="m">
 
+        <service android:name=".app.mobile.files.TransferService"
+            android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".app.mobile.runtime.RelayTunnelService" android:exported="false" />
         <activity android:name=".app.mobile.files.RemoteFilesActivity" android:exported="false" android:theme="@style/Theme.MobileRelay" />
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.received"

@@ -18,6 +18,18 @@ import static com.termux.app.mobile.desktop.DesktopRoutePlanner.ProbeResult;
 import static org.junit.Assert.*;
 
 public class DesktopProbeClientTest {
+    @Test public void distinguishesSshHandshakeTimeoutFromGenericFailure() throws Exception {
+        assertEquals(ProbeResult.TIMEOUT,run("echo 'Connection timed out during banner exchange' >&2; exit 255"));
+        assertEquals(ProbeResult.UNAVAILABLE,run("echo 'SSH unavailable' >&2; exit 255"));
+        assertEquals(ProbeResult.HOST_KEY_REJECTED,run("echo 'Connection timed out' >&2; echo 'Host key verification failed' >&2; exit 255"));
+    }
+    @Test public void explicitRefusalIsDistinctFromUnknownWithoutChangingRouting() {
+        try (DesktopProbeClient c = new DesktopProbeClient(
+                new Ssh("echo 'channel 0: open failed: connect failed: Connection refused' >&2; exit 255"),2000)) {
+            assertEquals(ProbeResult.UNAVAILABLE, c.probe(false));
+            assertTrue(c.serviceRefused());
+        }
+    }
     private static final class Ssh implements DesktopProbeClient.Connection {
         final CountDownLatch started = new CountDownLatch(1);
         final CountDownLatch cleared = new CountDownLatch(1);
@@ -50,6 +62,11 @@ public class DesktopProbeClientTest {
             assertFalse(builder.redirectErrorStream());
             assertTrue(args.get(0).endsWith("/timeout"));
             assertEquals(Arrays.asList("-k", "0.2s", "4.45s"), args.subList(1, 4));
+            List<String> upgrade = DesktopProbeClient.command(target,control,true).command();
+            assertEquals("11.45s",upgrade.get(3));
+            assertTrue(upgrade.contains("ConnectTimeout=8"));
+            assertTrue(upgrade.contains("StrictHostKeyChecking=yes"));
+            assertTrue(upgrade.contains("BatchMode=yes"));
             assertTrue(args.get(4).endsWith("/python3"));
             assertEquals(Arrays.asList("-I", "-S", "-c"), args.subList(5, 8));
             assertEquals("--", args.get(9));
@@ -61,9 +78,19 @@ public class DesktopProbeClientTest {
                 && args.contains("IdentitiesOnly=yes") && args.contains("ControlMaster=no"));
             assertTrue(args.contains("ControlPath=none"));
             assertEquals("target", args.get(args.size()-2));
-            assertEquals("exec ~/.local/bin/vijay-desktop --probe-" + (control ? "control" : "view"),
+            assertEquals("echo VG-REMOTE-START >&2; exec ~/.local/bin/vijay-desktop --probe-" + (control ? "control" : "view"),
                 args.get(args.size()-1));
         }
+    }
+
+    @Test public void measuresOnlyFixedMilestonesWithoutTrustingStderr() throws Exception {
+        try (DesktopProbeClient c = new DesktopProbeClient(new Ssh(
+                "echo private-host >&2; echo VG-REMOTE-START >&2; sleep .1; echo VG-PROBE 1 READY"),2000)) {
+            assertEquals(ProbeResult.READY,c.probe(false));
+            assertFalse(c.timings().contains("—"));
+            assertFalse(c.timings().contains("private-host"));
+        }
+        assertEquals(ProbeResult.UNAVAILABLE,run("echo VG-REMOTE-START >&2; exit 255"));
     }
 
     @Test public void requiresOneAllowlistedStdoutFrameAndClosedStdin() throws Exception {

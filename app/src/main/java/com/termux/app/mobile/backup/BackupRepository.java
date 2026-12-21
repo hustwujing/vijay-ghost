@@ -67,10 +67,6 @@ public final class BackupRepository {
             new com.termux.app.mobile.runtime.RuntimeProvisioner(context).stop();
             new com.termux.app.mobile.runtime.RelayAuthenticator().disconnect();
         }
-        if(payload.hasPassword()) {
-            char[] password=payload.password.toCharArray();
-            try{passwords.put(payload.account,password);}finally{Arrays.fill(password,'\0');}
-        }
         if(payload.hasTotp()) totps.put(payload.account,payload.totp);
         for(ConnectionShortcut card:merged) machines.save(card);
         terminal.importSettings(payload.terminal);
@@ -80,6 +76,9 @@ public final class BackupRepository {
                 payload.account,payload.relayPort,hasTotp,false));
         }
         new com.termux.app.mobile.runtime.ChannelControls(context).setAuthBlocked(false);
+        char[] candidate = payload.hasPassword() && hasTotp ? payload.password.toCharArray() : null;
+        try { com.termux.app.mobile.runtime.PendingRelayPassword.stage(payload.account, candidate); }
+        finally { if (candidate != null) Arrays.fill(candidate,'\0'); }
         }
     }
 }

@@ -201,10 +201,12 @@ def wheel_gesture(page, mode):
         desktopControls.setMode('trackpad');
         rfb._mousePos={x:0,y:0};
         function pair(type,y){
+            const surface=document.querySelector('#trackpad')||target;
+            const box=surface.getBoundingClientRect();
             const changedTouches=[1,2].map(identifier=>new Touch({
-                target,identifier,clientX:identifier*100,clientY:y
+                target:surface,identifier,clientX:box.left+identifier*100,clientY:box.top+y-150
             }));
-            target.dispatchEvent(new TouchEvent(type,{changedTouches,bubbles:true,cancelable:true}));
+            surface.dispatchEvent(new TouchEvent(type,{changedTouches,bubbles:true,cancelable:true}));
         }
         pair('touchstart',200);
         for(let y=201;y<=221;y++)pair('touchmove',y);
@@ -222,9 +224,9 @@ def wheel_gesture(page, mode):
 def cancel_pending_gestures(page):
     page.evaluate("""() => {
         rx.length=0;
-        const target=rfb._canvas;
+        const target=document.querySelector('#trackpad');
         window.touch=(type,id)=>{
-            const finger=new Touch({identifier:id,target,clientX:110,clientY:130});
+            const finger=new Touch({identifier:id,target,clientX:110,clientY:target.getBoundingClientRect().top+60});
             target.dispatchEvent(new TouchEvent(type,{changedTouches:[finger],bubbles:true,cancelable:true}));
         };
         touch('touchstart',81);
@@ -398,23 +400,63 @@ def connected(browser,mode,apple=False):
     page.locator('#dismiss').click()
     assert page.locator('header').is_hidden() and page.locator('#tools').is_hidden()
     page.locator('#launcher').click()
+    if mode == 'view':
+        assert page.locator('.windowBox').count() == 0
+        assert page.locator('#trackpad').count() == 0
+    else:
+        assert page.locator('#windowMin').is_visible()
+        assert page.locator('#windowMax').is_disabled()
     page.locator('#details').click()
     wait(page,"rx.includes('details')")
+    assert page.locator('#tools').is_visible()
+    page.locator('#launcher').click()
     send(page,'resume-input:1')
     wait(page,"rfb.viewOnly" if mode=="view" else "!rfb.viewOnly")
+    page.locator('#linkMeter').click()
+    assert '兼容连接' in page.locator('#linkMode').inner_text()
+    assert page.locator('#value-size').inner_text() == '96×60'
+    page.locator('#linkClose').click()
     page.locator('#launcher').click()
     page.locator('#tools').wait_for(state="visible")
     page.locator('#launcher').click()
     assert page.locator('canvas').first.evaluate("e=>Array.from(e.getContext('2d').getImageData(10,10,1,1).data)")[:3]==[180,80,20]
+    send(page,'handshake:on')
+    wait(page,"prioritizing")
+    page.evaluate('rx.length=0')
+    send(page,FRAME)
+    wait(page,"!!queuedUpdate")
+    assert not page.evaluate("rx.some(m=>m.startsWith('protocol:'))")
+    if mode=='control':
+        page.evaluate("desktopControls.click('right')")
+        wait(page,"rx.some(m=>m.startsWith('input:'))")
+    send(page,'handshake:off')
+    wait(page,"!prioritizing && !queuedUpdate && rx.some(m=>m.startsWith('protocol:'))")
+    assert page.evaluate("rx.filter(m=>m.startsWith('protocol:')).length")==1
+    send(page,bytes([150]))
+    wait(page,"rfb._enabledContinuousUpdates")
+    send(page,'handshake:on')
+    wait(page,"stopPush")
+    send(page,bytes([150]))
+    wait(page,"!stopPush && !!queuedUpdate")
+    send(page,'handshake:off')
+    wait(page,"!prioritizing && rfb._enabledContinuousUpdates")
     page.evaluate("rx.length=0")
-    page.mouse.click(195,394)
+    page.locator('canvas').first.click()
     if mode=='control':
         page.locator('#launcher').click()
         page.evaluate("window.beforeLens=rx.length")
         assert page.evaluate("!!document.querySelector('#magnify')")
         page.evaluate("window.initialView=desktopControls.snapshot(); document.querySelector('#magnify').click()")
+        assert page.locator('#tools').is_visible()
+        page.locator('#launcher').click()
         for width,height,touch_mode in [(390,844,'direct'),(844,390,'trackpad')]:
             page.set_viewport_size(dict(width=width,height=height))
+            # The tray changes the canvas width. Settle its resize before placing
+            # the cursor at the edge, otherwise the previous layout clamps the view.
+            page.evaluate("""mode=>{
+                desktopControls.setMode(mode);
+                return new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done())));
+            }""",touch_mode)
             page.evaluate("mode=>desktopControls.restore(['free',2000000,750000,250000,990000,10000,mode,10])",touch_mode)
             page.wait_for_function("""() => {
               const lens=document.querySelector('#lens'), box=lens.getBoundingClientRect();
@@ -452,7 +494,8 @@ def connected(browser,mode,apple=False):
         down=[int.from_bytes(s[4:8],'big') for s in packets if s[:2]==bytes([4,1])]
         assert down==[97,98,99,0xff08,0xff08,0x1004e2d,0xff0d],down
         field.fill('xyz')
-        page.mouse.move(195,394)
+        canvas = page.locator('canvas').first.bounding_box()
+        page.mouse.move(canvas['x']+canvas['width']/2,canvas['y']+canvas['height']/2)
         page.mouse.down()
         page.keyboard.down('Shift')
         wait(page, "rx.some(x=>x.startsWith('input:1:') && atob(x.split(':')[2]).charCodeAt(1)===1)")
@@ -473,11 +516,11 @@ def connected(browser,mode,apple=False):
         field.evaluate("""el=>el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',repeat:true}))""")
         assert field.is_hidden()
         page.locator('button[data-key="0xff0d"]').evaluate('b=>b.click()')
-        page.mouse.click(195,394)
+        page.locator('canvas').first.click()
         assert not page.evaluate("rx.some(x=>x.startsWith('input:') && [4,5].includes(atob(x.split(':')[2]).charCodeAt(0)))")
         send(page,'resume-input:3')
         wait(page,'!rfb.viewOnly')
-        page.mouse.click(195,394)
+        page.locator('canvas').first.click()
         page.locator('#launcher').click()
         page.locator('#keyboard').click()
         field.evaluate("""el=>el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',repeat:true}))""")
@@ -490,6 +533,8 @@ def connected(browser,mode,apple=False):
         assert [(v[1],int.from_bytes(v[4:8],'big')) for v in frames]==[(1,0xffeb),(1,99),(0,99),(0,0xffeb)]
         page.locator('#hideKeys').click()
         assert field.input_value()==''
+        assert page.locator('#tools').is_visible()
+        page.locator('#launcher').click()
     else:
         assert not page.locator('#keyboard').is_visible()
     events=[base64.b64decode(s.split(':')[2])[0] for s in page.evaluate("rx") if s.startswith('input:')]
@@ -506,6 +551,19 @@ def connected(browser,mode,apple=False):
 if __name__=='__main__':
     with sync_playwright() as pw:
         browser=pw.chromium.launch(channel="chrome")
+        page=viewer(browser,'view')
+        for width,height in [(372,750),(750,310),(300,450)]:
+            page.set_viewport_size({"width":width,"height":height})
+            assert page.evaluate("""()=>{
+                const panel=document.querySelector('#panel').getBoundingClientRect();
+                return ['#title','#steps','li.active','#note'].every(selector=>{
+                    const element=document.querySelector(selector);
+                    const r=element.getBoundingClientRect();
+                    return r.width>0 && r.top>=panel.top && r.bottom<=panel.bottom &&
+                        r.left>=panel.left && r.right<=panel.right && element.scrollWidth<=element.clientWidth;
+                });
+            }"""), (width,height)
+        close(page)
         for case in ('h264','copy','resize'):
             verify_first_pixels(browser,case)
             print("First pixel and input gate passed:",case)

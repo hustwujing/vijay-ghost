@@ -7,10 +7,19 @@ import com.termux.shared.termux.TermuxConstants;
 
 /** Persist only enumerated stages and timestamps, never SSH text or credentials. */
 public final class AuthTrace {
-    private static volatile List<String> current=Collections.emptyList();
-    private static volatile long startedAt;
-    public static List<String> currentStages(){return current;}
-    public static long startedAt(){return startedAt;}
+    private volatile List<String> current=Collections.emptyList();
+
+    // The script can exit before the temporary SSH control socket has been verified.
+    public List<String> progress() {
+        List<String> stages=new ArrayList<>(current);
+        stages.removeAll(Collections.singleton("authenticated"));
+        return stages;
+    }
+    public List<String> finished(boolean verified) {
+        List<String> stages=progress();
+        if(verified)stages.add("authenticated");
+        return stages;
+    }
     private final File file;
     private final List<String> entries=new ArrayList<>();
     public AuthTrace(File file){this.file=file;}
@@ -18,7 +27,7 @@ public final class AuthTrace {
     private static File path(){return new File(TermuxConstants.TERMUX_HOME_DIR,".local/state/mobile-relay/auth-stages");}
     public synchronized void record(String code){
         if(label(code)==null)return;
-        if(code.equals("started")){entries.clear();startedAt=System.currentTimeMillis();}
+        if(code.equals("started"))entries.clear();
         if(entries.size()==16)entries.remove(0);
         entries.add(System.currentTimeMillis()+" "+code);
         List<String> codes=new ArrayList<>();for(String entry:entries)codes.add(entry.substring(entry.indexOf(' ')+1));current=Collections.unmodifiableList(codes);

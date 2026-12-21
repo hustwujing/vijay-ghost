@@ -19,9 +19,15 @@ final class SftpClient implements Closeable {
     static final ScheduledExecutorService TIMER = Executors.newSingleThreadScheduledExecutor();
 
     static SftpClient connect(Context c, ConnectionShortcut m) throws IOException {
+        return connect(c, m, null);
+    }
+
+    static SftpClient connect(Context c, ConnectionShortcut m, String expectedIdentity) throws IOException {
         synchronized (RelayConnectionLock.INSTANCE) {
             OnboardingState state = new OnboardingStateRepository(c).load();
             if (!state.isComplete()
+                    || (expectedIdentity != null && !expectedIdentity.equals(
+                            UpdateController.identity(state.getAccount(), m)))
                     || m.getType() != ConnectionShortcut.Type.SSH
                     || !new ConnectionShortcutRepository(c).list().contains(m))
                 throw new IOException();

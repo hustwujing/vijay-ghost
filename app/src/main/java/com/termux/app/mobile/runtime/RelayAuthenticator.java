@@ -18,7 +18,7 @@ import android.content.Context;
 
 public final class RelayAuthenticator {
 
-    public enum Result { CONNECTED, REJECTED, VERIFICATION_REQUIRED, AUTH_REJECTED, CREDENTIAL_MISSING, OTP_UNAVAILABLE, ERROR }
+    public enum Result { CONNECTED, CONNECTED_WITHOUT_PASSWORD, REJECTED, VERIFICATION_REQUIRED, AUTH_REJECTED, CREDENTIAL_MISSING, OTP_UNAVAILABLE, ERROR }
 
     public interface Runner {
         boolean isConnected();
@@ -39,6 +39,9 @@ public final class RelayAuthenticator {
 
     public RelayAuthenticator(Runner runner) { this.runner = runner; }
     public RelayAuthenticator(Context context) {
+        this(context, AuthTrace.production());
+    }
+    public RelayAuthenticator(Context context, AuthTrace trace) {
         this(new ProcessRunner(new File(TermuxConstants.TERMUX_HOME_DIR,".local/bin/relay"),
             new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR,"ssh"),
             new File(TermuxConstants.TERMUX_HOME_DIR,".local/config/mobile-relay/ssh_config"),RuntimeProvisioner.termuxCommandEnvironment(),()->{
@@ -46,10 +49,11 @@ public final class RelayAuthenticator {
                 com.termux.app.mobile.totp.TotpConfiguration config=new com.termux.app.mobile.totp.AndroidKeystoreTotpSecretStore(context).get(account);
                 if(config==null)throw new IllegalStateException("Missing OTP");
                 return com.termux.app.mobile.totp.TotpGenerator.generate(config,System.currentTimeMillis()/1000);
-            },AuthTrace.production()));
+            },trace));
     }
     public Result verifySaved(char[] password) {
-        char[] copy=password==null?new char[0]:password.clone();
+        if (password==null || password.length==0) return Result.CREDENTIAL_MISSING;
+        char[] copy=password.clone();
         try{return runner.verify(copy);}finally{Arrays.fill(copy,'\0');}
     }
 
@@ -133,7 +137,8 @@ public final class RelayAuthenticator {
                 if(otp!=null)builder.environment().put("MOBILE_RELAY_OTP_STDIN","1");
                 process = builder.start();
                 OutputStream input=process.getOutputStream();input.write(encoded);input.write('\n');input.flush();
-                Thread dialogue=readDialogue(process,input);dialogue.start();
+                java.util.concurrent.atomic.AtomicBoolean submitted = new java.util.concurrent.atomic.AtomicBoolean();
+                Thread dialogue=readDialogue(process,input,submitted);dialogue.start();
                 if (!waitForExit(process, 90)) {
                     if(trace!=null)trace.record("timeout");
                     process.destroy();
@@ -145,7 +150,8 @@ public final class RelayAuthenticator {
                 if (process.exitValue() == 80) return Result.AUTH_REJECTED;
                 if (process.exitValue() == 81) {if(trace!=null)trace.record("credential_missing");return Result.CREDENTIAL_MISSING;}
                 if (process.exitValue() == 82) {if(trace!=null)trace.record("otp_unavailable");return Result.OTP_UNAVAILABLE;}
-                return process.exitValue() == 0 && check(verificationSocket) ? Result.CONNECTED : Result.ERROR;
+                if (process.exitValue() != 0 || !check(verificationSocket)) return Result.ERROR;
+                return submitted.get() ? Result.CONNECTED : Result.CONNECTED_WITHOUT_PASSWORD;
             } catch (Exception error) {
                 if (error instanceof InterruptedException) Thread.currentThread().interrupt();
                 return Result.ERROR;
@@ -156,7 +162,7 @@ public final class RelayAuthenticator {
             }
         }
 
-        private Thread readDialogue(Process process,OutputStream input) {
+        private Thread readDialogue(Process process,OutputStream input,java.util.concurrent.atomic.AtomicBoolean submitted) {
             Thread thread=new Thread(()->{
                 boolean requested=false;StringBuilder line=new StringBuilder();boolean oversized=false;
                 try(InputStream output=process.getInputStream()){
@@ -165,6 +171,7 @@ public final class RelayAuthenticator {
                         if(ch=='\n'){
                             String event=line.toString();line.setLength(0);
                             if(!oversized){
+                                if(event.equals("MR_AUTH_STAGE:password_submitted"))submitted.set(true);
                                 if(event.startsWith("MR_AUTH_STAGE:")&&trace!=null)trace.record(event.substring(14));
                                 if(event.equals("MR_AUTH_OTP_REQUEST")){
                                     if(requested||otp==null){input.close();continue;}

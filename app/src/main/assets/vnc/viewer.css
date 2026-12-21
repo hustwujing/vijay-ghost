@@ -5,7 +5,7 @@ button:active,button.selected{background:#386493}.primary{background:var(--sky);
 header,nav,.line{display:flex;align-items:center;gap:9px}header,footer{padding:10px 15px;background:#111c2b}
 header{font-size:16px}header button{margin-left:auto}#close,#exit{color:#ffc8bf;background:#442b32}
 .tag{color:var(--mint);font-size:12px}main{flex:1;min-height:0;overflow:hidden;display:flex;position:relative}
-#panel{position:absolute;inset:62px 0 0;background:#0b111b;overflow:auto;display:flex;padding:22px}
+#panel{position:absolute;inset:64px 0 0;background:#0b111b;overflow:auto;display:flex;padding:22px}
 .sheet{margin:auto;width:100%;max-width:430px}.eyebrow{color:var(--sky);font-size:13px;letter-spacing:1px}
 h1{font-size:26px;letter-spacing:.02em;margin:8px 0 20px}
 ol{list-style:none;padding:10px 20px;background:#152130;border:1px solid #233145;border-radius:19px;margin:0}
@@ -23,3 +23,19 @@ nav{overflow-x:auto;scrollbar-width:none}nav button{flex:1;font-size:14px}footer
 [hidden]{display:none!important}
 
 #typing{gap:6px}#typing button{padding:12px 10px;font-size:14px}#typing input{padding:11px 9px}#reveal{color:var(--sky)}
+@media(max-height:510px){
+  #panel{padding:10px 16px}
+  h1{font-size:21px;margin:4px 0 8px}
+  ol{padding:6px 12px}
+  li{height:auto;min-height:34px;gap:8px}
+  li:not(:last-child):after{display:none}
+  li:before{flex:none}
+  p{margin:8px 0 0}
+}
+@media(max-height:400px) and (min-width:500px){
+  .sheet{max-width:680px;display:grid;grid-template-columns:minmax(0,1fr) minmax(210px,1fr);column-gap:18px;align-items:center}
+  .eyebrow{align-self:end}
+  #steps{grid-column:2;grid-row:1/4}
+  #note{align-self:start;margin:0}
+  #failure{grid-column:1/-1}
+}

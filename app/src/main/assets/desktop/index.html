@@ -17,7 +17,7 @@ input{min-width:0;flex:1;font-size:16px}form button{background:#96c6ff;color:#08
 </style>
 <header><b>远程桌面</b><span id="mode"></span><button id="details" hidden>详情</button><button id="end">断开</button></header>
 <main><video id="screenVideo" autoplay muted playsinline></video><p id="statusText">正在连接 Mac…</p></main>
-<form hidden><input placeholder="输入文字后发送" maxlength="512" autocomplete="off"><button>发送</button></form>
+<form hidden><input placeholder="输入文字后发送" maxlength="512" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><button>发送</button></form>
 <footer><button id="fit" hidden>原始大小</button><button id="full">全屏</button><button id="keyboard" hidden>键盘</button>
 <button data-key="Enter" hidden>回车</button><button data-key="Backspace" hidden>退格</button>
 <button data-key="Escape" hidden>Esc</button><button data-key="Tab" hidden>Tab</button>
@@ -72,13 +72,18 @@ function desktopInput(command,geometry){
       else if(!desktopControls.restore(geometry))return false;
     }
     paused=false;
+    window.connectionMeter?.resume();
+    window.desktopControls?.showMap();
+    curtainUI?.poll();
+    toolbar?.refreshWindows();
     return true;
   }
 
   if(command==='clear-input'||command==='pause-input'){
+    pendingFocus=null;
     window.desktopControls?.reset();
     releasePointer();
-    if(command==='pause-input'){paused=true;stopSound();curtainUI?.suspend()}
+    if(command==='pause-input'){paused=true;stopSound();curtainUI?.suspend();window.connectionMeter?.pause()}
     toolbar?.pause();
     $('form input').blur();
     $('form input').value='';
@@ -95,6 +100,7 @@ function stop(reason){
   if(channel?.readyState==='open')channel.send('stop');
   post({type:'stop',failed:reason!=='已断开连接' && reason!=='已结束'}).catch(()=>{});
   toolbar?.stop();
+  window.connectionMeter?.stop();
   $('header').hidden=false;
   pc.close();video.srcObject=null;statusText.hidden=false;statusText.textContent=reason;
   $('footer').hidden=$('form').hidden=$('#end').hidden=true;
@@ -115,9 +121,19 @@ $('#full').onclick=async()=>{
       else await document.documentElement.requestFullscreen()}
   catch{$('#full').textContent='请横屏'}
 };
-let taps=0, keys=0, scrolls=0;
+let taps=0, keys=0, scrolls=0, focusSequence=0, pendingFocus=null;
+// Only a fresh response to our own click may open the editor. A later gesture,
+// dismissal, session change or an unrelated focus change cannot reopen it.
+for(const event of ['pointerdown','touchstart','keydown','visibilitychange'])
+  document.addEventListener(event,()=>{pendingFocus=null},true);
+window.addEventListener('blur',()=>{pendingFocus=null});
 function send(obj){
   if(switching || paused || !config.control || channel?.readyState!=='open')return;
+  if(config.embedded && reported && (obj.kind==='click'||obj.kind==='double')){
+    focusSequence=focusSequence%999999999+1;
+    obj.value=String(focusSequence);
+    pendingFocus={id:obj.value,time:performance.now()};
+  }else if(obj.kind!=='move')pendingFocus=null;
   channel.send(JSON.stringify(obj));
   if(obj.kind==='click' || obj.kind==='right')taps++;
   if(obj.kind==='double')taps+=2;
@@ -142,7 +158,7 @@ if(config.embedded){
         'touch-action:none;left:'+left+'px;top:'+top+'px;width:'+video.videoWidth*scale+'px;height:'+video.videoHeight*scale+'px';
     }
   });
-  video.onresize=()=>{controls.reset();controls.layout()};
+  video.onresize=()=>{controls.reset();controls.layout();controls.showMap()};
 }
 function releasePointer(){
   if(gesture?.dragging)send({kind:'up',...gesture.last});
@@ -216,6 +232,11 @@ if(config.control){
 }
 if(config.embedded){
   toolbar=installDesktopToolbar({
+    windowAction:action=>{
+      if(!displayEnabled()||channel.bufferedAmount>=108192)return false;
+      channel.send('window:'+action);
+      return true;
+    },
     requestDisplays:video.requestVideoFrameCallback?()=>{
       if(displayEnabled())channel.send('display:list');
     }:null,
@@ -225,8 +246,44 @@ if(config.embedded){
     shortcut:(flags,key)=>send({kind:'shortcut',value:[...flags,key].join('+')})
   });
   if(config.control){
-    for(const key of document.querySelectorAll('[data-key="Enter"],[data-key="Backspace"]'))
-      $('#keyStrip').append(key);
+    // The embedded keyboard edits the focused Mac field, with no local draft.
+    const form=$('form'), input=$('form input');
+    form.querySelector('button').remove();
+    input.removeAttribute('placeholder');
+    input.enterKeyHint='enter';
+    input.setAttribute('aria-label','实时输入到 Mac');
+    let composing=false;
+    const active=()=>reported&&!paused&&!ended&&!switching&&!form.hidden&&document.activeElement===input;
+    const commit=()=>{
+      if(composing)return;
+      const value=input.value;
+      input.value='';
+      if(!active()||!value)return;
+      for(const part of value.split(/(\r\n?|\n)/)){
+        if(!part)continue;
+        if(/^[\r\n]/.test(part))send({kind:'key',value:'Enter'});
+        else send({kind:'text',value:part});
+      }
+    };
+    input.oncompositionstart=()=>{composing=true};
+    input.oncompositionend=()=>{composing=false;commit()};
+    input.oninput=e=>{if(!e.isComposing)commit()};
+    input.onblur=()=>{composing=false;input.value=''};
+    const special=(e,key)=>{
+      if(!active()||composing||e.isComposing||e.defaultPrevented)return;
+      e.preventDefault();
+      if(key==='Enter'&&e.repeat)return;
+      send({kind:e.shiftKey?'shortcut':'key',value:e.shiftKey?'Shift+'+key:key});
+    };
+    input.onkeydown=e=>{
+      if(e.key==='Enter'||e.key==='Backspace')special(e,e.key);
+    };
+    // Android keyboards can send only an editing operation (keyCode 229).
+    input.onbeforeinput=e=>{
+      if(e.inputType==='deleteContentBackward')special(e,'Backspace');
+      if(e.inputType==='insertLineBreak'||e.inputType==='insertParagraph')special(e,'Enter');
+    };
+    form.onsubmit=e=>e.preventDefault();
   }
 }
 const soundPlayer=document.createElement('audio'), soundButton=document.createElement('button');
@@ -237,7 +294,9 @@ function stopSound(){
   soundRequest=0;
   soundPlayer.muted=true;
   soundPlayer.pause();
-  soundButton.textContent='开启 Mac 系统声音';
+  soundButton.textContent='Mac 系统声音';
+  soundButton.dataset.value='已关闭';
+  soundButton.setAttribute('aria-label','开启 Mac 系统声音');
   if(notify && channel?.readyState==='open')channel.send('audio:0');
 }
 stopSound();
@@ -247,18 +306,25 @@ soundButton.onclick=()=>{
   if(soundRequest)return stopSound();
   if(!displayEnabled())return;
   const id=soundRequest=++soundSequence;
-  soundButton.textContent='取消 · 请在 Mac 菜单栏允许声音';
+  soundButton.dataset.value='等待 Mac 授权 · 取消';
+  soundButton.setAttribute('aria-label','取消系统声音授权请求');
   soundPlayer.muted=false;
   soundPlayer.play().catch(()=>{if(soundRequest===id)stopSound()});
   channel.send('audio:'+id);
 };
-soundPlayer.onplaying=()=>{if(soundRequest)soundButton.textContent='关闭 Mac 系统声音'};
+soundPlayer.onplaying=()=>{
+  if(soundRequest){
+    soundButton.dataset.value='已开启';
+    soundButton.setAttribute('aria-label','关闭 Mac 系统声音');
+  }
+};
 pc.ontrack=e=>{
   if(e.track.kind==='video')video.srcObject=new MediaStream([e.track]);
   else if(e.track.kind==='audio' && config.embedded && config.control){
     soundPlayer.srcObject=new MediaStream([e.track]);
     e.track.onended=stopSound;
-    $('#tools').append(soundButton);
+    const tools=$('#tools');
+    if(tools.attachTool)tools.attachTool(soundButton,'audio');else tools.append(soundButton);
   }
 };
 let reported=false, frameReady=false, framePending=false;
@@ -334,24 +400,36 @@ function installCurtainUI(){
   notice.style.cssText='position:fixed;top:max(42px,calc(env(safe-area-inset-top) + 42px));left:50%;transform:translateX(-50%);padding:10px 14px;border-radius:12px;background:#412325f5;color:white;z-index:6;pointer-events:none;width:max-content;max-width:92vw';
   notice.setAttribute('role','status');
   toggle.style.gridColumn='1/-1';
-  document.body.append(badge,notice);
-  document.getElementById('tools').append(toggle);
-  let active=false,confirmed=false,expiry,hide;
+  badge.style.position='absolute';
+  document.querySelector('main').append(badge);
+  document.body.append(notice);
+  document.getElementById('tools').attachTool(toggle,'curtain');
+  let active=false,confirmed=false,expiry,hide,sticky=false;
+  const ack=document.createElement('button');
+  ack.textContent='知道了';
+  ack.style.cssText='pointer-events:auto;margin-left:8px;padding:8px';
+  ack.onclick=()=>{sticky=false;notice.hidden=true};
   const labels={on:'已遮挡',off:'未遮挡',pending:'确认中',unknown:'状态未知'};
   function render(state,blocked=false){
     badge.dataset.state=state;
     badge.textContent='● '+labels[state];
     badge.style.color=({on:'#62deb1',off:'#ffaba7',pending:'#ffda80',unknown:'#c1cddd'})[state];
     toggle.disabled=blocked||state==='pending'||state==='unknown';
-    toggle.textContent=blocked?'隐私遮罩 · 请先在 Mac 授权':'隐私遮罩 · '+labels[state];
+    toolbar?.curtainState(state,blocked);
+    toggle.textContent='隐私遮罩';
+    toggle.dataset.value=blocked?'请先在 Mac 授权':labels[state];
+    toggle.setAttribute('aria-label','隐私遮罩 · '+toggle.dataset.value);
     toggle.setAttribute('aria-pressed',state==='on'?'true':'false');
   }
-  function warn(text){
+  function warn(text,persist=false){
+    if(sticky&&!persist)return;
     clearTimeout(hide);
-    notice.textContent=text;
+    sticky=persist;
+    notice.textContent=new Date().toTimeString().slice(0,8)+' '+text;
+    if(sticky)notice.append(ack);
     notice.hidden=false;
-    navigator.vibrate?.(60);
-    hide=setTimeout(()=>notice.hidden=true,3500);
+    navigator.vibrate?.(sticky?[160,100,160]:60);
+    if(!sticky)hide=setTimeout(()=>notice.hidden=true,3500);
   }
   function suspend(){
     clearTimeout(expiry);
@@ -377,7 +455,7 @@ function installCurtainUI(){
   document.addEventListener('visibilitychange',()=>{if(document.hidden)suspend()});
   return {suspend,poll(){
     if(!available()){suspend();return}
-    if(!active){active=true;badge.hidden=false;watchdog()}
+    if(!active){active=true;badge.hidden=false;if(sticky)notice.hidden=false;watchdog()}
     if(channel.bufferedAmount<108192)channel.send('curtain:status');
   },receive(data){
     if(!available())return;
@@ -388,28 +466,41 @@ function installCurtainUI(){
     render(state,reason==='unauthorized');
     if(state==='off'&&confirmed){
       warn(({local:'Mac 本机已解除隐私遮罩',phone:'隐私遮罩已关闭',
-        display:'显示器已变化，隐私遮罩已解除'})[reason]||'隐私遮罩已解除，现场可能看到桌面');
+        display:'显示器已变化，隐私遮罩已解除'})[reason]||'隐私遮罩已解除，现场可能看到桌面',reason!=='phone');
     }else if(reason==='failed'||reason==='denied'){
       warn('Mac 未能更改遮罩，请核对本机授权和显示器');
     }
     if(state==='on'||state==='off')confirmed=state==='on';
   }};
 }
+let requestedDisplay=0,restoreDisplay=false;
 function displayMessage(value){
   const [kind,token,count,index]=value.split(':');
+  if(kind==='single'){
+    restoreDisplay=false;
+    if(displayEnabled())toolbar.displays(0,0,null,'当前仅有 1 台显示器');
+    return;
+  }
+  if(kind==='none'||kind==='denied')restoreDisplay=false;
   if(kind==='denied'){
     switching=null;
     if(displayEnabled())toolbar.displays(0);
   }else if(kind==='none' && displayEnabled())toolbar.displays(0);
   else if(kind==='list' && displayEnabled() && /^[2-8]$/.test(count) && +index<=+count){
-    toolbar.displays(+count,+index,i=>{
+    const choose=i=>{
       if(!displayEnabled())return;
       desktopControls.reset();releasePointer();
       stopSound();
+      requestedDisplay=i;
       switching=token;
       channel.send('display:'+token+':'+i);
       setTimeout(()=>{if(switching===token&&!ended)stop('切换显示器超时，请重新连接。')},15000);
-    });
+    };
+    if(restoreDisplay){
+      restoreDisplay=false;
+      const saved=window.DesktopPreferences?.display?.();
+      if(saved>0&&saved<=+count&&saved!==+index)choose(saved);
+    }else toolbar.displays(+count,+index,choose);
   }else if(kind==='frame' && switching===token && Number.isInteger(+count)){
     const verify=(_,meta)=>{
       if(ended || switching!==token || channel.readyState!=='open')return;
@@ -418,7 +509,10 @@ function displayMessage(value){
         return video.requestVideoFrameCallback(verify);
       desktopControls.reset();releasePointer();
       channel.send('display:seen:'+token);
+      toolbar.displaySelected(requestedDisplay);
+      window.DesktopPreferences?.saveDisplay?.(requestedDisplay);
       switching=null;
+      curtainUI?.poll();
     };
     video.requestVideoFrameCallback(verify);
   }
@@ -434,30 +528,81 @@ pc.ondatachannel=e=>{
   channel.onclose=()=>{stopSound();curtainUI?.suspend()};
   channel.onopen=reportPlaying;
   reportPlaying();
-  let latency, lastPing=0, fps, previous, sampling=false;
+  let latency, lastPing=0, fps, previous, sampling=false,traffic,rate,loss;
+  const prefs=window.DesktopPreferences;
+  const modes={network:'随网络',auto:'自动',text:'文字优先',save:'省流量'};
+  let mode=prefs?.quality?.()||'network',sentMode,displayChecked=false,zoomBoost=false;
+  const quality=document.createElement('button');
+  function applyMode(){
+    const base=mode==='network'?(prefs?.metered?.()?'save':'auto'):mode;
+    zoomBoost=base==='auto'&&!!window.desktopControls?.zoomed;
+    const effective=zoomBoost?'text':base;
+    quality.dataset.value=zoomBoost?modes[mode]+' · 放大增强':mode==='network'?'随网络 · '+modes[effective]:modes[mode];
+    quality.setAttribute('aria-label','画质 · '+quality.dataset.value);
+    if(sentMode!==effective&&channel.readyState==='open'){
+      channel.send('quality:'+effective);sentMode=effective;
+    }
+  }
+  if(config.embedded){
+    quality.onclick=()=>{
+      const keys=Object.keys(modes);
+      mode=keys[(keys.indexOf(mode)+1)%keys.length];
+      prefs?.saveQuality?.(mode);applyMode();
+    };
+    quality.textContent='画质';
+    quality.dataset.value=modes[mode];
+    document.getElementById('tools').attachTool(quality,'quality');
+    let qualityTimer;
+    window.addEventListener('desktopchange',()=>{
+      clearTimeout(qualityTimer);
+      qualityTimer=setTimeout(()=>{if(!ended&&!paused)applyMode()},250);
+    });
+    window.connectionMeter=installConnectionMeter(false);
+  }
   function renderStats(){
     const size=video.videoWidth ? video.videoWidth+'×'+video.videoHeight : '等待画面';
     const delay=performance.now()-lastPing<3000 ? latency : undefined;
     $('#stats').textContent=size+' · '+(fps??'—')+' fps · 往返 '+(delay??'—')+' ms';
+    if(config.embedded&&!paused&&!ended&&!document.hidden)
+      window.connectionMeter?.update({size,delay,rate,traffic,fps,loss,
+        quality:sentMode?(zoomBoost?'放大增强 · 文字优先':(mode==='network'?'随网络 · ':'')+modes[sentMode]):undefined});
   }
   async function sampleVideo(){
     if(sampling)return;
     sampling=true;
     try{
       const stats=await pc.getStats();
-      fps=undefined;
+      fps=rate=loss=undefined;
       stats.forEach(r=>{
         if(r.type!=='inbound-rtp'||r.kind!=='video')return;
         const dt=r.timestamp-previous?.timestamp;
         if(previous?.id===r.id && dt>0 && dt<3000 && r.framesReceived>=previous.framesReceived)
           fps=Math.round(1000*(r.framesReceived-previous.framesReceived)/dt);
+        if(previous?.id===r.id&&dt>0&&dt<3000){
+          const lost=r.packetsLost-previous.packetsLost,got=r.packetsReceived-previous.packetsReceived;
+          if(lost>=0&&got>=0&&got+lost>0)loss=lost*100/(got+lost);
+          if(r.bytesReceived>=previous.bytesReceived)rate=Math.round((r.bytesReceived-previous.bytesReceived)*8/dt);
+        }
+        if(Number.isFinite(r.bytesReceived)){
+          traffic=r.bytesReceived;
+        }
         previous=r;
       });
-    }catch{fps=undefined}
+    }catch{fps=rate=loss=undefined}
     finally{sampling=false;renderStats()}
   }
   channel.onmessage=m=>{
     if(typeof m.data!=='string')return;
+    if(m.data.startsWith('focus:')){
+      const match=/^focus:([1-9][0-9]{0,8}):(text|secure|none)$/.exec(m.data);
+      if(!match||pendingFocus?.id!==match[1])return;
+      const age=performance.now()-pendingFocus.time;
+      pendingFocus=null;
+      if(age<=1600&&displayEnabled()&&!document.hidden&&toolbar?.focusField(match[2]))
+        post({type:'show-keyboard'}).catch(()=>{});
+      return;
+    }
+    if(m.data.startsWith('window:')){if(displayEnabled())toolbar.windowResult(m.data.slice(7));return}
     if(m.data.startsWith('curtain:'))curtainUI?.receive(m.data);
     else if(m.data.startsWith('audio:off:')){
       if(m.data==='audio:off:'+soundRequest)stopSound();
@@ -473,10 +618,20 @@ pc.ondatachannel=e=>{
   };
   setTimeout(()=>{if(channel.readyState==='open' && video.getVideoPlaybackQuality)
     channel.send('frames:'+video.getVideoPlaybackQuality().totalVideoFrames)},5000);
-  let nextCounts=performance.now()+5000;
+  let nextCounts=performance.now()+5000, nextNetworkCheck=0;
   timer=setInterval(()=>{
     if(channel.readyState!=='open')return;
     curtainUI?.poll();
+    if(config.embedded&&!paused&&!ended){
+      if(!sentMode || (mode==='network' && performance.now()>=nextNetworkCheck)){
+        nextNetworkCheck=performance.now()+5000;
+        applyMode();
+      }
+      if(!displayChecked&&displayEnabled()&&video.requestVideoFrameCallback&&prefs?.display?.()){
+        displayChecked=restoreDisplay=true;
+        channel.send('display:list');
+      }
+    }
     sampleVideo();
     channel.send('ping:'+performance.now());
     if(config.embedded && performance.now()>=nextCounts && (taps || keys || scrolls)){

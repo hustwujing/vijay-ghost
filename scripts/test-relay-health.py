@@ -53,7 +53,10 @@ class HealthTest(unittest.TestCase):
         self.assertEqual('offline',self.probe('offline')['state'])
     def test_missing_port_cannot_be_green(self):
         (self.root/'state/mobile-relay/allocated-port').unlink()
-        self.assertEqual('partial',self.probe('healthy')['state'])
+        result=self.probe('healthy')
+        self.assertEqual('partial',result['state'])
+        self.assertTrue(result['master'])
+        self.assertFalse(self.probe('offline').get('master',False))
     def test_invalid_port_cannot_be_green(self):
         (self.root/'state/mobile-relay/allocated-port').write_text('70000')
         self.assertEqual('partial',self.probe('healthy')['state'])

@@ -168,7 +168,7 @@ final class VncTransport implements RemoteDesktopTransport {
         if (this.listener != null || closed) return;
         this.listener = listener;
         emit(Event.CONNECTING);
-        viewer = new DesktopWebView(host);
+        viewer = new DesktopWebView(host, machine);
         viewer.setBackgroundColor(0xff0b1018);
         // The connection panel offers Exit before the desktop is live.
         viewer.acceptInput(true);
@@ -362,6 +362,11 @@ final class VncTransport implements RemoteDesktopTransport {
             if (copy != null) Arrays.fill(copy, '\0');
             if (payload != null) Arrays.fill(payload, '\0');
         }
+    }
+
+    @Override public void prioritizeHandshake(boolean active) {
+        if (live && !closed && port != null)
+            port.postMessage(new WebMessage(active ? "handshake:on" : "handshake:off"));
     }
 
     private void post(String data) {

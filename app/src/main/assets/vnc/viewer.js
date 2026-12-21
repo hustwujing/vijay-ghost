@@ -27,6 +27,26 @@ const errors = {
   TIMEOUT:'等待响应超时，请检查网络和 Mac 共享状态。'
 };
 let scheme, attempt, provided=false, submitted=false, acknowledged=false;
+let prioritizing=false,queuedUpdate,updateTimer,priorityTimer,stopPush=false;
+function releaseUpdate(){
+  clearTimeout(updateTimer);
+  const request=queuedUpdate;
+  queuedUpdate=null;
+  if(request&&!ended&&live)port.postMessage('protocol:'+inputEpoch+':'+request);
+}
+function prioritizeHandshake(active){
+  clearTimeout(priorityTimer);
+  prioritizing=active;
+  if(active){
+    // Leave gaps for the new SSH channel on the shared Relay connection.
+    // Never defer authentication, key events, pointer releases or the first frame.
+    priorityTimer=setTimeout(()=>prioritizeHandshake(false),13500);
+    if(rfb?._enabledContinuousUpdates&&!stopPush)rfb.pausePush();
+  }else{
+    releaseUpdate();
+    if(!ended&&live)rfb?.resumePush();
+  }
+}
 function clearCredentials(){
   if(!rfb)return;
   const credentials=rfb._rfbCredentials;
@@ -36,7 +56,23 @@ function clearCredentials(){
   }
   rfb._rfbCredentials={};
 }
-let toolbar;
+let toolbar,meter,meterTimer,inputAt,updateDelay,updatedAt;
+let receivedBytes=0,painted=0;
+function startMeter(){
+  meter=installConnectionMeter(true);
+  let before=performance.now(),bytes=receivedBytes,frames=painted;
+  function sample(){
+    const now=performance.now(),dt=now-before;
+    if(!paused&&!ended&&!document.hidden){
+      meter.update({size:rfb._fbWidth+'×'+rfb._fbHeight,
+        fps:dt>=500?(painted-frames)*1000/dt:undefined,
+        rate:dt>=500?(receivedBytes-bytes)*8/dt:undefined,traffic:receivedBytes,
+        delay:now-updatedAt<5000?updateDelay:undefined});
+    }
+    before=now;bytes=receivedBytes;frames=painted;
+  }
+  meterTimer=setInterval(sample,1000);
+}
 let echo='', composing=false, paused=true, wantsInput=false, inputEpoch=0, pointerMask=0;
 function resetEcho(mask=true){
   echo='';
@@ -44,7 +80,7 @@ function resetEcho(mask=true){
   $('input').value='';
   if(mask){
     $('input').type='password';
-    $('reveal').textContent='显示';
+    $('reveal').textContent='普通输入';
     $('reveal').setAttribute('aria-pressed','false');
   }
 }
@@ -59,6 +95,9 @@ function stage(n,hint) {
 stage(0,'正在检查 Relay 通道…');
 function stop(code) {
   if(ended)return;
+  clearTimeout(priorityTimer);clearTimeout(updateTimer);queuedUpdate=null;
+  clearInterval(meterTimer);
+  meter?.stop();
   window.desktopControls?.reset();
   ended=true;
   attempt=null;
@@ -108,12 +147,48 @@ window.addEventListener('message',async event=>{
     // RFB 3.7+ offers a list. Pick Apple Remote Desktop when present,
     // even when the server advertises classic VNC first. Never retry credentials.
     class Viewer extends RFB {
+      pausePush(){
+        stopPush=true;
+        RFB.messages.enableContinuousUpdates(this._sock,false,0,0,this._fbWidth,this._fbHeight);
+      }
+      resumePush(){
+        if(!stopPush&&!this._enabledContinuousUpdates&&this.pausedPush){
+          this.pausedPush=false;
+          this._enabledContinuousUpdates=true;
+          this._updateContinuousUpdates();
+        }
+      }
+      _normalMsg(){
+        const result=super._normalMsg();
+        if(stopPush&&!this._enabledContinuousUpdates&&!ended){
+          // Wait for EndOfContinuousUpdates before requesting individual frames.
+          stopPush=false;
+          this.pausedPush=true;
+          if(prioritizing)RFB.messages.fbUpdateRequest(this._sock,true,0,0,this._fbWidth,this._fbHeight);
+          else this.resumePush();
+        }
+        return result;
+      }
       constructor(...args){
         super(...args);
         // Observe this viewer's pinned Display at the decoder boundary. A
         // CopyRect can reuse trusted pixels but never creates initial content.
         // H.264 reset and context-only packets don't schedule videoFrame.
         const display=this._display;
+        // Count actual damaged canvas flips, not SSH reads or empty updates.
+        const flip=display.flip.bind(display);
+        display.flip=queued=>{
+          const b=display._damageBounds;
+          const paint=(queued||!display.pending())&&b.right>b.left&&b.bottom>b.top;
+          flip(queued);
+          if(!paint||!live||paused||ended)return;
+          painted++;
+          if(inputAt!==undefined){
+            updatedAt=performance.now();
+            updateDelay=updatedAt-inputAt<5000?updatedAt-inputAt:undefined;
+            inputAt=undefined;
+          }
+        };
         for(const name of ['fillRect','blitImage','imageRect','videoFrame']){
           const draw=display[name].bind(display);
           display[name]=(...params)=>{
@@ -141,8 +216,11 @@ window.addEventListener('message',async event=>{
         this._gestures.attach(this._canvas);
         this.viewOnly=readOnly;
         paused=false;
+        meter?.resume();
       }
       pauseInput(){
+        inputAt=updateDelay=undefined;
+        meter?.pause();
         window.desktopControls?.reset();
         paused=true;
         toolbar?.pause();
@@ -285,6 +363,16 @@ window.addEventListener('message',async event=>{
           }
         }
         if(kind==='input' && (paused || !live || readOnly))return;
+        if(live&&kind==='protocol'&&bytes[0]===3&&bytes.length===10){
+          if(prioritizing&&bytes[1]===1){
+            if(!queuedUpdate)updateTimer=setTimeout(releaseUpdate,220);
+            queuedUpdate=btoa(str);
+            return;
+          }
+          clearTimeout(updateTimer);queuedUpdate=null;
+        }
+        if(kind==='input' && (inputAt===undefined||performance.now()-inputAt>5000))
+          inputAt=performance.now();
         port.postMessage(kind+':'+inputEpoch+':'+btoa(str));
       },
       close(){
@@ -310,6 +398,9 @@ window.addEventListener('message',async event=>{
       if(data==='copied'){$('copy').textContent='已复制';return}
       if(ended)return;
       if(data==='dispose'){stop('CLOSED');return}
+      if(live&&(data==='handshake:on'||data==='handshake:off')){
+        prioritizeHandshake(data==='handshake:on');return;
+      }
       const action=/^(pause-input|clear-input|resume-input):([0-9]{1,15})$/.exec(data);
       if(action){
         const epoch=Number(action[2]);
@@ -364,6 +455,7 @@ window.addEventListener('message',async event=>{
             stop('PROTOCOL');return;
           }
           const str=atob(data.slice(separator<0?2:separator+1));
+          receivedBytes+=str.length;
           const bytes=new Uint8Array(str.length);
           for(let i=0;i<str.length;i++)bytes[i]=str.charCodeAt(i);
           socket.onmessage({data:bytes.buffer});
@@ -420,7 +512,7 @@ window.addEventListener('message',async event=>{
     $('reveal').onclick=()=>{
       const visible=input.type==='password';
       input.type=visible?'text':'password';
-      $('reveal').textContent=visible?'隐藏':'显示';
+      $('reveal').textContent=visible?'安全输入':'普通输入';
       $('reveal').setAttribute('aria-pressed',String(visible));
       input.focus();
     };
@@ -470,6 +562,9 @@ window.addEventListener('message',async event=>{
         }else button(kind==='down'||kind==='drag'?1:0);
       }
     });
+    window.addEventListener('desktopchange',()=>{
+      if(live&&!ended&&!paused)rfb.qualityLevel=controls.zoomed?9:5;
+    });
     $('fit').onclick=()=>{
       if(controls.mode==='pan')controls.setMode('trackpad');
       controls.setGeometry(controls.geometry==='fit'?'original':'fit');
@@ -509,5 +604,6 @@ function showDesktop(){
   toolbar.live();
   $('close').textContent='断开';
   live=true;
+  startMeter();
   port.postMessage('live');
 }

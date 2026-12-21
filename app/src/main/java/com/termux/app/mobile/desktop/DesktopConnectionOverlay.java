@@ -36,14 +36,16 @@ final class DesktopConnectionOverlay extends FrameLayout {
         panel.addView(spinner, dp(28), dp(28));
         status = label("desktop_loading", "");
         status.setTextColor(0xffeff5ff);
-        panel.addView(status);
+        // MATCH_PARENT children do not contribute to a vertical wrap-content
+        // panel's intrinsic width. Otherwise the spinner alone sets it to 28dp.
+        panel.addView(status, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
         LinearLayout actions = new LinearLayout(host);
         retry = label("desktop_retry", "重新连接");
         actions.addView(retry);
         TextView stop = label("desktop_stop", "取消连接");
         stop.setOnClickListener(v -> host.finish());
         actions.addView(stop);
-        panel.addView(actions);
+        panel.addView(actions, LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
         panel.setVisibility(GONE);
 
         details = label("desktop_details", "连接详情");
@@ -57,6 +59,13 @@ final class DesktopConnectionOverlay extends FrameLayout {
     }
 
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
+
+    @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        // On a short landscape screen the optional route tip can cover the card.
+        if (panel.getVisibility() == VISIBLE && tip.getVisibility() == VISIBLE &&
+                tip.getBottom() + dp(8) > panel.getTop()) tip.dismiss();
+    }
 
     private GradientDrawable surface(int color) {
         GradientDrawable bg = new GradientDrawable();
@@ -92,15 +101,43 @@ final class DesktopConnectionOverlay extends FrameLayout {
         details.setVisibility(pageHasDetails ? GONE : VISIBLE);
     }
 
-    void showDetails(Route route, ProbeResult probe, Event stage, String code, Runnable diagnostics) {
+    static String reason(ProbeResult probe) {
+        if (probe == null) return "";
+        switch (probe) {
+            case LOCKED: case LOGIN_WINDOW: return "请先解锁 Mac，再检查低延迟连接。";
+            case PERMISSION_UNAVAILABLE: return "请检查 Mac 录屏、辅助功能和控制权限。";
+            case CLIENT_UNAVAILABLE: case RUNTIME_UNAVAILABLE: return "请在 Mac 启动或更新远程桌面客户端。";
+            case TIMEOUT: return "低延迟连接预检超时。";
+            case UNAVAILABLE: return "未能新建到 Mac 的检查连接。";
+            case SSH_KEY_REJECTED: return "请检查手机登录密钥的授权。";
+            case HOST_KEY_REJECTED: return "请核对 Mac 主机身份。";
+            case UPDATE_REQUIRED: return "请更新手机和 Mac 客户端。";
+            case CANCELLED: return "已取消预检。";
+            default: return "";
+        }
+    }
+
+    void showDetails(Route route, ProbeResult probe, String timings, Event stage, String code, Runnable diagnostics, Runnable upgrade) {
         if (dialog != null && dialog.isShowing()) return;
         String method = route == Route.VNC ? "VNC" : route == Route.WEBRTC ? "WebRTC" : "—";
         String report = "连接方式  " + method + "\n预检  " + (probe == null ? "—" : probe.name())
+            + (timings == null ? "" : "\n" + timings)
             + "\n阶段  " + (stage == null ? "SELECTING" : stage.name())
             + "\n错误码  " + (code == null ? "—" : code);
-        dialog = new AlertDialog.Builder(getContext()).setTitle("连接详情").setMessage(report)
+        String advice = reason(probe);
+        if ("PREPARE_TIMEOUT".equals(code)) advice="低延迟连接等待首帧超时，仍可使用当前桌面。";
+        if ("INPUT_TRANSFER_TIMEOUT".equals(code)) advice="输入交接超时，已恢复兼容连接。";
+        if ("DEVICE_PROOF_REJECTED".equals(code)) advice="设备验证未完成，请检查设备授权和连接记录。";
+        if (route == Route.VNC && stage == Event.LIVE &&
+                (probe == ProbeResult.UNAVAILABLE || probe == ProbeResult.TIMEOUT))
+            advice += "\n当前桌面仍可使用，稍后将自动重新检查低延迟连接。";
+        if (route == Route.VNC) advice += "\n兼容连接无法确认隐私遮罩，现场可能看到桌面。";
+        AlertDialog.Builder builder = new AlertDialog.Builder(getContext()).setTitle("连接详情")
+            .setMessage(advice.isEmpty() ? report : advice + "\n\n" + report)
             .setNeutralButton("诊断日志", (d, i) -> diagnostics.run())
-            .setPositiveButton("关闭", null).create();
+            .setPositiveButton("关闭", null);
+        if (upgrade != null) builder.setNegativeButton("检查低延迟连接", (d,i)->upgrade.run());
+        dialog = builder.create();
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
     }

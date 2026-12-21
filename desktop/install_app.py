@@ -24,6 +24,18 @@ def require(ok, reason):
 
 
 def output(*args):
+    # Probe the signed app in its own GUI context. Direct child processes can
+    # inherit Terminal's privacy attribution and report the wrong TCC grants.
+    if (len(args) >= 2 and isinstance(args[0], Path) and args[1:] in (
+            ("--check",), ("--readiness-json",), ("--authorize-upgrade",),
+            ("--authorize-upgrade", "--retry-keychain"))):
+        bundle = args[0].parents[2]
+        require(args[0] == bundle / "Contents/MacOS" / NAME, "Unexpected probe executable")
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "report"
+            subprocess.run(["/usr/bin/open", "-n", "-W", "--stdout", report, bundle,
+                            "--args", *args[1:]], check=True, timeout=240 if args[1] == "--authorize-upgrade" else 90)
+            return report.read_text().strip()
     stderr = subprocess.STDOUT if "-r-" in args else subprocess.PIPE
     return subprocess.check_output(args, stderr=stderr, text=True, timeout=90).strip()
 
@@ -109,6 +121,19 @@ def probe(app, prior):
     rows = json.loads(output(exe, "--readiness-json"))
     states = {row["item"]: row["state"] for row in rows}
     require(len(states) == len(rows), "Duplicate readiness result")
+    for attempt in range(2):
+        if prior is None or os.environ.get("VG_INTERACTIVE_UPGRADE") != "1":
+            break
+        if not any(states.get(k) == "ACTION" for k in ("password", "trustedKeychain")):
+            break
+        if not all(states.get(k) == "PASS" for k in ("install", "launcher", "runtime", "screen")):
+            break
+        extra = ("--retry-keychain",) if attempt else ()
+        require(output(exe, "--authorize-upgrade", *extra) == "authorized", "Keychain approval cancelled")
+        # One-time access is insufficient. Verify again in a fresh, non-interactive process.
+        rows = json.loads(output(exe, "--readiness-json"))
+        states = {row["item"]: row["state"] for row in rows}
+        require(len(states) == len(rows), "Duplicate readiness result")
     for key in ("install", "launcher", "runtime", "screen", "accessibility", "password", "trustedKeychain"):
         require(states.get(key) == "PASS" or (key in optional and states.get(key) == "ACTION"),
                 "Readiness failed for " + key)
@@ -176,7 +201,63 @@ def recover(tx, targets):
     shutil.rmtree(tx)
 
 
-def install(home, source, pin):
+def updates(home, create=False):
+    safe(home)
+    root = home / "Library/Application Support" / NAME / "Updates"
+    for folder in (root.parents[2], root.parents[1], root.parent, root):
+        if create:
+            folder.mkdir(mode=0o700, exist_ok=True)
+        elif inode(folder) is None:
+            return None
+        safe(folder)
+    require(root.stat().st_mode & 0o777 == 0o700, "Updates must be private")
+    return root
+
+
+def short_version(app):
+    value = plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
+    require(re.fullmatch(r"[0-9]{1,9}(?:[.][0-9]{1,9}){2}", value), "Invalid release version")
+    return value
+
+
+def stage_update(home, source, pin):
+    current = home / "Applications" / (NAME + ".app")
+    previous = verify(current, pin, False)
+    root = updates(home, create=True)
+    tree(source)
+    with tempfile.TemporaryDirectory(dir=root) as work:
+        staged = Path(work) / "candidate.app"
+        subprocess.run(["/usr/bin/ditto", source, staged], check=True)
+        version = verify(staged, pin, True)
+        short_version(staged)
+        require(previous < version < 10**18, "Build number must increase")
+        target = root / f"{version}.app"
+        rename_exclusive(staged, target)
+        return target
+
+
+def check_update(home, current, pin):
+    root = updates(home)
+    if not root:
+        return None
+    builds = [int(p.stem) for p in root.iterdir() if re.fullmatch(r"[1-9][0-9]{0,17}[.]app", p.name)]
+    newest = max(builds, default=0)
+    if newest <= current:
+        return None
+    app = home / "Applications" / (NAME + ".app")
+    require(verify(app, pin, False) == current, "Installed application changed")
+    candidate = root / f"{newest}.app"
+    require(verify(candidate, pin, True) == newest, "Staged build mismatch")
+    return {"build": newest, "version": short_version(candidate)}
+
+
+def apply_update(home, current, build, version, pin):
+    root = updates(home)
+    require(root and 0 < current < build < 10**18, "Invalid update")
+    install(home, root / f"{build}.app", pin, approved=(current, build, version))
+
+
+def install(home, source, pin, approved=None):
     safe(home)
     apps = home / "Applications"
     local = home / ".local"
@@ -206,6 +287,8 @@ def install(home, source, pin):
             subprocess.run(["/usr/bin/ditto", source, new], check=True)
             version = verify(new, pin, True)
             require(previous is None or version > previous, "Build number must increase")
+            if approved is not None:
+                require(approved == (previous, version, short_version(new)), "Approved update changed")
             subprocess.run(["/bin/bash", Path(__file__).with_name("install-launcher.sh")],
                            env=dict(HOME=str(staging), PATH="/usr/bin:/bin"), check=True)
             prior = check_permissions(app) if previous is not None else None
@@ -257,7 +340,15 @@ if __name__ == "__main__":
             pin = fingerprint.read_text().strip()
             require(len(pin) == 40, "Invalid local certificate fingerprint")
         requirement(pin)
-        require(len(sys.argv) == 2, "Usage: install-app.sh candidate.app")
-        install(home, Path(sys.argv[1]).absolute(), pin)
+        args = sys.argv[1:]
+        if len(args) == 2 and args[0] == "--stage-update":
+            print(stage_update(home, Path(args[1]).absolute(), pin))
+        elif len(args) == 2 and args[0] == "--check-update":
+            print(json.dumps(check_update(home, int(args[1]), pin) or {}))
+        elif len(args) == 4 and args[0] == "--apply-update":
+            apply_update(home, int(args[1]), int(args[2]), args[3], pin)
+        else:
+            require(len(args) == 1, "Usage: install-app.sh candidate.app")
+            install(home, Path(args[0]).absolute(), pin)
     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
         sys.exit(f"Installation failed: {error}")

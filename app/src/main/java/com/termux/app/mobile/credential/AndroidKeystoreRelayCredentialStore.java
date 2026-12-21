@@ -37,6 +37,12 @@ public final class AndroidKeystoreRelayCredentialStore implements RelayCredentia
     private final Persistence persistence;
     private final Crypto crypto;
 
+    /** Test presence only; opening diagnostics must not decrypt or submit a password. */
+    public static boolean hasSaved(Context context, String account) {
+        return account != null && !account.isEmpty() &&
+            context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).contains(account);
+    }
+
     public AndroidKeystoreRelayCredentialStore(Context context) {
         this(new SharedPreferencesPersistence(
             context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)), new KeystoreCrypto());
@@ -70,9 +76,8 @@ public final class AndroidKeystoreRelayCredentialStore implements RelayCredentia
         try {
             plaintext = crypto.decrypt(ciphertext);
             return decode(plaintext);
-        } catch (RuntimeException invalid) {
-            persistence.remove(account);
-            return null;
+        } catch (RuntimeException unavailable) {
+            throw new IllegalStateException("Saved Relay credential unavailable", unavailable);
         } finally {
             if (plaintext != null) Arrays.fill(plaintext, (byte) 0);
         }
@@ -81,6 +86,7 @@ public final class AndroidKeystoreRelayCredentialStore implements RelayCredentia
     @Override public void delete(String account) {
         requireAccount(account);
         persistence.remove(account);
+        if (persistence.get(account) != null) throw new IllegalStateException("Relay credential still present");
     }
 
     private static void requireAccount(String account) {
@@ -109,17 +115,25 @@ public final class AndroidKeystoreRelayCredentialStore implements RelayCredentia
         private final SharedPreferences preferences;
         private SharedPreferencesPersistence(SharedPreferences preferences) { this.preferences = preferences; }
         @Override public void put(String key, String value) {
-            preferences.edit().putString(key, value).apply();
+            String previous = preferences.getString(key, null);
+            if (!preferences.edit().putString(key, value).commit()) {
+                // commit() can publish the new in-memory value before reporting a disk error.
+                preferences.edit().putString(key, previous).commit();
+                throw new IllegalStateException("Unable to persist Relay credential");
+            }
         }
         @Override public String get(String key) { return preferences.getString(key, null); }
-        @Override public void remove(String key) { preferences.edit().remove(key).apply(); }
+        @Override public void remove(String key) {
+            if (!preferences.edit().remove(key).commit())
+                throw new IllegalStateException("Relay credential deletion not committed");
+        }
     }
 
     private static final class KeystoreCrypto implements Crypto {
         @Override public String encrypt(byte[] plaintext) {
             try {
                 Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-                cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey());
+                cipher.init(Cipher.ENCRYPT_MODE, key(true));
                 return Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP) + "." +
                     Base64.encodeToString(cipher.doFinal(plaintext), Base64.NO_WRAP);
             } catch (Exception error) {
@@ -132,7 +146,7 @@ public final class AndroidKeystoreRelayCredentialStore implements RelayCredentia
                 String[] parts = ciphertext.split("\\.", 2);
                 if (parts.length != 2) throw new IllegalArgumentException("Invalid Relay credential");
                 Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-                cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(),
+                cipher.init(Cipher.DECRYPT_MODE, key(false),
                     new GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)));
                 return cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP));
             } catch (Exception error) {
@@ -140,12 +154,13 @@ public final class AndroidKeystoreRelayCredentialStore implements RelayCredentia
             }
         }
 
-        private static SecretKey getOrCreateKey() throws Exception {
+        private static synchronized SecretKey key(boolean create) throws Exception {
             KeyStore keyStore = KeyStore.getInstance(ANDROID_KEYSTORE);
             keyStore.load(null);
             if (keyStore.containsAlias(KEY_ALIAS)) {
                 return ((KeyStore.SecretKeyEntry) keyStore.getEntry(KEY_ALIAS, null)).getSecretKey();
             }
+            if (!create) throw new IllegalStateException("Relay key unavailable");
             KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE);
             generator.init(new KeyGenParameterSpec.Builder(KEY_ALIAS,
                 KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)

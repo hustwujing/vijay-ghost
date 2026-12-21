@@ -11,8 +11,10 @@ import java.util.concurrent.TimeUnit;
 /** Public health metadata only. Never decrypts credentials or changes a tunnel. */
 public final class RelayHealthProbe {
     public enum State { CHECKING, OFFLINE, PARTIAL, HEALTHY, RUNTIME_UNAVAILABLE }
+    public enum Session { PRESENT, MISSING, UNKNOWN }
     public static final class Snapshot {
         public final State state;
+        public final Session session;
         public final int port;
         public final long checkedAt;
         public final String reason;
@@ -20,10 +22,18 @@ public final class RelayHealthProbe {
             this(state,port,state==State.RUNTIME_UNAVAILABLE?"runtime_missing":state==State.HEALTHY?"verified":"relay_unavailable");
         }
         public Snapshot(State state,int port,String reason) {
+            this(state,port,reason,state==State.HEALTHY ? Session.PRESENT :
+                state==State.OFFLINE ? Session.MISSING : Session.UNKNOWN);
+        }
+        private Snapshot(State state,int port,String reason,Session session) {
+            this.session=session;
             this.state = state;
             this.port = port;
             this.reason = safeReason(reason);
             this.checkedAt = System.currentTimeMillis();
+        }
+        public String sessionLabel() {
+            return session==Session.PRESENT ? "已建立" : session==Session.MISSING ? "未建立" : "待确认";
         }
     }
 
@@ -36,7 +46,10 @@ public final class RelayHealthProbe {
             if ("runtime_unavailable".equals(state)) return new Snapshot(State.RUNTIME_UNAVAILABLE, 0);
             if ("healthy".equals(state) && port > 0 && "verified".equals(data.optString("reason")))
                 return new Snapshot(State.HEALTHY, port,"verified");
-            return new Snapshot("offline".equals(state) ? State.OFFLINE : State.PARTIAL, port,data.optString("reason"));
+            if ("offline".equals(state)) return new Snapshot(State.OFFLINE,port,data.optString("reason"));
+            Session session = "partial".equals(state) && Boolean.TRUE.equals(data.opt("master")) ?
+                Session.PRESENT : Session.UNKNOWN;
+            return new Snapshot(State.PARTIAL,port,data.optString("reason"),session);
         } catch (Exception invalid) { return new Snapshot(State.PARTIAL, 0); }
     }
 

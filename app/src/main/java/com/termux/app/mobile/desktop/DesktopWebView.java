@@ -15,6 +15,10 @@ final class DesktopWebView extends WebView {
     private boolean acceptingInput;
 
     DesktopWebView(Context context) {
+        this(context, null);
+    }
+
+    DesktopWebView(Context context, com.termux.app.mobile.shortcut.ConnectionShortcut machine) {
         super(context);
         setSaveEnabled(false);
         setSaveFromParentEnabled(false);
@@ -27,16 +31,74 @@ final class DesktopWebView extends WebView {
         settings.setSavePassword(false);
         settings.setSupportMultipleWindows(false);
         settings.setJavaScriptEnabled(true);
-        addJavascriptInterface(new ToolbarPreferences(context), "DesktopPreferences");
+        String suffix = machine == null ? "" : "." + machine.getId();
+        addJavascriptInterface(new ToolbarPreferences(context, suffix, this), "DesktopPreferences");
     }
 
-    // No caller-supplied keys or arbitrary text. Only guide, side, height percentage,
-    // direct mode and sensitivity in tenths can cross this interface.
+    // Only bounded display preferences. The native side selects the machine namespace.
     static final class ToolbarPreferences {
         private final SharedPreferences preferences;
+        private final DesktopWebView viewer;
 
         ToolbarPreferences(Context context) {
-            preferences = context.getSharedPreferences("desktop_toolbar", Context.MODE_PRIVATE);
+            this(context, "", null);
+        }
+
+        ToolbarPreferences(Context context, String suffix, DesktopWebView view) {
+            preferences = context.getSharedPreferences("desktop_toolbar" + suffix, Context.MODE_PRIVATE);
+            viewer = view;
+        }
+
+        @JavascriptInterface public String loadMachine() { return preferences.getString("geometry", ""); }
+        @JavascriptInterface public void saveMachine(String state) {
+            if (state == null || state.length()>36 ||
+                !state.matches("(fit|original|free),[1-9][0-9]{6,7},(trackpad|direct|pan)")) return;
+            int zoom=Integer.parseInt(state.split(",")[1]);
+            if (zoom<=64000000 && (state.startsWith("free,") || zoom==1000000))
+                preferences.edit().putString("geometry",state).apply();
+        }
+        @JavascriptInterface public int display() { return preferences.getInt("display",0); }
+        @JavascriptInterface public String tray(boolean wide) {
+            return preferences.getString(wide ? "trayWide" : "trayTall","ksop:1111:11");
+        }
+        @JavascriptInterface public void saveTray(boolean wide,String state) {
+            if (state == null || state.length()!=12 || !state.matches("[ksop]{4}:[01]{4}:[01]{2}")) return;
+            for (char action : "ksop".toCharArray()) if (state.indexOf(action)<0) return;
+            preferences.edit().putString(wide ? "trayWide" : "trayTall",state).apply();
+        }
+        @JavascriptInterface public String meter() { return preferences.getString("meter","0,0,100"); }
+        @JavascriptInterface public void saveMeter(String state) {
+            if (state != null && state.length()<=9 && state.matches("[01],([0-9]{1,2}|100),([0-9]{1,2}|100)"))
+                preferences.edit().putString("meter",state).apply();
+        }
+        @JavascriptInterface public String routeReason() {
+            if (viewer == null || !(viewer.getContext() instanceof RemoteDesktopActivity)) return "";
+            return ((RemoteDesktopActivity)viewer.getContext()).routeReason();
+        }
+        @JavascriptInterface public void saveDisplay(int index) {
+            if (index>=1 && index<=8) preferences.edit().putInt("display",index).apply();
+        }
+        @JavascriptInterface public String quality() { return preferences.getString("quality","network"); }
+        @JavascriptInterface public void saveQuality(String mode) {
+            if (mode!=null && mode.matches("network|auto|text|save"))
+                preferences.edit().putString("quality",mode).apply();
+        }
+        @JavascriptInterface public boolean metered() {
+            if (viewer == null) return false;
+            android.net.ConnectivityManager cm=viewer.getContext().getSystemService(android.net.ConnectivityManager.class);
+            return DesktopNetworkPolicy.conserve(cm);
+        }
+        @JavascriptInterface public void haptic(int kind) {
+            if (viewer==null || kind<0 || kind>3) return;
+            viewer.post(()->{
+                if (!viewer.acceptingInput || !viewer.isShown()) return;
+                int[] types={android.view.HapticFeedbackConstants.VIRTUAL_KEY,
+                    android.view.HapticFeedbackConstants.LONG_PRESS,
+                    android.view.HapticFeedbackConstants.KEYBOARD_TAP,
+                    Build.VERSION.SDK_INT>=27?android.view.HapticFeedbackConstants.VIRTUAL_KEY_RELEASE:
+                        android.view.HapticFeedbackConstants.VIRTUAL_KEY};
+                viewer.performHapticFeedback(types[kind]);
+            });
         }
 
         static boolean valid(String state) {
@@ -52,6 +114,20 @@ final class DesktopWebView extends WebView {
         @JavascriptInterface public void save(String state) {
             if (valid(state)) preferences.edit().putString("state", state).apply();
         }
+    }
+
+    void showFocusedKeyboard() {
+        // WebView may focus the HTML input without opening Android's IME for
+        // an asynchronous data-channel callback. Recheck focus on the UI thread.
+        post(() -> {
+            if (!acceptingInput || !isShown() || !hasWindowFocus() || !requestFocus()) return;
+            evaluateJavascript("document.activeElement.matches('#keyDock form input') && !document.hidden", result -> {
+                if (!"true".equals(result) || !acceptingInput || !hasFocus() || !isShown() || !hasWindowFocus()) return;
+                android.view.inputmethod.InputMethodManager ime =
+                    getContext().getSystemService(android.view.inputmethod.InputMethodManager.class);
+                if (ime != null) ime.showSoftInput(this, 0);
+            });
+        });
     }
 
     void acceptInput(boolean enabled) {

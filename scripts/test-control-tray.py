@@ -1,0 +1,110 @@
+"""Local-only control tray tests using real browser touch dispatch and fake remote input."""
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+assets=Path(__file__).resolve().parents[1]/'app/src/main/assets'
+html=(assets/'desktop/index.html').read_text().replace('/*__CONTROLS__*/',(assets/'vnc/controls.js').read_text()).replace('__CONFIG__','{"control":true,"embedded":true}')
+with sync_playwright() as pw:
+    browser=pw.chromium.launch(channel='chrome')
+    page=browser.new_page(viewport=dict(width=372,height=798),has_touch=True)
+    errors=[]
+    page.on('pageerror',lambda err:errors.append(str(err)))
+    page.set_content("""<script>
+        window.sent=[]; window.store={};
+        window.DesktopPreferences={load:()=>'1,1,62,0,10',save(){},saveMachine(){},
+            tray:w=>store[w],saveTray:(w,s)=>store[w]=s};
+        window.RTCPeerConnection=class {setRemoteDescription(){return new Promise(()=>{})} async getStats(){return []}};
+    </script>"""+html)
+    page.evaluate("""()=>{
+        video.hidden=statusText.hidden=true;
+        Object.defineProperties(video,{videoWidth:{value:1920},videoHeight:{value:1080}});
+        pc.ondatachannel({channel:{readyState:'open',bufferedAmount:0,send:m=>sent.push(m)}});
+        reported=true;paused=false;toolbar.live();clearInterval(timer);
+        channel.onmessage({data:'curtain:off:status'});
+        window.kinds=()=>sent.filter(x=>x.startsWith('{')).map(x=>JSON.parse(x).kind);
+    }""")
+    for w,h in [(280,520),(320,568),(372,798),(430,932),(568,320),(798,372),(844,180),(768,1024),(1100,780)]:
+        page.set_viewport_size(dict(width=w,height=h))
+        page.wait_for_timeout(120)
+        for mode in ['direct','trackpad']:
+            page.evaluate("mode=>desktopControls.setMode(mode)",mode)
+            page.wait_for_timeout(70)
+            for key in ['#directLeft','#directRight']:
+                assert page.locator(key).is_visible()==(mode=='direct'),(mode,key,w,h)
+            failed=page.evaluate("""()=>{
+                const bad=[];
+                const areas=[...document.querySelectorAll('main,#trackpad,#controlZone button')].filter(el=>el.offsetWidth);
+                for(const el of areas){
+                    const r=el.getBoundingClientRect();
+                    if(r.left<0||r.right>innerWidth+1||r.bottom>innerHeight+1||r.top<0||r.height<43||r.width<43)bad.push([el.id,r.width,r.height]);
+                    if(el.matches('button')&&(!el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))||
+                        el.scrollWidth>el.clientWidth+1))bad.push(['clipped',el.id]);
+                    for(const other of areas){
+                        if(other===el)continue;
+                        const b=other.getBoundingClientRect();
+                        if(r.left<b.right&&r.right>b.left&&r.top<b.bottom&&r.bottom>b.top)bad.push([el.id,other.id]);
+                    }
+                }
+                return bad;
+            }""")
+            assert not failed,(w,h,mode,failed)
+    page.set_viewport_size(dict(width=372,height=798))
+    page.wait_for_timeout(150)
+    page.evaluate("desktopControls.setMode('direct');sent.length=0")
+    page.locator('#directLeft').tap()
+    page.locator('#directRight').tap()
+    assert page.evaluate('kinds()')==['click','right']
+    page.evaluate("desktopControls.setMode('trackpad');sent.length=0")
+    page.wait_for_timeout(120)
+    def center(selector,identifier):
+        b=page.locator(selector).bounding_box()
+        return dict(id=identifier,x=b['x']+b['width']/2,y=b['y']+b['height']/2)
+    client=page.context.new_cdp_session(page)
+    def touch(kind,points):
+        client.send('Input.dispatchTouchEvent',{'type':'touch'+kind,'touchPoints':points})
+    assert page.locator('#padLeft,#padRight,#padMouse').count()==0
+    pad=center('#trackpad',2)
+    touch('Start',[pad])
+    page.wait_for_timeout(550)
+    pad['x']+=28
+    touch('Move',[pad]);touch('End',[])
+    assert page.evaluate('kinds()')==['down','drag','up'],page.evaluate('kinds()')
+    page.evaluate('sent.length=0')
+    touch('Start',[pad]);touch('Move',[center('#barMin',2)]);touch('End',[])
+    page.wait_for_timeout(350)
+    assert page.evaluate('sent.length')==0
+    touch('Start',[pad]);page.wait_for_timeout(550);touch('Cancel',[])
+    assert page.evaluate('kinds()')==['down','up']
+    page.evaluate('sent.length=0')
+    page.locator('#trackpad').tap()
+    page.wait_for_timeout(320)
+    second=dict(id=3,x=pad['x']-44,y=pad['y'])
+    touch('Start',[pad,second]);touch('End',[])
+    page.wait_for_timeout(310)
+    assert page.evaluate('kinds()')==['click','right'],page.evaluate('kinds()')
+    page.locator('#pad-s').tap();page.locator('#pad-o').tap()
+    assert page.evaluate("sent.slice(-2).map(x=>JSON.parse(x).value)")==['Cmd+Tab','Ctrl+Up']
+    page.locator('#pad-p').tap()
+    assert page.evaluate("sent.at(-1)")=='curtain:on'
+    page.evaluate("channel.onmessage({data:'curtain:on:phone'})")
+    assert page.locator('#pad-p').get_attribute('aria-pressed')=='true'
+    page.locator('#pad-k').tap()
+    assert page.locator('#keyDock').is_visible()
+    page.locator('#hideKeys').tap()
+    page.locator('#launcher').tap()
+    page.locator('#traySetup').tap()
+    page.locator('#trayEditor input').nth(1).uncheck()
+    page.locator('.sortRow[data-id=k] .grip').drag_to(page.locator('.sortRow[data-id=o] .grip'))
+    page.locator('#launcher').tap()
+    assert page.locator('#barMin').is_hidden()
+    assert page.evaluate("store.false.startsWith('sokp:')"),page.evaluate("store.false")
+    page.set_viewport_size(dict(width=798,height=372))
+    page.wait_for_timeout(150)
+    assert page.locator('#barMin').is_visible()
+    assert page.locator('#padShortcuts button').first.inner_text()=='键盘'
+    page.set_viewport_size(dict(width=372,height=798))
+    page.wait_for_timeout(150)
+    assert page.locator('#barMin').is_hidden()
+    assert page.locator('#padShortcuts button').first.inner_text()=='切换'
+    assert not errors,errors
+    browser.close()
+    print('18 layouts, touch isolation, long press drag, tap buttons, cancellation, actions and tray preferences passed')

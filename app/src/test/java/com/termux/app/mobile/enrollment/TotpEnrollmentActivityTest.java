@@ -191,19 +191,21 @@ public class TotpEnrollmentActivityTest {
     }
 
     @Test
-    public void successfulEnrollmentSavesOptedInRelayPassword() throws Exception {
+    public void successfulEnrollmentDoesNotOverwriteBeforeRelayAuthentication() throws Exception {
         MemoryRelayCredentialStore credentials = new MemoryRelayCredentialStore();
+        credentials.password = "old-secret".toCharArray();
         TotpEnrollmentActivity activity = createActivity(credentials);
         ((CheckBox) activity.findViewById(R.id.enrollment_save_password)).setChecked(true);
         setPendingPassword(activity, "relay-secret");
 
         saveEnrollment(activity, "tester");
 
-        Assert.assertArrayEquals("relay-secret".toCharArray(), credentials.password);
+        Assert.assertArrayEquals("old-secret".toCharArray(), credentials.password);
+        Assert.assertEquals(0,credentials.putCount+credentials.deleteCount);
     }
 
     @Test
-    public void uncheckedSuccessfulReconfigurationDeletesSavedRelayPassword() throws Exception {
+    public void uncheckedSuccessfulReconfigurationRetainsSavedRelayPassword() throws Exception {
         MemoryRelayCredentialStore credentials = new MemoryRelayCredentialStore();
         credentials.password = "old-secret".toCharArray();
         TotpEnrollmentActivity activity = createActivity(credentials);
@@ -212,8 +214,8 @@ public class TotpEnrollmentActivityTest {
 
         saveEnrollment(activity, "tester");
 
-        Assert.assertNull(credentials.password);
-        Assert.assertEquals(1, credentials.deleteCount);
+        Assert.assertArrayEquals("old-secret".toCharArray(),credentials.password);
+        Assert.assertEquals(0, credentials.deleteCount);
     }
 
     @Test

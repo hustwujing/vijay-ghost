@@ -14,6 +14,16 @@ import UserNotifications
     private let detail = NSTextField(labelWithString: "")
     private var refreshTimer: Timer?
     private var rendered: [ObjectIdentifier: Indicator] = [:]
+    private struct DesktopRelease: Decodable {
+        let version: String
+        let build: Int
+    }
+    private let runningBuild = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String
+    private let runningVersion = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""
+    private var lastUpdateCheck = Date.distantPast
+    private var checkingUpdate = false
+    private var installingUpdate = false
+    private var updateItem = NSMenuItem()
     private var restartItem = NSMenuItem()
     private var cancelControlItem = NSMenuItem()
     private var fresh: Permissions?
@@ -61,6 +71,22 @@ import UserNotifications
         set { UserDefaults.standard.set(newValue, forKey: "acceptControlRequests") }
     }
 
+    private static func explainKeychain(_ items: String, retry: Bool = false) -> Bool {
+        let dialog = NSAlert()
+        dialog.alertStyle = .warning
+        dialog.messageText = retry ? "「\(items)」仍需授权，请选「始终允许」" : "下一步，请选「始终允许」"
+        dialog.informativeText = """
+        需要授权的项目：\(items)
+
+        请确认系统弹窗里的应用是 Vijay Ghost Desktop，再为每一项选择「始终允许」。
+
+        只点「允许」仅本次有效。下次远程连接仍会要求你在 Mac 上确认，升级复查也会失败。
+        """
+        dialog.addButton(withTitle: retry ? "重新授权" : "继续授权")
+        dialog.addButton(withTitle: "取消")
+        return dialog.runModal() == .alertFirstButtonReturn
+    }
+
     static func main() {
         if CommandLine.arguments.contains("--desktop-probe") {
             signal(SIGPIPE, SIG_IGN)
@@ -68,6 +94,24 @@ import UserNotifications
             return
         }
         if CommandLine.arguments.contains("--permission-probe") { exit(Permissions.current().code) }
+        if CommandLine.arguments.contains("--authorize-upgrade") {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            app.activate(ignoringOtherApps: true)
+            let password = (try? ConnectionPassword.load(interactive:false)) == nil
+            let trust = (try? TrustedPhoneStore.open(interactive:false)) == nil
+            var items = [String]()
+            if password { items.append("连接密码") }
+            if trust { items.append("已信任手机") }
+            let retry = CommandLine.arguments.contains("--retry-keychain")
+            guard items.isEmpty || explainKeychain(items.joined(separator:"、"), retry:retry) else { exit(1) }
+            do {
+                if password { guard try ConnectionPassword.load(interactive:true) != nil else { exit(1) } }
+                if trust { _ = try TrustedPhoneStore.open(interactive:true) }
+                print("authorized")
+                exit(0)
+            } catch { exit(1) }
+        }
         signal(SIGPIPE, SIG_IGN)
         if CommandLine.arguments.contains("--readiness-json") {
             Task {
@@ -150,6 +194,7 @@ import UserNotifications
         restartItem = add("重新启动以应用权限", "arrow.clockwise", #selector(restart))
         menu.addItem(.separator())
         diagnostics.install(in: menu)
+        updateItem = add("检查更新…", "arrow.down.circle", #selector(checkUpdates))
         menu.addItem(.separator())
         add("退出 Vijay Ghost Desktop", "power.circle", #selector(quit)).keyEquivalent = "q"
         item.menu = menu
@@ -191,6 +236,7 @@ import UserNotifications
             NSApp.terminate(nil)
             return
         }
+        discoverUpdate(manual: false)
         if !UserDefaults.standard.bool(forKey:"remoteSetupCompleted") && !active {
             showGuide()
         }
@@ -226,6 +272,7 @@ import UserNotifications
     }
 
     private func performSetup(_ action: ReadinessAction) {
+        guard !installingUpdate else { return }
         switch action {
         case .screen: screenSettings()
         case .accessibility: inputSettings()
@@ -262,7 +309,13 @@ import UserNotifications
     func menuNeedsUpdate(_ menu:NSMenu) { refresh(); refreshLists() }
 
     private var menuVisible = false
-    func menuWillOpen(_ menu:NSMenu) { menuVisible = true; checkSetup(); refresh(); verifyFreshPermissions() }
+    func menuWillOpen(_ menu:NSMenu) {
+        menuVisible = true
+        if !active && Date().timeIntervalSince(lastUpdateCheck) > 300 { discoverUpdate(manual:false) }
+        checkSetup()
+        refresh()
+        verifyFreshPermissions()
+    }
     func menuDidClose(_ menu:NSMenu) { menuVisible = false }
     @objc private func systemChanged(_ note: Notification) {
         refresh()
@@ -475,7 +528,8 @@ import UserNotifications
         let screenRestart = !ready && fresh?.screen == true
         let inputRestart = !trusted && fresh?.accessibility == true
         restartItem.isHidden = !screenRestart && !inputRestart
-        restartItem.isEnabled = !active
+        updateItem.isEnabled = !checkingUpdate && !installingUpdate && !active && !editingPassword
+        restartItem.isEnabled = !active && !installingUpdate
 
         cancelControlItem.isHidden = !allowControl || (ready && trusted)
         let login = Indicator.login(SMAppService.mainApp.status)
@@ -511,17 +565,17 @@ import UserNotifications
         }
         #if VG_LOCAL_DEVELOPMENT
         show(passwordOnlyItem, passwordOnly ? .enabled : .disabled, hint:"仍需通过 SSH 和每次连接密码验证，不再要求配对确认。")
-        passwordOnlyItem.isEnabled = !active && !editingPassword
+        passwordOnlyItem.isEnabled = !installingUpdate && !active && !editingPassword
         #endif
         passwordItem.title = keychain.passwordBlocked ? "授权读取连接密码…" : hasPassword ? "修改连接密码…" : "设置连接密码…"
         resetItem.isHidden = !hasPassword
-        passwordItem.isEnabled = !active && !editingPassword
-        resetItem.isEnabled = !active && !editingPassword
+        passwordItem.isEnabled = !installingUpdate && !active && !editingPassword
+        resetItem.isEnabled = !installingUpdate && !active && !editingPassword
         connectionsItem.title = "当前连接 · " + String(live.count) + " 台在线"
         refreshLive()
         trustItem.isHidden = keychain.trustAction == nil
         if let action = keychain.trustAction { trustItem.title = action }
-        trustItem.isEnabled = !active && !editingPassword
+        trustItem.isEnabled = !installingUpdate && !active && !editingPassword
         forgetItem.title = keychain.trustAction == nil ? "已信任手机 · " + String(self.trusted.count) : "已信任手机 · 需要授权"
         historyItem.title = "连接记录 · " + String(history.count)
         if !active {
@@ -578,14 +632,85 @@ import UserNotifications
         refresh()
     }
 
+    @objc private func checkUpdates() { discoverUpdate(manual: true) }
+
+    private func discoverUpdate(manual: Bool) {
+        guard !checkingUpdate, !installingUpdate, let build = runningBuild else { return }
+        lastUpdateCheck = Date()
+        checkingUpdate = true
+        updateItem.title = "正在检查本机更新…"
+        updateItem.isEnabled = false
+        Task {
+            defer { checkingUpdate = false; refresh() }
+            let data = await runInstaller(["--check-update", build])
+            updateItem.title = "检查更新… · \(runningVersion) (\(build))"
+            guard let data else {
+                if manual { _ = alert("无法检查更新", "请检查本机更新包、签名和 Xcode 命令行工具。") }
+                return
+            }
+            guard let release = try? JSONDecoder().decode(DesktopRelease.self, from: data) else {
+                if manual { _ = alert("本机没有可用更新", "当前版本 \(runningVersion) (\(build))") }
+                return
+            }
+            let label = "\(release.version) (\(release.build))"
+            updateItem.title = "更新至 \(label)…"
+            guard manual else { return }
+            guard alert("更新至 \(label)？", "当前版本 \(runningVersion) (\(build))。安装期间暂停接入，完成后自动重启。", confirm:"安装并重启") else { return }
+            guard !active, !editingPassword else {
+                _ = alert("暂时无法更新", "请先结束共享并完成密码设置。")
+                return
+            }
+            installingUpdate = true
+            updateItem.title = "正在安装 \(label)…"
+            refresh()
+            if await runInstaller(["--apply-update", build, String(release.build), release.version]) != nil {
+                relaunch()
+            } else {
+                installingUpdate = false
+                updateItem.title = "重新检查更新…"
+                _ = alert("更新未完成", "请检查签名、录屏权限、钥匙串和运行环境后重试。若安装恢复受阻，请保留 .vijay-recovery 目录。")
+            }
+        }
+    }
+
+    private func runInstaller(_ arguments: [String]) async -> Data? {
+        guard let script = Bundle.main.url(forResource:"install_app", withExtension:"py") else { return nil }
+        var environment = ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+        if arguments.first == "--apply-update" { environment["VG_INTERACTIVE_UPGRADE"] = "1" }
+        #if VG_RELEASE
+        guard let team = Bundle.main.object(forInfoDictionaryKey:"VGDeveloperTeam") as? String else { return nil }
+        environment["VG_RELEASE"] = "1"
+        environment["VG_TEAM_ID"] = team
+        #elseif VG_LOCAL_DEVELOPMENT
+        environment["VG_LOCAL_DEVELOPMENT"] = "1"
+        #endif
+        return await Task.detached(priority:.utility) { [environment] in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath:"/usr/bin/python3")
+            process.arguments = ["-I", "-B", script.path] + arguments
+            process.environment = environment
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = FileHandle.nullDevice
+            do { try process.run() } catch { return nil }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return process.terminationStatus == 0 ? data : nil
+        }.value
+    }
+
     @objc private func restart() {
-        guard !active, !restartItem.isHidden else { return }
+        guard !active, !installingUpdate, !restartItem.isHidden else { return }
+        relaunch()
+    }
+
+    private func relaunch() {
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = true
         NSWorkspace.shared.openApplication(at:Bundle.main.bundleURL, configuration:config) { app, error in
             Task { @MainActor in
                 if app != nil { NSApp.terminate(nil) }
-                else { _ = self.alert("重新启动失败", error?.localizedDescription ?? "请退出后再次打开应用。") }
+                else { self.installingUpdate = false; _ = self.alert("重新启动失败", error?.localizedDescription ?? "请退出后再次打开应用。") }
             }
         }
     }
@@ -617,6 +742,7 @@ import UserNotifications
     #endif
     @objc private func setPassword() {
         if keychain.passwordBlocked {
+            guard Self.explainKeychain("连接密码") else { return }
             do {
                 hasPassword = try keychain.loadPassword(interactive: true) != nil
                 refresh()
@@ -627,6 +753,7 @@ import UserNotifications
     }
     @objc private func authorizeTrust() {
         guard !active && !editingPassword else { return }
+        guard Self.explainKeychain("已信任手机") else { return }
         do { try keychain.authorizeTrust() }
         catch { _ = alert("已信任手机未获授权","请检查登录钥匙串，并允许远程桌面访问已信任手机记录。") }
         refresh()
@@ -635,7 +762,7 @@ import UserNotifications
     @objc private func resetPassword() { editPassword(reset:true) }
 
     private func editPassword(reset:Bool) {
-        guard !editingPassword, !active else { return }
+        guard !installingUpdate, !editingPassword, !active else { return }
         editingPassword = true
         Task {
             defer { editingPassword = false; refresh() }
@@ -795,7 +922,11 @@ import UserNotifications
         for peer in sessions.all.values { peer.stop() }
         refresh()
     }
-    @objc private func quit() { disconnect(); NSApp.terminate(nil) }
+    @objc private func quit() {
+        guard !installingUpdate else { return }
+        disconnect()
+        NSApp.terminate(nil)
+    }
 
     func application(_ application: NSApplication, open urls: [URL]) {
         if urls.contains(where: { $0.lastPathComponent.hasPrefix("probe-") }) {
@@ -810,7 +941,7 @@ import UserNotifications
                 try? socket.close()
                 continue
             }
-            if editingPassword || curtain?.active == true {
+            if installingUpdate || editingPassword || curtain?.active == true {
                 try? socket.write(contentsOf: Data("ERROR busy\n".utf8))
                 try? socket.close()
                 continue
@@ -950,8 +1081,34 @@ import UserNotifications
         }
     }
 
+    private func checkTextFocus(_ input:Input, peer:DesktopSession, bounds:CGRect) {
+        guard let value=input.value, let token=Int(value), (1...999999999).contains(token),
+              let x=input.x,let y=input.y,(0...1).contains(x),(0...1).contains(y) else {return}
+        let point=CGPoint(x:bounds.minX+x*(bounds.width-1),y:bounds.minY+y*(bounds.height-1))
+        peer.focusCheck=Task { @MainActor [weak self,weak peer] in
+            // Let the posted mouse-up reach the app before testing its focused element.
+            try? await Task.sleep(for:.milliseconds(120))
+            guard !Task.isCancelled, let self,let peer,self.sessions.acceptsInput(peer),
+                  self.allowControl, AXIsProcessTrusted(),self.hub.inputBounds(for:peer)==bounds,
+                  !self.grantingCurtain,self.curtain?.paused != true,
+                  let pid=NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                  pid != getpid() else {return}
+            let kind=await Task.detached(priority:.userInitiated) {
+                DesktopTextFocus.inspect(pid:pid,point:point)
+            }.value
+            guard !Task.isCancelled,self.sessions.acceptsInput(peer),self.allowControl,
+                  !self.grantingCurtain,self.curtain?.paused != true,AXIsProcessTrusted(),
+                  self.hub.inputBounds(for:peer)==bounds,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier==pid else {return}
+            self.hub.focusResult(peer,token:token,kind:kind)
+        }
+    }
+
     private func receive(_ input:Input, peer:DesktopSession, clipboard: DesktopClipboard?) {
         guard !peer.stopping else { return }
+        if ["click","double","down","right","window","display","scroll","curtain"].contains(input.kind) {
+            peer.focusCheck?.cancel()
+        }
         if input.kind == "curtain" { requestCurtain(peer, input.value); return }
         switch peer.sound.route(input, paused: grantingCurtain || curtain?.paused == true, eligible: soundPeer === peer) {
         case .rejectSound(let token):
@@ -985,6 +1142,18 @@ import UserNotifications
             hub.displayCommand(peer, value, alone: sessions.all.count == 1)
         } else if sessions.acceptsInput(peer) && allowControl && AXIsProcessTrusted(),
                   let bounds = hub.inputBounds(for: peer) {
+            if input.kind == "window", let action=input.value {
+                Task { @MainActor [weak self,weak peer] in
+                    guard let self, let peer else {return}
+                    let value=await peer.inputDevice.windows.perform(action,bounds:bounds) {
+                        self.sessions.acceptsInput(peer) && self.allowControl && AXIsProcessTrusted()
+                            && !self.grantingCurtain && self.curtain?.paused != true
+                            && self.hub.inputBounds(for:peer)==bounds
+                    }
+                    self.hub.windowResult(peer,value:value)
+                }
+                return
+            }
             if input.kind == "clipboard" {
                 guard let value = input.value else { return }
                 if let response = clipboard?.receive(value) {
@@ -1004,6 +1173,9 @@ import UserNotifications
             default: break
             }
             peer.inputDevice.send(input, to:bounds)
+            if input.kind=="click" || input.kind=="double" {
+                checkTextFocus(input,peer:peer,bounds:bounds)
+            }
         } else {
             peer.inputDevice.release()
         }

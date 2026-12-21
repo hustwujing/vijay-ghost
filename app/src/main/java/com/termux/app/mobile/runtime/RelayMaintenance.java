@@ -20,6 +20,11 @@ public final class RelayMaintenance {
     public State state() { return state; }
     public void credentialsChanged() { blocked = false; failures = 0; }
     public int tick() {
+        return tick(false);
+    }
+    public int tick(boolean manual) {
+        // A deliberate retry starts a new countdown without clearing authentication blocks.
+        if (manual) failures = 0;
         try {
             if (backend.healthy()) { state = State.CONNECTED; failures = 0; failedRepairs = 0; return 15; }
             if (blocked && !backend.canReuse()) { state = State.CREDENTIAL_REQUIRED; return 15; }
@@ -40,6 +45,7 @@ public final class RelayMaintenance {
             }
         } catch (RuntimeException unavailable) { /* Surface a stable, non-secret status. */ }
         state = State.RETRYING;
+        if (manual) return 15;
         return Math.min(300, 15 << Math.min(failures++, 5));
     }
 }

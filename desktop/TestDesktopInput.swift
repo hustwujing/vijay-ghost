@@ -4,6 +4,35 @@ import AppKit
     @MainActor static func main() {
         var events = [CGEvent]()
         let device = DesktopInput { events.append($0) }
+        let field = CGRect(x:-80,y:32,width:80,height:30)
+        func focus(_ role:String, _ editable:Bool?, _ writable:Bool, _ secure:Bool=false,
+                   _ point:CGPoint=CGPoint(x:-44,y:48)) -> String {
+            DesktopTextFocus.classify(role:role,editable:editable,writable:writable,
+                secure:secure,frame:field,point:point)
+        }
+        precondition(focus("AXTextField",nil,true) == "text")
+        precondition(focus("AXTextField",nil,true,true) == "secure")
+        precondition(focus("AXTextArea",true,false) == "text")
+        precondition(focus("AXTextArea",false,true) == "none")
+        precondition(focus("AXStaticText",nil,false) == "none")
+        precondition(focus("AXButton",nil,true) == "none")
+        precondition(focus("AXWebArea",nil,false) == "none")
+        precondition(focus("AXTextField",nil,true,false,.zero) == "none")
+        let display=CGRect(x:-1920,y:-1080,width:1920,height:1080)
+        let usable=DesktopWindows.usable(CGRect(x:-1920,y:1140,width:1920,height:990),
+            on:CGRect(x:-1920,y:1080,width:1920,height:1080),captured:display)
+        precondition(usable == CGRect(x:-1920,y:-1050,width:1920,height:990))
+        precondition(DesktopWindows.matches(usable.offsetBy(dx:1,dy:0),usable))
+        precondition(!DesktopWindows.matches(usable.offsetBy(dx:10,dy:0),usable))
+        precondition(DesktopWindows.presentation(fullScreen:true,saved:false,frame:display,area:usable)=="fullscreen")
+        precondition(DesktopWindows.presentation(fullScreen:false,saved:false,frame:usable,area:usable)=="maximized")
+        precondition(DesktopWindows.presentation(fullScreen:false,saved:false,frame:field,area:usable)=="normal")
+        precondition(DesktopWindows.screenTarget("fullscreen", full:false) == true)
+        precondition(DesktopWindows.screenTarget("fullscreen", full:true) == false)
+        precondition(DesktopWindows.screenTarget("maximize", full:true) == false)
+        precondition(DesktopWindows.screenTarget("maximize", full:false) == nil)
+        precondition(DesktopWindows.screenTarget("minimize", full:true) == false)
+        precondition(DesktopWindows.screenTarget("close", full:false) == nil)
         let bounds = CGRect(x:-100,y:20,width:101,height:51)
         func send(_ kind:String, _ x:Double = 1, _ y:Double = 0, value:String? = nil) {
             device.send(Input(kind:kind,x:x,y:y,value:value), to:bounds)
@@ -25,8 +54,22 @@ import AppKit
         send("scroll", -12, 24)
         precondition(events.last?.getIntegerValueField(.scrollWheelEventPointDeltaAxis2) == -12)
         send("shortcut", value:"Cmd+Shift+Z")
-        precondition(events.last?.flags.contains([.maskCommand,.maskShift]) == true)
+        precondition(events[events.count-2].flags.contains([.maskCommand,.maskShift]))
+        precondition(events.last?.flags.isEmpty == true)
         precondition(events.last?.getIntegerValueField(.keyboardEventKeycode) == 6)
+        send("shortcut",value:"Ctrl+Up")
+        precondition(events[events.count-2].flags.contains(.maskControl))
+        precondition(events.last?.flags.isEmpty == true)
+        send("click")
+        send("right")
+        precondition(events.suffix(4).map(\.type) == [.leftMouseDown,.leftMouseUp,.rightMouseDown,.rightMouseUp])
+        precondition(events.suffix(4).allSatisfy { !$0.flags.contains(.maskControl) })
+        send("shortcut",value:"Cmd+Tab")
+        let switchKeys = events.suffix(4)
+        precondition(switchKeys.map(\.type) == [.flagsChanged,.keyDown,.keyUp,.flagsChanged])
+        precondition(switchKeys.map { $0.getIntegerValueField(.keyboardEventKeycode) } == [55,48,48,55])
+        precondition(switchKeys.dropLast().allSatisfy { $0.flags.contains(.maskCommand) })
+        precondition(switchKeys.last?.flags.isEmpty == true)
         print("Desktop input tests passed")
     }
 }

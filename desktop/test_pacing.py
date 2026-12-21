@@ -42,6 +42,11 @@ async def test_wire_frames():
         frame = await asyncio.wait_for(track.recv(), 2)
         assert (frame.width, frame.height) == expected
         assert wire.getvalue() == ""
+    reader.feed_data(header + payload)
+    await asyncio.sleep(.03)
+    assert not track.ready.is_set()
+    reader.feed_data(header + payload[:-1] + b"\xff")
+    await asyncio.wait_for(track.ready.wait(), 1)
     reader.feed_data(b"VG-ERROR 1 BATTERY_CRITICAL\n")
     try:
         await asyncio.wait_for(task, 2)
@@ -52,7 +57,8 @@ async def test_wire_frames():
 
     for bad in [b"VG-ERROR 1 PRIVATE_DETAIL\n", b"VG-STATUS 1 POWER_WAKING\n",
                 b"[]\n", b"[0,2]\n", b"[-2,2]\n", b"[2,3.5]\n", b"[2,true]\n",
-                b"[99999999,2]\n", b"[4096,4096]\n", b"[1442,2]\n", b"[2,1442]\n", b"x" * 258]:
+                b"[99999999,2]\n", b"[4096,4096]\n", b"[1922,2]\n", b"[2,1922]\n",
+                b"[1920,1082]\n", b"[1442,1440]\n", b"x" * 258]:
         reader = asyncio.StreamReader()
         reader.feed_data(bad)
         wire = io.StringIO()
@@ -69,6 +75,14 @@ asyncio.run(test_wire_frames())
 
 from share import dimensions
 assert dimensions(b"[1440,1440]\n") == (1440,1440)
+assert dimensions(b"[1920,1080]\n") == (1920,1080)
+assert dimensions(b"[1080,1920]\n") == (1080,1920)
+detail=Screen(None,io.StringIO())
+detail.quality.mode="text"
+detail.configure(1920,1080)
+assert detail.size==(1920,1080)
+detail.configure(1280,720)
+assert detail.size==(1280,720)
 for level, edge in enumerate((640,1024,1440)):
     track = Screen(None, wire=io.StringIO())
     track.quality.level = level
@@ -131,10 +145,22 @@ async def display_loopback():
             if bytes(frame.planes[0])[0] > 200:
                 break
         print("Selected display RTP marker and new pixels passed")
+        reader.feed_data(b'[1920,1080]\n' + bytes(1920*1080*4))
+        for mode, expected in [('auto',(1024,576)),('text',(1920,1080)),('auto',(1024,576))]:
+            if mode != screen.quality.mode:
+                screen.quality.mode = mode
+                screen.configure(screen.width,screen.height)
+                screen.sender._send_keyframe()
+                screen.ready.set()
+            while True:
+                frame = await incoming.recv()
+                if (frame.width,frame.height)==expected:
+                    break
+            print("Decoded",mode,frame.width,frame.height)
     finally:
         task.cancel()
         await sender.close()
         await receiver.close()
 
 
-asyncio.run(asyncio.wait_for(display_loopback(), 10))
+asyncio.run(asyncio.wait_for(display_loopback(), 18))

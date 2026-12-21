@@ -12,6 +12,28 @@ import java.util.concurrent.TimeUnit;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=28,shadows={DiagnosticRefreshTest.Probe.class,DiagnosticRefreshTest.Service.class})
 public class DiagnosticRefreshTest {
+    @Test public void healthyTunnelDoesNotEnableMissingPasswordOrOverwriteLoginResult() throws Exception {
+        Context context=RuntimeEnvironment.getApplication();
+        new com.termux.app.mobile.OnboardingStateRepository(context).save(
+            new com.termux.app.mobile.OnboardingState(com.termux.app.mobile.OnboardingState.Step.COMPLETE,"tester",0,true,true));
+        Probe.healthy=true;
+        Service.state=RelayMaintenance.State.CONNECTED;
+        ActivityController<ConnectionDiagnosticsActivity> owner=Robolectric.buildActivity(ConnectionDiagnosticsActivity.class).setup();
+        try {
+            android.view.View root=owner.get().getWindow().getDecorView();
+            android.widget.Button verify=root.findViewWithTag("verify_saved");
+            android.widget.TextView result=root.findViewWithTag("login_result");
+            Assert.assertNotNull(verify);
+            Assert.assertFalse(verify.isEnabled());
+            waitFor(findCard(root),"通过");
+            Assert.assertTrue(result.getText().toString().contains("未保存 AD 密码"));
+            context.getSharedPreferences("mobile_relay_secure_relay_credential",0)
+                .edit().putString("tester","synthetic-ciphertext").commit();
+            owner.pause().resume();
+            Assert.assertTrue(verify.isEnabled());
+            Assert.assertTrue(result.getText().toString().contains("尚未验证"));
+        } finally { owner.pause().stop().destroy(); }
+    }
     @Implements(ConnectionDiagnostics.class) public static class Probe {
         static volatile boolean healthy;
         @Implementation public static ConnectionDiagnostics.Report run(Context c){ConnectionDiagnostics.Report r=new ConnectionDiagnostics.Report();r.network=r.vpn=r.dns=r.tcp=true;r.reason=healthy?"verified":"forward_unavailable";r.health=new RelayHealthProbe.Snapshot(healthy?RelayHealthProbe.State.HEALTHY:RelayHealthProbe.State.PARTIAL,healthy?43210:0);return r;}

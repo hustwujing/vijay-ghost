@@ -98,6 +98,7 @@ private final class SoundOutput: NSObject, SCStreamOutput, SCStreamDelegate, @un
     let output: FileHandle
     let sound = SoundConsent()
     let inputDevice = DesktopInput()
+    var focusCheck: Task<Void,Never>?
     let control: Bool
     var phone: TrustedPhone?
     var checkedAutoCurtain = false
@@ -115,6 +116,7 @@ private final class SoundOutput: NSObject, SCStreamOutput, SCStreamDelegate, @un
     var label: String { (phone?.code ?? "待验证") + (control ? " · 控制" : " · 查看") }
     func stop() {
         guard !stopping else { return }
+        focusCheck?.cancel()
         inputDevice.release()
         sound.check(false)
         stopping = true
@@ -174,6 +176,23 @@ final class FrameSink: @unchecked Sendable {
     private let resetSlot = DispatchSemaphore(value: 1)
     private let displaySlot = DispatchSemaphore(value: 1)
     private let curtainSlots = DispatchSemaphore(value: 16)
+    private let windowSlots = DispatchSemaphore(value: 4)
+    func focusResult(_ token:Int, _ kind:String) {
+        guard windowSlots.wait(timeout:.now()) == .success else {return}
+        queue.async { [self] in
+            defer {windowSlots.signal()}
+            do {try file.write(contentsOf:Data("VG-FOCUS \(token) \(kind)\n".utf8))}
+            catch {stop()}
+        }
+    }
+    func windowResult(_ value:String) {
+        guard windowSlots.wait(timeout:.now()) == .success else {return}
+        queue.async { [self] in
+            defer { windowSlots.signal() }
+            do { try file.write(contentsOf:Data("VG-WINDOW \(value)\n".utf8)) }
+            catch {stop()}
+        }
+    }
     func curtain(_ state: String, _ reason: String) {
         guard curtainSlots.wait(timeout: .now()) == .success else { return }
         queue.async { [self] in
@@ -294,8 +313,9 @@ struct CaptureStartError: Error {
         offered = nil
         let ids = displays()
         guard alone, peer.control, viewers.count == 1, viewers[peer.id] != nil,
-              pending.isEmpty, starting == nil, waiting == nil, ids.count > 1,
+              pending.isEmpty, starting == nil, waiting == nil,
               let source, let index = ids.firstIndex(of: source.display) else { return "none" }
+        if ids.count == 1 { return "single" }
         let token = UUID().uuidString
         offered = (token, ids)
         return "list:\(token):\(ids.count):\(index + 1)"
@@ -332,6 +352,13 @@ struct CaptureStartError: Error {
     private var pending: [UUID: Pending] = [:]
     func reportCurtain(_ state: String, _ reason: String, to peer: DesktopSession) {
         viewers[peer.id]?.sink.curtain(state, reason)
+    }
+    func windowResult(_ peer: DesktopSession, value:String) {
+        guard let sink=viewers[peer.id]?.sink else {return}
+        sink.windowResult(value)
+    }
+    func focusResult(_ peer:DesktopSession, token:Int, kind:String) {
+        viewers[peer.id]?.sink.focusResult(token,kind)
     }
 
     func rejectSound(_ peer: DesktopSession, token: String) { viewers[peer.id]?.sink.soundEnded(token) }
@@ -688,13 +715,20 @@ struct CaptureStartError: Error {
         return { try await makeSource(display) }
     }
 
+    // Fit 1080p in either orientation without increasing the 1440² BGRA frame budget.
+    static func captureSize(_ width:Int,_ height:Int) -> (Int,Int) {
+        let w=Double(width), h=Double(height)
+        let scale=min(1.0,1920.0/max(w,h),sqrt(2073600.0/(w*h)))
+        return (max(2,Int(w*scale/2)*2),max(2,Int(h*scale/2)*2))
+    }
+
     private static func makeSource(_ display: SCDisplay) async throws -> Source {
         let id = display.displayID
         let bounds = CGDisplayBounds(id)
         let cfg = SCStreamConfiguration()
-        let scale = min(1.0,1440.0 / Double(max(display.width,display.height)))
-        cfg.width = Int((Double(display.width)*scale/2).rounded())*2
-        cfg.height = Int((Double(display.height)*scale/2).rounded())*2
+        let (width,height)=captureSize(display.width,display.height)
+        cfg.width=width
+        cfg.height=height
         cfg.minimumFrameInterval = CMTime(value:1,timescale:30)
         cfg.queueDepth = 3
         cfg.pixelFormat = kCVPixelFormatType_32BGRA

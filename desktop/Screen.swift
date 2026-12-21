@@ -104,7 +104,51 @@ struct Input: Decodable {
     var value: String?
 }
 
+// Never read AXValue, selected text, field names or the contents of a document.
+enum DesktopTextFocus {
+    static func classify(role:String, editable:Bool?, writable:Bool, secure:Bool,
+                         frame:CGRect, point:CGPoint) -> String {
+        guard !frame.isEmpty, frame.contains(point), editable != false else { return "none" }
+        switch role {
+        case "AXTextField", "AXSearchField", "AXTextArea", "AXComboBox":
+            guard writable || editable == true || secure else { return "none" }
+        case "AXWebArea", "AXGroup":
+            guard editable == true else { return "none" }
+        default: return "none"
+        }
+        return secure ? "secure" : "text"
+    }
+
+    static func inspect(pid:pid_t, point:CGPoint) -> String {
+        let app=AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app,0.12)
+        func read(_ element:AXUIElement,_ key:String) -> CFTypeRef? {
+            var value:CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element,key as CFString,&value) == .success else { return nil }
+            return value
+        }
+        guard let focus=read(app,kAXFocusedUIElementAttribute),
+              CFGetTypeID(focus)==AXUIElementGetTypeID() else { return "none" }
+        let field=focus as! AXUIElement
+        AXUIElementSetMessagingTimeout(field,0.12)
+        guard let role=read(field,kAXRoleAttribute) as? String,
+              read(field,kAXEnabledAttribute) as? Bool != false,
+              let p=read(field,kAXPositionAttribute), let s=read(field,kAXSizeAttribute),
+              CFGetTypeID(p)==AXValueGetTypeID(),CFGetTypeID(s)==AXValueGetTypeID() else {return "none"}
+        var origin=CGPoint.zero,size=CGSize.zero
+        guard AXValueGetValue(p as! AXValue,.cgPoint,&origin),
+              AXValueGetValue(s as! AXValue,.cgSize,&size) else {return "none"}
+        var settable=DarwinBoolean(false)
+        let writable=AXUIElementIsAttributeSettable(field,kAXValueAttribute as CFString,&settable) == .success
+            && settable.boolValue
+        return classify(role:role,editable:read(field,"AXEditable") as? Bool,writable:writable,
+            secure:read(field,kAXSubroleAttribute) as? String == "AXSecureTextField",
+            frame:CGRect(origin:origin,size:size),point:point)
+    }
+}
+
 @MainActor final class DesktopInput {
+    let windows = DesktopWindows()
     private let post: (CGEvent) -> Void
     private var held: CGPoint?
 
@@ -116,6 +160,9 @@ struct Input: Decodable {
         let right = type == .rightMouseDown || type == .rightMouseUp
         guard let event = CGEvent(mouseEventSource:nil, mouseType:type, mouseCursorPosition:point,
                                   mouseButton:right ? .right : .left) else { return }
+        // A nil event source inherits the Mac's current modifier flags. In
+        // particular, a prior Ctrl+Up must not turn a plain tap into Ctrl+click.
+        event.flags = []
         event.setIntegerValueField(.mouseEventClickState, value:clicks)
         post(event)
     }
@@ -161,7 +208,7 @@ struct Input: Decodable {
             guard x.isFinite, y.isFinite else { return }
             func pixels(_ v: Double) -> Int32 { Int32(max(-600,min(600,v))) }
             if let event = CGEvent(scrollWheelEvent2Source:nil, units:.pixel, wheelCount:2,
-                                   wheel1:pixels(y), wheel2:pixels(x), wheel3:0) { post(event) }
+                                   wheel1:pixels(y), wheel2:pixels(x), wheel3:0) { event.flags = []; post(event) }
         case "shortcut":
             guard let value, value.utf8.count <= 32, value.utf8.allSatisfy({ $0 < 128 }) else { return }
             var parts = value.split(separator:"+", omittingEmptySubsequences:false)
@@ -171,7 +218,11 @@ struct Input: Decodable {
                 guard let flag = Self.modifiers[String(part)], !flags.contains(flag) else { return }
                 flags.insert(flag)
             }
-            type(key, [], flags)
+            if key == 48 && flags.contains(.maskCommand) {
+                switchApplication(flags)
+            } else {
+                type(key, [], flags)
+            }
         case "key", "text":
             guard let value else { return }
             let keys: [String: CGKeyCode] = ["Enter":36, "Backspace":51, "Escape":53, "Tab":48]
@@ -194,11 +245,178 @@ struct Input: Decodable {
         "Left":123,"Right":124,"Down":125,"Up":126,"Home":115,"End":119,"PageUp":116,"PageDown":121
     ]
 
+    // The macOS app switcher commits the selection on Command release.
+    // Construct the entire sequence before posting so a failed allocation
+    // cannot leave Command held.
+    private func switchApplication(_ flags: CGEventFlags) {
+        guard let down = CGEvent(keyboardEventSource:nil, virtualKey:55, keyDown:true),
+              let tabDown = CGEvent(keyboardEventSource:nil, virtualKey:48, keyDown:true),
+              let tabUp = CGEvent(keyboardEventSource:nil, virtualKey:48, keyDown:false),
+              let up = CGEvent(keyboardEventSource:nil, virtualKey:55, keyDown:false) else { return }
+        down.type = .flagsChanged
+        up.type = .flagsChanged
+        down.flags = .maskCommand
+        tabDown.flags = flags
+        tabUp.flags = flags
+        up.flags = []
+        for event in [down, tabDown, tabUp, up] { post(event) }
+    }
+
     private func type(_ key: CGKeyCode, _ chars: [UInt16], _ flags: CGEventFlags = []) {
         for down in [true,false] {
             let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)
             if !chars.isEmpty { event?.keyboardSetUnicodeString(stringLength: chars.count, unicodeString: chars) }
-            if let event { event.flags = flags; post(event) }
+            if let event { event.flags = down ? flags : []; post(event) }
+        }
+    }
+}
+
+// Window actions are scoped to the frontmost app on the captured display.
+// AX references and geometry stay on the Mac and expire with the controller.
+@MainActor final class DesktopWindows {
+    private struct Restore {
+        let window: AXUIElement
+        let previous: CGRect
+        let filled: CGRect
+        let screen: CGRect
+    }
+    private var history = [Restore]()
+    private var armed: (window:AXUIElement, started:ContinuousClock.Instant, action:String, full:Bool)?
+    private func attribute(_ item: AXUIElement, _ name: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(item, name as CFString, &value) == .success else { return nil }
+        return value
+    }
+    private func element(_ item: AXUIElement, _ name: String) -> AXUIElement? {
+        guard let ref = attribute(item,name), CFGetTypeID(ref) == AXUIElementGetTypeID() else { return nil }
+        return (ref as! AXUIElement)
+    }
+    private func frame(_ item: AXUIElement) -> CGRect? {
+        guard let p = attribute(item,kAXPositionAttribute), let s = attribute(item,kAXSizeAttribute),
+              CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
+        var point = CGPoint.zero, size = CGSize.zero
+        guard AXValueGetValue(p as! AXValue,.cgPoint,&point),
+              AXValueGetValue(s as! AXValue,.cgSize,&size),
+              size.width > 0, size.height > 0 else { return nil }
+        return CGRect(origin:point,size:size)
+    }
+    static func usable(_ visible: CGRect, on screen: CGRect, captured: CGRect) -> CGRect {
+        CGRect(x:captured.minX + visible.minX - screen.minX,
+               y:captured.minY + screen.maxY - visible.maxY, width:visible.width,height:visible.height)
+    }
+    static func matches(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX-b.minX)<2 && abs(a.minY-b.minY)<2 &&
+            abs(a.width-b.width)<2 && abs(a.height-b.height)<2
+    }
+    private func resize(_ window: AXUIElement, _ rect: CGRect) -> Bool {
+        var size=rect.size, point=rect.origin
+        guard let s=AXValueCreate(.cgSize,&size), let p=AXValueCreate(.cgPoint,&point) else { return false }
+        guard AXUIElementSetAttributeValue(window,kAXSizeAttribute as CFString,s) == .success,
+              AXUIElementSetAttributeValue(window,kAXPositionAttribute as CFString,p) == .success else { return false }
+        return AXUIElementSetAttributeValue(window,kAXSizeAttribute as CFString,s) == .success
+    }
+    private var transitioning=false
+    static func screenTarget(_ action:String, full:Bool) -> Bool? {
+        if action=="fullscreen" {return !full}
+        if full && ["maximize","minimize","close"].contains(action) {return false}
+        return nil
+    }
+    static func presentation(fullScreen:Bool, saved:Bool, frame:CGRect, area:CGRect) -> String {
+        if fullScreen {return "fullscreen"}
+        return saved || matches(frame,area) ? "maximized" : "normal"
+    }
+    private func unlocked() -> Bool {
+        guard let session=CGSessionCopyCurrentDictionary() as? [String:Any] else {return false}
+        return session[kCGSessionOnConsoleKey] as? Bool == true &&
+               session[kCGSessionLoginDoneKey] as? Bool == true &&
+               session["CGSSessionScreenIsLocked"] as? Bool != true
+    }
+    func perform(_ action: String, bounds: CGRect, authorized: () -> Bool) async -> String {
+        guard !transitioning, authorized() else {return "busy"}
+        let previousArm=armed
+        armed=nil
+        guard unlocked(),
+              let app=NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier != getpid() else { return "unavailable" }
+        let target=AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(target,0.35)
+        guard let window=element(target,kAXFocusedWindowAttribute),
+              attribute(window,kAXRoleAttribute) as? String == kAXWindowRole,
+              let rect=frame(window),
+              bounds.contains(CGPoint(x:rect.midX,y:rect.midY)),
+              let screen=NSScreen.screens.first(where: {
+                  guard let id=$0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {return false}
+                  return CGDisplayBounds(id.uint32Value)==bounds
+              }) else { return "unavailable" }
+        let area=Self.usable(screen.visibleFrame,on:screen.frame,captured:bounds)
+        let saved=history.first { CFEqual($0.window,window) && $0.screen==bounds && Self.matches(rect,$0.filled) }
+        let full=attribute(window,"AXFullScreen") as? Bool == true
+        if action=="status" {return Self.presentation(fullScreen:full,saved:saved != nil,frame:rect,area:area)}
+        if action=="arm" || action=="armFull" {
+            armed=(window,.now,action=="arm" ? "close":"fullscreen",full)
+            return "armed"
+        }
+        guard ["close","minimize","maximize","fullscreen"].contains(action) else {return "unsupported"}
+        if action=="close" || action=="fullscreen" {
+            guard let arm=previousArm, arm.action==action, arm.full==full, CFEqual(arm.window,window),
+                  arm.started.duration(to:.now) >= .milliseconds(450),
+                  arm.started.duration(to:.now) < .seconds(4) else {return "cancelled"}
+        }
+        if let enter=Self.screenTarget(action,full:full) {
+            // Space transitions are asynchronous. Keep the original AX object;
+            // never run a deferred command on whichever window happens to be frontmost.
+            transitioning=true
+            defer { transitioning=false }
+            var writable=DarwinBoolean(false)
+            guard AXUIElementIsAttributeSettable(window,"AXFullScreen" as CFString,&writable) == .success,
+                  writable.boolValue,
+                  AXUIElementSetAttributeValue(window,"AXFullScreen" as CFString,
+                      enter ? kCFBooleanTrue : kCFBooleanFalse) == .success
+                else {return enter ? "unsupported" : "fullscreenUnsupported"}
+            var ready=false
+            for attempt in 0..<20 {
+                try? await Task.sleep(for:.milliseconds(100))
+                guard !Task.isCancelled, authorized(), unlocked(),
+                      NSWorkspace.shared.frontmostApplication?.processIdentifier==app.processIdentifier
+                    else {return "cancelled"}
+                if let focused=element(target,kAXFocusedWindowAttribute), !CFEqual(focused,window) {return "cancelled"}
+                if attempt>=4, attribute(window,"AXFullScreen") as? Bool == enter,
+                   let focused=element(target,kAXFocusedWindowAttribute),CFEqual(focused,window),
+                   let current=frame(window), bounds.contains(CGPoint(x:current.midX,y:current.midY)) {
+                    ready=true
+                    break
+                }
+            }
+            guard ready else {return "cancelled"}
+            if enter {return "fullscreen"}
+            if action=="maximize" || action=="fullscreen" {
+                guard let current=frame(window) else {return "unavailable"}
+                let wasFilled=history.contains { CFEqual($0.window,window) && $0.screen==bounds && Self.matches($0.filled,current) }
+                let usable=Self.usable(screen.visibleFrame,on:screen.frame,captured:bounds)
+                return wasFilled || Self.matches(current,usable) ? "maximized" : "restored"
+            }
+        }
+        switch action {
+        case "close":
+            guard let button=element(window,kAXCloseButtonAttribute),
+                  AXUIElementPerformAction(button,kAXPressAction as CFString) == .success else {return "unsupported"}
+            return "closed"
+        case "minimize":
+            return AXUIElementSetAttributeValue(window,kAXMinimizedAttribute as CFString,kCFBooleanTrue) == .success ? "minimized":"unsupported"
+        case "maximize":
+            guard !area.isEmpty else {return "unavailable"}
+            let restoring = saved != nil || Self.matches(rect,area)
+            let desired=saved?.previous ?? (restoring ? area.insetBy(dx:area.width/10,dy:area.height/10) : area)
+            guard resize(window,desired), let actual=frame(window), !Self.matches(actual,rect) else {
+                if let changed=frame(window), !Self.matches(changed,rect) { _=resize(window,rect) }
+                return "unsupported"
+            }
+            history.removeAll{CFEqual($0.window,window)}
+            if restoring {return "restored"}
+            if history.count>=32 {history.removeFirst()}
+            history.append(Restore(window:window,previous:rect,filled:actual,screen:bounds))
+            return "maximized"
+        default: return "unsupported"
         }
     }
 }

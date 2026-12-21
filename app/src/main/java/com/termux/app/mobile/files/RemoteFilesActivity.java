@@ -3,7 +3,7 @@ package com.termux.app.mobile.files;
 import android.app.*;
 import android.content.*;
 import android.net.Uri;
-import android.os.Bundle;
+import android.os.*;
 import android.view.*;
 import android.widget.*;
 
@@ -14,12 +14,14 @@ import com.termux.app.mobile.files.TransferQueue.Job;
 import com.termux.app.mobile.shortcut.*;
 
 import java.io.*;
+import java.lang.ref.WeakReference;
 import java.util.*;
 import java.util.concurrent.*;
 
 public final class RemoteFilesActivity extends Activity {
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private ConnectionShortcut machine;
+    private String identity;
     private TransferQueue queue;
     private LinearLayout entries, jobs;
     private TextView location;
@@ -78,6 +80,9 @@ public final class RemoteFilesActivity extends Activity {
             finish();
             return;
         }
+        identity =
+                UpdateController.identity(
+                        new OnboardingStateRepository(this).load().getAccount(), machine);
         if (saved != null) {
             folder = saved.getString("folder", "");
             retryId = saved.getString("retry");
@@ -99,12 +104,14 @@ public final class RemoteFilesActivity extends Activity {
                         bar,
                         "下载",
                         () -> {
-                            for (String name : selected) add(folder, name, null);
+                            List<Transfer> batch = new ArrayList<>();
+                            for (String name : selected) prepare(batch, null, name, null);
+                            submit(batch);
                             selected.clear();
                             browse(folder);
                         });
         download.setEnabled(false);
-        text(root, "下载保存在应用内，任务自创建起保留 24 小时。请及时另存为。");
+        text(root, "切到后台后传输会继续。下载保存在应用内，任务自创建起保留 24 小时。请及时另存为。");
         jobs = column(root);
         entries = column(root);
         WORK.execute(
@@ -146,7 +153,7 @@ public final class RemoteFilesActivity extends Activity {
     protected void onStop() {
         foreground = false;
         generation++;
-        for (Job j : running) j.stopped = true;
+        // Only browsing belongs to the foreground screen. Transfer connections are independent.
         SftpClient c = current;
         if (c != null) c.close();
         super.onStop();
@@ -160,7 +167,7 @@ public final class RemoteFilesActivity extends Activity {
 
     private SftpClient connect() throws IOException {
         if (!foreground || queue == null || !queue.owner.equals(owner())) throw new IOException();
-        SftpClient c = SftpClient.connect(getApplicationContext(), machine);
+        SftpClient c = SftpClient.connect(getApplicationContext(), machine, identity);
         current = c;
         if (!foreground) {
             c.close();
@@ -251,11 +258,24 @@ public final class RemoteFilesActivity extends Activity {
             return;
         }
         if (request != 17 || result != RESULT_OK || intent == null) return;
+        if (queue == null) {
+            WORK.execute(
+                    () ->
+                            runOnUiThread(
+                                    () -> {
+                                        if (queue == null) message("无法恢复传输队列");
+                                        else uploadSelection(intent);
+                                    }));
+        } else uploadSelection(intent);
+    }
+
+    private void uploadSelection(Intent intent) {
+        List<Transfer> batch = new ArrayList<>();
         ClipData clip = intent.getClipData();
         for (int i = 0; i < (clip == null ? 1 : clip.getItemCount()); i++) {
             Uri uri = clip == null ? intent.getData() : clip.getItemAt(i).getUri();
             if (uri == null || !"content".equals(uri.getScheme())) continue;
-            if (retryId == null) add(folder, null, uri);
+            if (retryId == null) prepare(batch, null, null, uri);
             else {
                 String id = retryId;
                 WORK.execute(
@@ -279,23 +299,7 @@ public final class RemoteFilesActivity extends Activity {
             }
         }
         retryId = null;
-    }
-
-    private void add(String path, String name, Uri uri) {
-        WORK.execute(
-                () -> {
-                    try {
-                        Job j = queue.add(path, name, uri);
-                        runOnUiThread(
-                                () -> {
-                                    tasks.put(j.value("id"), j);
-                                    if (foreground) start(j);
-                                    else render();
-                                });
-                    } catch (Exception e) {
-                        error(e);
-                    }
-                });
+        submit(batch);
     }
 
     private final Map<Job, String> status = new HashMap<>();
@@ -371,46 +375,133 @@ public final class RemoteFilesActivity extends Activity {
     }
 
     private void start(Job j) {
-        if (!foreground || removing.contains(j) || !running.add(j)) return;
+        if (removing.contains(j) || running.contains(j)) return;
+        List<Transfer> batch = new ArrayList<>();
+        prepare(batch, j, null, null);
+        submit(batch);
+    }
+
+    private void prepare(List<Transfer> batch, Job job, String name, Uri uri) {
+        if (queue == null || !queue.owner.equals(owner())) {
+            message("连接已变更，请重新打开文件页面");
+            return;
+        }
+        TransferService.Lease lease;
+        try {
+            lease = TransferService.begin(this, "正在传输文件");
+        } catch (RuntimeException e) {
+            message("无法启动后台传输，请返回文件页面重试");
+            return;
+        }
+        if (job != null) queued(job);
+        batch.add(new Transfer(this, lease, job, name, uri));
+    }
+
+    private static void submit(List<Transfer> batch) {
+        if (batch.isEmpty()) return;
+        WORK.execute(
+                () -> {
+                    // Persist the complete selection and SAF grants before starting network I/O.
+                    for (Transfer t : batch) t.persist();
+                    for (Transfer t : batch) if (t.job != null) t.run(t.job);
+                });
+    }
+
+    private void queued(Job j) {
+        tasks.put(j.value("id"), j);
+        running.add(j);
         j.stopped = false;
         status.put(j, "排队中");
         render();
-        WORK.execute(
-                () -> {
-                    long[] last = {0};
-                    try {
-                        if (j.stopped) throw new InterruptedIOException();
-                        try (SftpClient c = connect()) {
-                            queue.run(
-                                    j,
-                                    c,
-                                    (pos, total) -> {
-                                        long now = android.os.SystemClock.elapsedRealtime();
-                                        if (pos != total && now - last[0] < 200) return;
-                                        last[0] = now;
-                                        runOnUiThread(
-                                                () -> {
-                                                    String progress = pos + " / " + total + " B";
-                                                    status.put(j, progress);
-                                                    TextView label = labels.get(j);
-                                                    if (label != null) label.setText(progress);
-                                                });
-                                    });
-                        }
-                        runOnUiThread(
-                                () -> {
-                                    if (j.upload() && foreground) browse(folder);
-                                });
-                    } catch (Exception e) {
-                        runOnUiThread(() -> status.put(j, j.stopped ? "已暂停" : reason(e)));
-                    } finally {
-                        runOnUiThread(
-                                () -> {
-                                    running.remove(j);
-                                    render();
-                                });
-                    }
-                });
+    }
+
+    private static final class Transfer {
+        private final Handler main = new Handler(Looper.getMainLooper());
+        private final WeakReference<RemoteFilesActivity> screen;
+        private final TransferQueue queue;
+        private final ConnectionShortcut machine;
+        private final String identity;
+        private final TransferService.Lease lease;
+        private final String path, name;
+        private final Uri uri;
+        private Job job;
+        private long last;
+
+        Transfer(
+                RemoteFilesActivity a, TransferService.Lease lease, Job job, String name, Uri uri) {
+            path = a.folder;
+            this.name = name;
+            this.uri = uri;
+            this.job = job;
+            screen = new WeakReference<>(a);
+            queue = a.queue;
+            machine = a.machine;
+            identity = a.identity;
+            this.lease = lease;
+        }
+
+        private RemoteFilesActivity activity() {
+            RemoteFilesActivity a = screen.get();
+            return a == null || a.isDestroyed() || a.isFinishing() ? null : a;
+        }
+
+        void persist() {
+            if (job != null) return;
+            try {
+                job = queue.add(path, name, uri);
+            } catch (Exception e) {
+                main.post(
+                        () -> {
+                            lease.close();
+                            RemoteFilesActivity a = activity();
+                            if (a != null) a.error(e);
+                        });
+                return;
+            }
+            main.post(
+                    () -> {
+                        RemoteFilesActivity a = activity();
+                        if (a != null) a.queued(job);
+                    });
+        }
+
+        void run(Job j) {
+            try {
+                queue.active(j);
+                try (SftpClient c = SftpClient.connect(queue.context, machine, identity)) {
+                    queue.run(j, c, (pos, total) -> progress(j, pos, total));
+                }
+                main.post(() -> finish(j, null));
+            } catch (Exception e) {
+                main.post(() -> finish(j, e));
+            }
+        }
+
+        private void progress(Job j, long pos, long total) {
+            long now = SystemClock.elapsedRealtime();
+            if (pos != total && now - last < 250) return;
+            last = now;
+            main.post(
+                    () -> {
+                        lease.progress((int) (100.0 * pos / total));
+                        RemoteFilesActivity a = activity();
+                        if (a == null) return;
+                        String progress = pos + " / " + total + " B";
+                        a.status.put(j, progress);
+                        TextView label = a.labels.get(j);
+                        if (label != null) label.setText(progress);
+                    });
+        }
+
+        private void finish(Job j, Exception error) {
+            lease.close();
+            RemoteFilesActivity a = activity();
+            if (a == null) return;
+            a.running.remove(j);
+            if (error != null) a.status.put(j, j.stopped ? "已暂停" : a.reason(error));
+            else if (j.upload() && a.foreground) a.browse(a.folder);
+            a.render();
+        }
     }
 
     private String reason(Exception e) {

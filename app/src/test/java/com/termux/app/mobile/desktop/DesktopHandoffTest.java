@@ -30,7 +30,8 @@ public class DesktopHandoffTest {
     }
 
     @Test public void timeoutOrCancellationRetainsVnc() {
-        assertEquals(10000, DesktopHandoff.TIMEOUT_MS);
+        assertTrue(DesktopHandoff.PREPARE_MS > 12000);
+        assertTrue(DesktopHandoff.INPUT_TRANSFER_MS <= 2000);
         try (DesktopCredentialLease lease = CredentialFixture.lease()) {
             assertTrue(handoff.begin(7, lease));
         }

@@ -138,11 +138,16 @@ class Quality:
 
     def __init__(self):
         self.level = 1
+        self.mode = "auto"
         self.good = self.bad = 0
         self.last = self.report = None
 
     @property
     def limits(self):
+        if self.mode == "save":
+            return (800, 8, 350_000)
+        if self.mode == "text":
+            return ((1440, 8, 850_000), (1920, 12, 2_200_000), (1920, 16, 3_200_000))[self.level]
         return self.profiles[self.level]
 
     def observe(self, now, report, rtt, loss, active):
@@ -233,6 +238,16 @@ class Screen(VideoStreamTrack):
     async def read(self):
         while True:
             header = await frame_header(self.reader)
+            focus = re.fullmatch(rb"VG-FOCUS ([1-9][0-9]{0,8}) (text|secure|none)\n", header)
+            if focus:
+                if getattr(self, "focus", None):
+                    self.focus(focus[1].decode("ascii")+":"+focus[2].decode("ascii"))
+                continue
+            window = re.fullmatch(rb"VG-WINDOW (armed|normal|fullscreen|fullscreenUnsupported|busy|maximized|restored|closed|minimized|unsupported|unavailable|cancelled)\n", header)
+            if window:
+                if getattr(self, "window_result", None):
+                    self.window_result(window[1].decode("ascii"))
+                continue
             curtain = re.fullmatch(
                 rb"VG-CURTAIN (off|on|pending|unknown) (status|phone|local|display|lost|denied|failed|unauthorized)\n",
                 header)
@@ -252,7 +267,7 @@ class Screen(VideoStreamTrack):
                     self.sound_ended(token)
                 continue
             display = re.fullmatch(
-                rf"VG-DISPLAY (none|denied|list:{TOKEN}:[2-8]:[1-8]|start:{TOKEN})\n".encode(), header)
+                rf"VG-DISPLAY (single|none|denied|list:{TOKEN}:[2-8]:[1-8]|start:{TOKEN})\n".encode(), header)
             if display:
                 value = display[1].decode("ascii")
                 if value.startswith("start:"):
@@ -277,6 +292,10 @@ class Screen(VideoStreamTrack):
             # Publish dimensions only once the entire new frame is available.
             if (width, height) != (self.width, self.height):
                 self.configure(width, height)
+            elif not self.next_display and not self.fresh_display and raw == self.latest:
+                # Some displays deliver identical buffers even on an idle desktop.
+                # recv() still sends refresh frames and wakes on the first changed pixel.
+                continue
             self.latest = raw
             if self.next_display:
                 self.fresh_display, self.next_display = self.next_display, None
@@ -371,7 +390,7 @@ def dimensions(header):
     if match:
         width, height = map(int, match.groups())
         # Swift emits even dimensions, with at most 8,294,400 BGRA bytes.
-        if width <= 1440 and height <= 1440 and not (width % 2 or height % 2):
+        if max(width,height) <= 1920 and width*height <= 1920*1080 and not (width % 2 or height % 2):
             return width, height
     raise CaptureProtocolError("无效的采集帧尺寸。")
 
@@ -598,6 +617,14 @@ async def main(args):
                 else:
                     stop.set()
             track.display = display
+            def window_result(value):
+                if channel.readyState == "open" and channel.bufferedAmount < 108192:
+                    channel.send("window:" + value)
+            track.window_result = window_result
+            def focus(value):
+                if channel.readyState == "open" and channel.bufferedAmount < 108192:
+                    channel.send("focus:" + value)
+            track.focus = focus
             def curtain(value):
                 if channel.readyState == "open" and channel.bufferedAmount < 108192:
                     channel.send("curtain:" + value)
@@ -624,7 +651,21 @@ async def main(args):
                 stop.set()
             elif raw.startswith("ping:"):
                 channel.send(raw)
+            elif raw in ("quality:auto", "quality:text", "quality:save") and isinstance(track, Screen):
+                if track.quality.mode == raw[8:]:
+                    return
+                track.quality.mode = raw[8:]
+                vpx.MAX_BITRATE = track.quality.limits[2]
+                if track.width:
+                    track.configure(track.width, track.height)
+                    sender._send_keyframe()
+                    track.ready.set()
             elif args.control and "\n" not in raw and "\r" not in raw:
+                if raw in ("window:status", "window:arm", "window:armFull", "window:close",
+                           "window:minimize", "window:maximize", "window:fullscreen"):
+                    if capture is not None and pc.connectionState == "connected" and capture.transport.get_write_buffer_size() < 108192:
+                        capture.write((json.dumps(dict(kind="window", value=raw[7:])) + "\n").encode())
+                    return
                 if raw.startswith("curtain:"):
                     command = curtain_command(raw, capture is not None and pc.connectionState == "connected")
                     if command and capture.transport.get_write_buffer_size() < 108192:

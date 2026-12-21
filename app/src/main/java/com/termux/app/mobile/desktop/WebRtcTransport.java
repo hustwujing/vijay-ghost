@@ -468,7 +468,7 @@ final class WebRtcTransport implements RemoteDesktopTransport {
 
     private void showViewer(String page) {
         if (closed) return;
-        viewer = new DesktopWebView(host);
+        viewer = new DesktopWebView(host, machine);
         viewer.getSettings().setMediaPlaybackRequiresUserGesture(false);
         viewer.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -502,6 +502,11 @@ final class WebRtcTransport implements RemoteDesktopTransport {
         try {
             JSONObject data = new JSONObject(value);
             String type = data.getString("type");
+            if ("show-keyboard".equals(type)) {
+                if (control && macAuthenticated && answered && progress.current == Step.LIVE &&
+                        viewer != null && data.length() == 1) viewer.showFocusedKeyboard();
+                return true;
+            }
             if ("clipboard".equals(type) || "clipboard-menu".equals(type)) {
                 if (control && answered && macAuthenticated && listener != null && !closed)
                     listener.onClipboard(generation, "clipboard-menu".equals(type) ? null : data.optString("value"));

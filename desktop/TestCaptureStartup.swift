@@ -173,12 +173,23 @@ private final class Hardware: DesktopEnvironmentReading, PowerManaging {
         signal(SIGPIPE, SIG_IGN)
         alarm(15)
         let f = Fixture(), a = Peer(control: true), b = Peer()
+        precondition(CaptureHub.captureSize(1920,1080) == (1920,1080))
+        precondition(CaptureHub.captureSize(3840,2160) == (1920,1080))
+        precondition(CaptureHub.captureSize(2160,3840) == (1080,1920))
+        precondition(CaptureHub.captureSize(1440,1440) == (1440,1440))
+        for (w,h) in [(2560,1600),(3456,2234),(1365,767),(5120,1440)] {
+            let (x,y)=CaptureHub.captureSize(w,h)
+            precondition(x<=w && y<=h && x*y<=1920*1080 && x.isMultiple(of:2) && y.isMultiple(of:2))
+        }
         _ = try await f.hub.attach(a.session)
         _ = try await f.hub.attach(b.session)
         precondition(f.hub.options(a.session, alone: false) == "none")
         precondition(f.hub.options(b.session, alone: true) == "none")
         precondition(f.hub.curtainSource(for: a.session) == nil)
         f.hub.detach(b.session.id)
+        f.ids = [1]
+        precondition(f.hub.options(a.session, alone: true) == "single")
+        f.ids = [1,72]
         precondition(f.hub.curtainSource(for: a.session) != nil)
         var resets = 0
         f.hub.curtainReset = { resets += 1 }

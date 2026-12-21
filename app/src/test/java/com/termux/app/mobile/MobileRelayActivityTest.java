@@ -25,6 +25,32 @@ import org.robolectric.shadows.ShadowAlertDialog;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 28, shadows = MobileRelayActivityTest.ReadyRuntime.class)
 public class MobileRelayActivityTest {
+    @Test public void desktopPreferencesStayOnOneMachine() {
+        android.content.Context c=RuntimeEnvironment.getApplication();
+        ConnectionShortcutRepository repo=new ConnectionShortcutRepository(c);
+        repo.save(new ConnectionShortcut("first","First","mac1","me"));
+        repo.save(new ConnectionShortcut("second","Second","mac2","me"));
+        MobileRelayActivity activity=Robolectric.buildActivity(MobileRelayActivity.class).setup().get();
+        View root=activity.getWindow().getDecorView();
+        View files=root.findViewWithTag("files_first");
+        android.view.ViewGroup parent=(android.view.ViewGroup)files.getParent();
+        View gap=parent.getChildAt(parent.indexOfChild(files)-1);
+        Assert.assertEquals(com.termux.app.mobile.ui.RelayUi.dp(activity,10),gap.getLayoutParams().height);
+        root.findViewWithTag("pin_second").performClick();
+        View card=root.findViewWithTag("machine_second");
+        Assert.assertEquals(0,((android.view.ViewGroup)card.getParent()).indexOfChild(card));
+        Assert.assertEquals("☆ 置顶",((android.widget.TextView)root.findViewWithTag("pin_first")).getText());
+    }
+    @Test public void updatesRequireExplicitMacSelection() {
+        MobileRelayActivity activity = Robolectric.buildActivity(MobileRelayActivity.class).setup().get();
+        View root = activity.getWindow().getDecorView();
+        root.findViewWithTag("open_settings").performClick();
+        root.findViewWithTag("updates").performClick();
+        AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+        Assert.assertTrue(dialog.isShowing());
+        Assert.assertEquals("选择 Mac",dialog.getButton(DialogInterface.BUTTON_NEUTRAL).getText().toString());
+        Assert.assertFalse(dialog.getButton(DialogInterface.BUTTON_POSITIVE).isShown());
+    }
     // These existing screen tests explicitly model an already prepared installation.
     @org.robolectric.annotation.Implements(com.termux.app.mobile.runtime.RuntimeReadiness.class)
     public static class ReadyRuntime {
@@ -49,10 +75,24 @@ public class MobileRelayActivityTest {
             new OnboardingState(OnboardingState.Step.COMPLETE, "tester", 0, true, true));
         MobileRelayActivity activity = Robolectric.buildActivity(MobileRelayActivity.class).setup().get();
         activity.getWindow().getDecorView().findViewWithTag("open_settings").performClick();
+        android.content.SharedPreferences saved=activity.getSharedPreferences("mobile_relay_secure_relay_credential",0);
+        saved.edit().putString("tester","synthetic-ciphertext").commit();
         activity.findViewById(R.id.mobile_relay_credentials_button).performClick();
         Shadows.shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(1);
         android.widget.TextView feedback = activity.getWindow().getDecorView().findViewWithTag("settings_feedback");
         Assert.assertNotNull(feedback);
+        Assert.assertFalse(feedback.getText().toString().contains("已删除"));
+        AlertDialog confirm = ShadowAlertDialog.getLatestAlertDialog();
+        Assert.assertEquals("确认删除",confirm.getButton(DialogInterface.BUTTON_POSITIVE).getText().toString());
+        confirm.getButton(DialogInterface.BUTTON_NEGATIVE).performClick();
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        Assert.assertTrue(saved.contains("tester"));
+        activity.findViewById(R.id.mobile_relay_credentials_button).performClick();
+        Shadows.shadowOf(ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(1);
+        confirm = ShadowAlertDialog.getLatestAlertDialog();
+        confirm.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        Assert.assertFalse(saved.contains("tester"));
         Assert.assertTrue(feedback.isShown());
         Assert.assertTrue(feedback.getText().toString().contains("已删除"));
     }

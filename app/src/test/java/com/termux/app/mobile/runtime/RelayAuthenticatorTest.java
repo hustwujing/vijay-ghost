@@ -57,7 +57,7 @@ public class RelayAuthenticatorTest {
     public void processRunnerWritesPasswordOnlyToStdin() throws Exception {
         File output = temporary.newFile("credential.txt");
         File connected = new File(temporary.getRoot(), "connected");
-        File relay = executable("relay", "#!/bin/sh\nIFS= read -r password\nprintf %s \"$password\" >\"$TEST_OUTPUT\"\ntouch \"$TEST_CONNECTED\"\n");
+        File relay = executable("relay", "#!/bin/sh\nIFS= read -r password\nprintf %s \"$password\" >\"$TEST_OUTPUT\"\necho MR_AUTH_STAGE:password_submitted\ntouch \"$TEST_CONNECTED\"\n");
         File ssh = executable("ssh", "#!/bin/sh\n[ -f \"$TEST_CONNECTED\" ]\n");
         File config = temporary.newFile("ssh_config");
         Map<String, String> environment = new HashMap<>();
@@ -86,7 +86,7 @@ public class RelayAuthenticatorTest {
         Map<String,String> env=new HashMap<>();env.put("ARGS",args.getPath());env.put("OTP",otp.getPath());
         int[] calls={0};RelayAuthenticator.ProcessRunner runner=new RelayAuthenticator.ProcessRunner(relay,ssh,temporary.newFile("config2"),env,
             ()->{calls[0]++;return "123456";},new AuthTrace(temporary.newFile("trace")));
-        Assert.assertEquals(RelayAuthenticator.Result.CONNECTED,runner.verify("synthetic".toCharArray()));
+        Assert.assertEquals(RelayAuthenticator.Result.CONNECTED_WITHOUT_PASSWORD,runner.verify("synthetic".toCharArray()));
         Assert.assertEquals(1,calls[0]);Assert.assertEquals("123456",new String(Files.readAllBytes(otp.toPath())));
         String arguments=new String(Files.readAllBytes(args.toPath()));Assert.assertTrue(arguments.contains("-S "));Assert.assertTrue(arguments.contains("verify-"));
     }

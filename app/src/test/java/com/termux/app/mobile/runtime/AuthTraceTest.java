@@ -4,6 +4,23 @@ import org.junit.rules.TemporaryFolder;
 import java.io.File;
 import java.nio.file.Files;
 public class AuthTraceTest {
+    @Test public void verificationStagesAreIsolatedAndFinalResultWins() throws Exception {
+        File file=tmp.newFile();
+        AuthTrace manual=new AuthTrace(file);
+        manual.record("started");
+        manual.record("otp_submitted");
+        manual.record("authenticated");
+        AuthTrace background=new AuthTrace(file);
+        background.record("started");
+        background.record("password_rejected");
+        Assert.assertFalse(manual.progress().contains("password_rejected"));
+        Assert.assertFalse(manual.progress().contains("authenticated"));
+        Assert.assertTrue(manual.progress().contains("otp_submitted"));
+        Assert.assertFalse(manual.finished(false).contains("authenticated"));
+        Assert.assertTrue(manual.finished(true).contains("authenticated"));
+        Assert.assertTrue(new AuthTrace(file).finished(true).contains("authenticated"));
+        Assert.assertFalse(new AuthTrace(file).progress().contains("otp_submitted"));
+    }
     @Rule public TemporaryFolder tmp=new TemporaryFolder();
     @Test public void onlyFixedStagesCanEnterDiagnosticFile() throws Exception {
         File file=tmp.newFile();AuthTrace trace=new AuthTrace(file);

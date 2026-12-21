@@ -33,10 +33,11 @@ public final class RelayScreens {
         Button start=button(a,"连接公司账号",true);start.setId(R.id.mr_setup_primary);start.setOnClickListener(v->setup.run());setupCard.addView(start);
         LinearLayout.LayoutParams sc=new LinearLayout.LayoutParams(-1,-2);sc.bottomMargin=dp(a,20);home.addView(setupCard,sc);
         LinearLayout tunnel=card(a);tunnel.setPadding(dp(a,18),dp(a,16),dp(a,18),dp(a,4));
-        LinearLayout tunnelHeader=row(a);tunnelHeader.addView(text(a,"RELAY 通道",11,R.color.mr_secondary,true),new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout tunnelHeader=row(a);tunnelHeader.addView(text(a,"手机回连",13,R.color.mr_secondary,true),new LinearLayout.LayoutParams(0,-2,1));
         tunnelHeader.addView(text(a,"查看详情  ›",11,R.color.mr_secondary,false));tunnel.addView(tunnelHeader);
         TunnelStatusView status=new TunnelStatusView(a);status.setId(R.id.mr_tunnel);tunnel.addView(status,new LinearLayout.LayoutParams(-1,dp(a,100)));
-        TextView purpose=text(a,"保持通道连通，已授权的其他设备才能通过 Relay 访问本手机。断开后会自动重连。",12,R.color.mr_secondary,false);
+        TextView purpose=text(a,"",13,R.color.mr_secondary,false);
+        status.bindSession(purpose);
         purpose.setPadding(0,0,0,dp(a,14));tunnel.addView(purpose);
         tunnel.setOnClickListener(v->status.performClick());home.addView(tunnel);
         space(home,12);Button phoneAccess=button(a,"从其他电脑访问手机",false);phoneAccess.setTag("open_phone_access");
@@ -64,7 +65,7 @@ public final class RelayScreens {
         prefs.addView(text(a,"工具",13,R.color.mr_secondary,true));space(prefs,10);LinearLayout tools=card(a);tools.setPadding(dp(a,16),dp(a,4),dp(a,16),dp(a,4));
         tools.addView(settingButton(a,"key","访问这台手机",R.id.mobile_relay_authorize_key_button));tools.addView(settingButton(a,"terminal","高级终端",R.id.mobile_relay_terminal_button));prefs.addView(tools);space(prefs,24);
         LinearLayout enhancements=card(a);
-        String[][] links={{"连接诊断与通道控制","diagnostics"},{"后台运行引导","background"},{"终端与远程会话","terminal_preferences"},{"备份与迁移","backup"}};
+        String[][] links={{"连接诊断与通道控制","diagnostics"},{"后台运行引导","background"},{"终端与远程会话","terminal_preferences"},{"备份与迁移","backup"},{"应用更新","updates"}};
         for(String[] link:links){Button b=button(a,link[0],false);b.setTag(link[1]);enhancements.addView(b);space(enhancements,10);}
         prefs.addView(enhancements);space(prefs,20);
         TextView feedback=text(a,"",14,R.color.mr_secondary,false);feedback.setTag("settings_feedback");prefs.addView(feedback);space(prefs,16);

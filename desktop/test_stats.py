@@ -67,6 +67,10 @@ def test_quality():
     for i in range(38, 47):
         q.observe(i, i, .03, 0, True)
     assert q.limits == (1440, 30, 1500000)
+    q.mode = "text"
+    assert q.limits == (1920, 16, 3200000)
+    q.mode = "save"
+    assert q.limits == (800, 8, 350000)
     assert Quality().level == 1
 
 test_quality()

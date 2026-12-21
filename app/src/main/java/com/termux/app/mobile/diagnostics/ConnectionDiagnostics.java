@@ -17,8 +17,9 @@ public final class ConnectionDiagnostics {
             return "vijay ghost 连接诊断\n"+ConnectionDiagnosis.message(reason)+
                 "\n\n网络："+(network?"可用":"不可用")+"\nVPN："+(vpn?"检测到（不代表公司路由可用）":"未检测到")+
                 "\nRelay 域名解析："+(dns?"成功":"未通过")+"\nRelay SSH 端口："+(tcp?"可达":"未通过")+
+                "\n手机 → Relay 会话："+(health==null?"待确认":health.sessionLabel())+
                 "\n手机回连："+(health!=null&&health.state==RelayHealthProbe.State.HEALTHY?"已验证":"未验证")+
-                "\n\n最近一次独立认证阶段：\n"+authStages+"\n\n报告不包含账号、IP 地址、密码、密钥或终端内容。";
+                "\n\n历史登录阶段（含自动登录）：\n"+authStages+"\n\n报告不包含账号、IP 地址、密码、密钥或终端内容。";
         }
     }
     public static Report run(Context context) {
@@ -46,6 +47,7 @@ public final class ConnectionDiagnostics {
         else if(!r.dns)r.reason="dns_failed";
         else if(!r.tcp)r.reason="tcp_failed";
         else if(new ChannelControls(context).isAuthBlocked())r.reason=new ChannelControls(context).blockReason();
+        else if(RelayTunnelService.failureReason().startsWith("credential_"))r.reason=RelayTunnelService.failureReason();
         else r.reason=r.health.reason;
         return r;
     }

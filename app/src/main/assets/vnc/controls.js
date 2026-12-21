@@ -9,14 +9,137 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
   root.append(cursor);
   root.style.touchAction='none';
   let x=.5,y=.5,cx=.5,cy=.5,mode='trackpad',geometry='fit',sensitivity=1;
+  let pad,hint,hintTimer,showing=false;
+  if(control){
+    const style=document.createElement('style');
+    style.textContent=`
+      #desktopStage{display:flex;flex:1 1 0;min-height:0;min-width:0;flex-direction:column;overflow:hidden}
+      #desktopStage>main{min-width:0;min-height:0;flex:1 1 0}
+      #trackpad{position:relative;flex:0 0 46%;max-height:480px;margin:0 10px max(10px,env(safe-area-inset-bottom));
+        background:radial-gradient(#bacde515 1px,transparent 1.3px) center/16px 16px,
+          linear-gradient(145deg,#1e2e43,#142032);border:1px solid #425673;border-radius:22px;
+        box-shadow:inset 0 1px #ffffff12;touch-action:none;user-select:none;-webkit-user-select:none;
+        -webkit-tap-highlight-color:transparent;display:grid;place-items:center;overflow:hidden}
+      #trackpad[hidden],#trackpadHint[hidden]{display:none!important}
+      #trackpad.active{border-color:#72d9bf}
+      #trackpad>div{display:grid;justify-items:center;gap:8px;pointer-events:none;text-align:center;padding:8px;
+        font:13px/1.5 system-ui;color:#a7bbd3}
+      #trackpad b{color:#dfebfa;font-size:15px;font-weight:500;letter-spacing:1px}
+      #trackpad svg{color:#81dfc4}
+      #trackpadHint{position:absolute;z-index:3;left:50%;bottom:12%;transform:translateX(-50%);
+        color:#f3f7ff;background:#1e2c40f5;box-shadow:0 2px 12px #0005;border:1px solid #43566e;
+        font:14px/1.5 system-ui;padding:8px 16px;border-radius:24px;pointer-events:none;white-space:nowrap}
+      @media(orientation:landscape){
+        #desktopStage{flex-direction:row}
+        #trackpad{flex-basis:28%;max-height:none;max-width:360px;margin:8px max(8px,env(safe-area-inset-right)) 8px 0}
+      }
+      @media(max-height:320px){#trackpad>div{gap:2px}#trackpad .padHelp{display:none}}
+      @media(max-height:175px){#trackpad svg{display:none}}
+    `;
+    document.head.append(style);
+    const stage=document.createElement('div');
+    stage.id='desktopStage';
+    root.before(stage);
+    pad=document.createElement('section');
+    pad.id='trackpad';pad.hidden=true;
+    pad.setAttribute('aria-label','触摸板，单指移动，轻点点击，双指滚动');
+    pad.innerHTML='<div><svg width="34" height="28" viewBox="0 0 34 28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="2" y="2" width="30" height="24" rx="5"/><path d="M3 19h28M17 20v5M14 13V8m6 5V8"/></svg><b>触摸板</b><div class="padHelp">单指移动 · 轻点左键<br>双指滚动 · 双指轻点右键</div></div>';
+    stage.append(root,pad);
+    hint=document.createElement('div');
+    hint.id='trackpadHint';hint.hidden=true;
+    hint.setAttribute('role','status');hint.textContent='请使用触摸板';
+    root.append(hint);
+    pad.addEventListener('contextmenu',e=>e.preventDefault());
+  }
+  function syncPad(){
+    if(!pad)return;
+    pad.hidden=!showing||mode!=='trackpad';
+    hint.hidden=true;
+  }
   let w,h,W,H,left,top,scale,minimum,zoom=1;
+  // Local-only overview. Only the full decoded source is drawn, never the cropped viewport.
+  const nav=document.createElement('div'),preview=document.createElement('canvas'),box=document.createElement('div');
+  nav.id='viewportMap';nav.hidden=true;
+  nav.setAttribute('aria-label','视口导航，点按跳转或拖动方框');
+  nav.style.cssText='position:absolute;right:9px;top:42px;z-index:3;background:#182738;touch-action:none;'+
+    'user-select:none;border-radius:3px;overflow:hidden;outline:1px solid #ffffff88;box-shadow:0 3px 12px #0007;transition:opacity .22s';
+  preview.style.cssText='width:100%;height:100%;display:block;pointer-events:none';
+  box.id='viewportBox';
+  box.style.cssText='position:absolute;box-sizing:border-box;pointer-events:none;outline:2px solid #78f6d4;'+
+    'outline-offset:-2px;background:#5beaca22;box-shadow:0 0 0 300px #040e1c88';
+  nav.append(preview,box);root.append(nav);
+  let navDrag,navTimer,navHide,navPaint;
+  function overflow(){return !!scale&&(w*scale>W+.5||h*scale>H+.5)}
+  function hideMap(){
+    clearTimeout(navTimer);clearTimeout(navHide);clearInterval(navPaint);
+    navPaint=null;navDrag=null;nav.hidden=true;
+    if(preview.width)preview.width=0;
+  }
+  function drawMap(){
+    if(!source||!enabled()||document.hidden){hideMap();return}
+    if(source.readyState!==undefined&&source.readyState<2)return;
+    const ctx=preview.getContext('2d');
+    if(ctx)ctx.drawImage(source,0,0,preview.width,preview.height);
+  }
+  function alignMap(){
+    if(!overflow()||!showing||!W||!H){hideMap();return}
+    if(nav.hidden)return;
+    const factor=Math.min(Math.min(158,W*.35)/w,Math.min(110,H*.34)/h);
+    const mw=Math.max(1,Math.round(w*factor)),mh=Math.max(1,Math.round(h*factor));
+    nav.style.width=mw+'px';nav.style.height=mh+'px';
+    nav.style.top=(H>=215?42:6)+'px';
+    if(preview.width!==2*mw||preview.height!==2*mh){
+      preview.width=2*mw;preview.height=2*mh;
+      drawMap();
+    }
+    const vw=Math.min(1,W/(w*scale)),vh=Math.min(1,H/(h*scale));
+    box.style.width=vw*100+'%';box.style.height=vh*100+'%';
+    box.style.left=clamp(cx-vw/2,0,1-vw)*100+'%';
+    box.style.top=clamp(cy-vh/2,0,1-vh)*100+'%';
+  }
+  function showMap(){
+    if(!showing||!enabled()||document.hidden||!overflow()||!source){hideMap();return}
+    clearTimeout(navTimer);clearTimeout(navHide);
+    nav.hidden=false;nav.style.opacity='1';
+    alignMap();
+    if(navPaint==null)navPaint=setInterval(drawMap,250);
+    if(!navDrag)navTimer=setTimeout(()=>{
+      nav.style.opacity='0';navHide=setTimeout(hideMap,220);
+    },3000);
+  }
+  function moveMap(e){
+    if(!navDrag||e.pointerId!==navDrag.id)return;
+    if(!enabled()||document.hidden){hideMap();return}
+    const r=nav.getBoundingClientRect();
+    typing=null;
+    cx=(e.clientX-r.left)/r.width-navDrag.dx;
+    cy=(e.clientY-r.top)/r.height-navDrag.dy;
+    layout();
+  }
+  nav.onpointerdown=e=>{
+    e.preventDefault();e.stopPropagation();
+    if(!enabled()||!e.isPrimary||e.button!==0||fingers.size)return;
+    const r=nav.getBoundingClientRect(),v=box.getBoundingClientRect();
+    const inside=e.clientX>=v.left&&e.clientX<=v.right&&e.clientY>=v.top&&e.clientY<=v.bottom;
+    navDrag={id:e.pointerId,dx:inside?(e.clientX-r.left)/r.width-cx:0,
+      dy:inside?(e.clientY-r.top)/r.height-cy:0};
+    nav.setPointerCapture(e.pointerId);
+    showMap();
+    if(!inside)moveMap(e);
+  };
+  nav.onpointermove=moveMap;
+  nav.onpointerup=nav.onpointercancel=nav.onlostpointercapture=e=>{
+    if(navDrag?.id!==e.pointerId)return;
+    navDrag=null;showMap();
+  };
+
   const changed=()=>window.dispatchEvent(new Event('desktopchange'));
   const lens=document.createElement('canvas');
   lens.id='lens';
   lens.hidden=true;
   lens.width=0;
   lens.style.cssText='position:absolute;z-index:2;pointer-events:none;border-radius:50%;outline:2px solid white;box-shadow:0 3px 12px #0009;background:#122034';
-  let magnify=false,frame;
+  let magnify=false,frame,typing,edgeFrame,edgeTime;
   function clearLens(){
     cancelAnimationFrame(frame);
     frame=null;
@@ -25,14 +148,20 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
   }
   function drawLens(){
     const px=left+x*w*scale,py=top+y*h*scale;
-    const d=Math.floor(Math.min(132,W-8,(H-48)/2));
+    const d=Math.floor(Math.min(180,W-8,(H-48)/2));
     if(!magnify||cursor.hidden||document.hidden||!enabled()||!scale||d<24||
        px<0||px>W||py<0||py>H||source.readyState<2)return clearLens();
-    if(lens.width!==d)lens.width=lens.height=d;
+    // Sample the original video/canvas directly into a density-matched bitmap.
+    const pixels=Math.round(d*clamp(window.devicePixelRatio||1,1,4));
+    if(lens.width!==pixels){
+      lens.style.width=lens.style.height=d+'px';
+      lens.width=lens.height=pixels;
+    }
     const ctx=lens.getContext('2d');
-    ctx.clearRect(0,0,d,d);
-    const span=d/(scale*2);
-    ctx.drawImage(source,x*w-span/2,y*h-span/2,span,span,0,0,d,d);
+    ctx.clearRect(0,0,pixels,pixels);
+    // Keep small desktop text legible even when the full screen fits in portrait.
+    const span=d/Math.max(1,scale*3);
+    ctx.drawImage(source,x*w-span/2,y*h-span/2,span,span,0,0,pixels,pixels);
     lens.style.left=clamp(px-d/2,4,W-d-4)+'px';
     lens.style.top=(py>=H/2?py-d-20:py+20)+'px';
     lens.hidden=false;
@@ -42,8 +171,13 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
     clearLens();
     [w,h]=size();
     W=root.clientWidth; H=root.clientHeight;
-    if(!w||!h||!W||!H)return;
+    if(!w||!h||!W||!H){hideMap();return}
     minimum=Math.min(W/w,H/h);
+    // Android can resize the viewport again after the IME gains focus.
+    if(typing){
+      zoom=Math.min(64,Math.max(2,typing.scale/minimum));
+      cx=x;cy=y;
+    }
     scale=geometry==='original'?1:minimum*zoom;
     const offset=(view,span,center)=>span<=view?(view-span)/2:clamp(view/2-center*span,view-span,0);
     left=offset(W,w*scale,cx);
@@ -52,6 +186,7 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
     cy=(H/2-top)/(h*scale);
     render(left,top,scale,geometry);
     position();
+    alignMap();
   }
   function position(){
     if(magnify&&frame==null)drawLens();
@@ -59,7 +194,13 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
     cursor.style.top=top+y*h*scale+'px';
   }
   function emit(kind){
-    if(control && enabled())send({kind,x,y});
+    if(!control||!enabled())return;
+    send({kind,x,y});
+    const feedback={click:0,double:0,right:1,down:2,up:3}[kind];
+    if(feedback!==undefined){
+      if(window.DesktopPreferences?.haptic)window.DesktopPreferences.haptic(feedback);
+      else navigator.vibrate?.(feedback===2?25:10);
+    }
   }
   function move(nx,ny,kind){
     x=clamp(nx,0,1); y=clamp(ny,0,1);
@@ -67,13 +208,42 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
     const px=left+x*w*scale,py=top+y*h*scale;
     const dx=px-clamp(px,Math.min(36,W/3),W-Math.min(36,W/3));
     const dy=py-clamp(py,Math.min(36,H/3),H-Math.min(36,H/3));
-    if(mode==='trackpad'&&(dx||dy)){
+    if(mode==='trackpad'&&(dx||dy)&&(kind!=='drag'||px<0||px>W||py<0||py>H)){
       cx+=dx/(w*scale); cy+=dy/(h*scale);
       layout();
     }else position();
     if(kind)emit(kind);
+    if(kind==='drag'&&edgeFrame==null){
+      edgeTime=performance.now();
+      edgeFrame=requestAnimationFrame(panEdge);
+    }
+  }
+  function stopEdge(){
+    cancelAnimationFrame(edgeFrame);
+    edgeFrame=null;
+  }
+  // Keep the grabbed point under the finger (or relative cursor) while
+  // revealing more desktop, even when there are no further touchmove events.
+  function panEdge(now){
+    edgeFrame=null;
+    if(state!=='drag'||!enabled()||document.hidden)return;
+    const dt=clamp(now-edgeTime,1,40);
+    const advance=(pixel,view,span,offset)=>{
+      if(span<=view)return 0;
+      const margin=Math.min(36,view/4);
+      const pressure=clamp((pixel-clamp(pixel,margin,view-margin))/margin,-1,1);
+      return clamp(pressure*dt*.5,offset,span-view+offset)/span;
+    };
+    const dx=advance(left+x*w*scale,W,w*scale,left);
+    const dy=advance(top+y*h*scale,H,h*scale,top);
+    if(Math.abs(dx)+Math.abs(dy)<1e-9)return;
+    cx+=dx;cy+=dy;
+    layout();
+    move(x+dx,y+dy,'drag');
   }
   const fingers=new Map(), moved=new Set();
+  let surface=null;
+  const navigating=()=>!control||mode==='pan'||(mode==='trackpad'&&surface===root);
   let state,origin,last,timer,tapTimer,pending=false,started;
   function flushTap(){
     clearTimeout(tapTimer);
@@ -81,10 +251,15 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
     pending=false;
   }
   function reset(){
+    hideMap();surface=null;
+    pad?.classList.remove('active');
+    if(hint)hint.hidden=true;
+    stopEdge();
     clearLens();
     clearTimeout(timer);
     clearTimeout(tapTimer);
     pending=false;
+    if(state==='zoom')changed();
     if(state==='drag')emit('up');
     onReset?.();
     fingers.clear();
@@ -106,19 +281,18 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
       return;
     }
     state='tap';
-    if(!control||mode==='pan')return;
+    if(navigating())return;
     if(mode==='direct'){
       const nx=(origin.x-left)/(w*scale),ny=(origin.y-top)/(h*scale);
       if(nx<0||nx>1||ny<0||ny>1){state='outside';return}
       if(Math.hypot((nx-x)*w*scale,(ny-y)*h*scale)>20)flushTap();
-      move(nx,ny);
     }
     timer=setTimeout(()=>{
       if(state!=='tap'||!enabled())return;
       flushTap();
       state='drag';
-      navigator.vibrate?.(25);
-      move(x,y,'down');
+      if(mode==='direct')move((origin.x-left)/(w*scale),(origin.y-top)/(h*scale),'down');
+      else move(x,y,'down');
     },500);
   }
   function motion(force=false){
@@ -137,39 +311,50 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
       clearTimeout(timer);
       flushTap();
       if(state==='pair'&&stretch>distance&&origin.d>1)state='zoom';
-      else if(!control||mode==='pan')state='pan';
+      else if(navigating()||(mode==='direct'&&state==='pair'))state='pan';
       else state=state==='pair'?'scroll':'move';
     }
     if(state==='zoom'){
-      const anchorX=(last.x-left)/(w*scale),anchorY=(last.y-top)/(h*scale);
+      typing=null;
+      const relative=surface===pad;
+      const anchorX=relative?x:(last.x-left)/(w*scale),anchorY=relative?y:(last.y-top)/(h*scale);
       zoom=clamp(scale/ minimum*p.d/Math.max(last.d,1),1,Math.min(64,Math.max(8,2/minimum)));
-      cx=anchorX+(W/2-p.x)/(w*minimum*zoom);
-      cy=anchorY+(H/2-p.y)/(h*minimum*zoom);
+      cx=anchorX+(W/2-(relative?left+x*w*scale:p.x))/(w*minimum*zoom);
+      cy=anchorY+(H/2-(relative?top+y*h*scale:p.y))/(h*minimum*zoom);
       onReset?.();
       geometry=zoom===1?'fit':'free';
-      layout();
-      changed();
+      layout();showMap();
     }else if(state==='scroll'){
       send({kind:'scroll',x:Math.round(dx*2),y:Math.round(dy*2)});
     }else if(state==='pan'){
+      typing=null;
       cx-=dx/(w*scale); cy-=dy/(h*scale);
-      layout();
+      layout();showMap();
     }else{
       const speed=Math.hypot(dx,dy)/Math.max(8,p.time-last.time);
-      const gain=sensitivity*(.65+1.5*speed/(speed+1));
+      // Low-speed precision, 1:1 near 0.45 px/ms, capped fast swipes.
+      const gain=sensitivity*(.35+2.65*speed*speed/(speed*speed+.64));
       if(mode==='direct')move((p.x-left)/(w*scale),(p.y-top)/(h*scale),state);
       else move(x+dx*gain/(w*scale),y+dy*gain/(h*scale),state);
     }
     last=p;
   }
   function finish(){
+    stopEdge();
     clearTimeout(timer);
+    if(state==='zoom')changed();
     if(state==='drag')emit('up');
     else if(state==='pair'&&timer){state='ignore';return}
-    else if(control&&mode!=='pan'&&performance.now()-started<500){
+    else if(navigating()){
+      if(control&&mode==='trackpad'&&state==='tap'&&performance.now()-started<500){
+        clearTimeout(hintTimer);hint.hidden=false;
+        hintTimer=setTimeout(()=>hint.hidden=true,1400);
+      }
+    }else if(control&&mode!=='pan'&&performance.now()-started<500){
       if(state==='pair')emit('right');
       if(state==='tap'){
-        move(x,y);
+        if(mode==='direct')move((origin.x-left)/(w*scale),(origin.y-top)/(h*scale));
+        else move(x,y);
         if(pending){
           clearTimeout(tapTimer);
           pending=false;
@@ -183,21 +368,35 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
     state='ignore';
   }
   function touch(e){
+    if(nav.contains(e.target))return;
     e.preventDefault();
     e.stopImmediatePropagation();
+    const onPad=e.currentTarget===pad;
+    if(onPad&&(mode!=='trackpad'||pad.hidden))return;
+    if(navDrag)return;
+    if(fingers.size&&surface!==e.currentTarget)return;
+    if(e.type==='touchstart'){
+      if(surface!==e.currentTarget){clearTimeout(tapTimer);pending=false}
+      surface=e.currentTarget;
+      if(hint)hint.hidden=true;
+    }
     if(e.type==='touchcancel'||!enabled()||!w||!h){reset();return}
-    const box=root.getBoundingClientRect();
+    const box=e.currentTarget.getBoundingClientRect();
     let dirty=false;
     for(const t of e.changedTouches){
       const id=t.identifier;
       if(e.type==='touchend'){
         if(fingers.delete(id)&&state!=='ignore')finish();
       }else if(e.type==='touchstart'||fingers.has(id)){
+        if(onPad&&(t.clientX<box.left||t.clientX>=box.right||t.clientY<box.top||t.clientY>=box.bottom)){
+          reset();return;
+        }
         if(e.type==='touchmove')moved.add(id);
         fingers.set(id,{x:t.clientX-box.left,y:t.clientY-box.top});
         dirty=true;
       }
     }
+    if(onPad)pad.classList.toggle('active',fingers.size>0);
     if(!dirty)return;
     // A contact predating pause must not turn its new partner into a tap.
     if(e.touches.length>fingers.size){reset();return}
@@ -206,17 +405,36 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
       if(!state||fingers.size===1||state==='tap'||state==='move'||state==='pan'||state==='outside'||e.changedTouches.length===2)begin();
     }else if(state&&state!=='ignore'&&state!=='outside')motion();
   }
-  for(const type of ['touchstart','touchmove','touchend','touchcancel'])
+  for(const type of ['touchstart','touchmove','touchend','touchcancel']){
     root.addEventListener(type,touch,{capture:true,passive:false});
-  root.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse'){reset();cursor.hidden=true}},true);
+    pad?.addEventListener(type,touch,{capture:true,passive:false});
+  }
+  root.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse'&&!nav.contains(e.target)){reset();cursor.hidden=true}},true);
   root.addEventListener('contextmenu',e=>e.preventDefault());
   window.addEventListener('blur',reset);
   document.addEventListener('visibilitychange',reset);
-  new ResizeObserver(()=>{reset();layout()}).observe(root);
+  new ResizeObserver(()=>{reset();layout();showMap()}).observe(root);
   layout();
   return window.desktopControls={
+    live(){showing=true;syncPad();layout();showMap()},
+    showMap,get zoomed(){return magnify||overflow()},
+    stop(){showing=false;reset();syncPad();clearTimeout(hintTimer)},
     snapshot(){
-      return [geometry,...[zoom,cx,cy,x,y].map(v=>Math.round(v*1e6)),mode,Math.round(sensitivity*10)];
+      const base=typing||{geometry,zoom,cx,cy};
+      return [base.geometry,...[base.zoom,base.cx,base.cy,x,y].map(v=>Math.round(v*1e6)),mode,Math.round(sensitivity*10)];
+    },
+    typing(active){
+      if(!!typing===active)return;
+      reset();
+      if(active){
+        if(!scale)return;
+        typing={geometry,zoom,cx,cy,scale};
+        geometry='free';cx=x;cy=y;
+      }else{
+        ({geometry,zoom,cx,cy}=typing);
+        typing=null;
+      }
+      layout();
     },
     restore(value){
       if(!Array.isArray(value)||value.length!==8)return false;
@@ -225,10 +443,10 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
          ![z,u,v,a,b,speed].every(Number.isInteger)||z<1e6||z>64e6||(view!=='free'&&z!==1e6)||
          [u,v,a,b].some(n=>n<0||n>1e6)||speed<5||speed>30)return false;
       reset();
-      geometry=view;zoom=z/1e6;cx=u/1e6;cy=v/1e6;x=a/1e6;y=b/1e6;
-      mode=input;sensitivity=speed/10;
+      typing=null;geometry=view;zoom=z/1e6;cx=u/1e6;cy=v/1e6;x=a/1e6;y=b/1e6;
+      mode=input;sensitivity=speed/10;syncPad();
       cursor.hidden=!control;
-      layout();changed();
+      layout();changed();showMap();
       return true;
     },
     toggleLens(){
@@ -238,6 +456,7 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
         cursor.hidden=false;
         position();
       }else clearLens();
+      changed();
       return magnify;
     },
     get pointer(){return {x,y}},
@@ -245,14 +464,14 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
     get geometry(){return geometry},get sensitivity(){return sensitivity},
     setMode(value){
       if(!['trackpad','direct','pan'].includes(value))return;
-      reset();mode=value;changed();
+      reset();mode=value;syncPad();layout();changed();
     },
     setSensitivity(value){
       if(Number.isFinite(value)){sensitivity=clamp(value,.5,3);changed()}
     },
     setGeometry(value){
       if(!['original','fit'].includes(value))return;
-      reset();geometry=value;zoom=1;layout();changed();
+      reset();typing=null;geometry=value;zoom=1;layout();changed();showMap();
     },
     click(kind){
       if(control&&enabled()&&['click','right','double'].includes(kind)){reset();move(x,y,kind)}
@@ -261,29 +480,429 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
 };
 
 // Both embedded transports keep their own IME editor and packet encoding.
-window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,clear,exit,pan,clipboard,requestDisplays}){
+function installWindowTools(quick,sendWindow,shortcut,enabled,pinned=false){
+  if(!sendWindow&&!shortcut)return null;
+  const box=document.createElement('div');
+  box.className='group windowBox';
+  box.innerHTML='<div class="windowCaption" role="status"></div><div class="windowRow"></div>';
+  quick.after(box);
+  const caption=box.firstChild;
+  function action(id,title,symbol,color){
+    const b=document.createElement('button');
+    b.id=pinned?'bar'+id.slice(6):id;b.textContent=title;b.dataset.symbol=symbol;b.style.setProperty('--dot',color);
+    box.lastChild.append(b);return b;
+  }
+  const close=action('windowClose','长按关闭','×','#ff8984');
+  const mini=action('windowMin','最小化','−','#ffcf67');
+  const max=action('windowMax','最大化','+','#78e3ab');
+  let press,timeout,waiting=false;
+  const explain={
+    normal:'当前窗口',maximized:'已最大化',restored:'已还原',closed:'已请求关闭窗口',minimized:'已最小化',
+    fullscreen:'当前窗口 · 全屏',fullscreenUnsupported:'此窗口无法自动退出全屏，请先在 Mac 退出全屏',
+    busy:'正在退出全屏，请稍候',unavailable:'当前屏幕没有可操作的前台窗口',
+    unsupported:'当前窗口不支持此操作',cancelled:'窗口已变化或未就绪，已取消操作'
+  };
+  function cancelPress(){
+    clearTimeout(press?.timer);press=null;close.classList.remove('holding');max.classList.remove('holding');
+  }
+  function cancel(){
+    cancelPress();clearTimeout(timeout);waiting=false;
+  }
+  function request(kind){
+    if(!enabled()||waiting)return;
+    if(!sendWindow){
+      if(kind==='close'||kind==='minimize')shortcut(['Cmd'],kind==='close'?'W':'M');
+      return;
+    }
+    clearTimeout(timeout);
+    if(!sendWindow(kind)){caption.textContent='连接忙，请稍后重试';return}
+    waiting=kind!=='status';
+    if(waiting&&max.dataset.fullscreen==='true')caption.textContent='正在退出全屏…';
+    else if(kind==='fullscreen')caption.textContent='正在进入全屏…';
+    timeout=setTimeout(()=>{
+      waiting=false;
+      caption.textContent='Mac 未响应，请检查桌面端版本';
+    },3500);
+  }
+  function result(value){
+    if(!enabled()||value==='armed'||!Object.hasOwn(explain,value))return;
+    if(value==='busy'){caption.textContent=explain.busy;return}
+    clearTimeout(timeout);
+    waiting=false;
+    caption.textContent=explain[value];
+    if(['cancelled','unsupported'].includes(value))return;
+    const fullscreen=value==='fullscreen'||value==='fullscreenUnsupported';
+    const restore=fullscreen||value==='maximized';
+    max.dataset.fullscreen=String(fullscreen);
+    max.textContent=restore?'还原':'最大化';
+    max.dataset.symbol=restore?'↙':'+';
+    max.setAttribute('aria-label',max.textContent+'，长按'+(fullscreen?'退出':'进入')+'全屏');
+    if(!pinned&&['normal','restored','maximized','fullscreen'].includes(value))
+      caption.textContent+=' · 长按绿键'+(fullscreen?'退出':'进入')+'全屏';
+  }
+  function bindHold(button,arm,kind){
+    button.oncontextmenu=e=>e.preventDefault();
+    button.onpointerdown=e=>{
+      if(!e.isPrimary||e.button!==0||!enabled()||waiting)return;
+      cancelPress();
+      button.setPointerCapture(e.pointerId);
+      if(sendWindow&&!sendWindow(arm))return;
+      button.classList.add('holding');
+      press={button,id:e.pointerId,x:e.clientX,y:e.clientY,timer:setTimeout(()=>{
+        cancelPress();
+        if(enabled()){request(kind);window.DesktopPreferences?.haptic?.(1)}
+      },750)};
+    };
+    button.onpointermove=e=>{
+      if(press?.id===e.pointerId&&Math.hypot(e.clientX-press.x,e.clientY-press.y)>12)cancelPress();
+    };
+    button.onpointerup=e=>{
+      if(press?.id!==e.pointerId||press.button!==button)return;
+      cancelPress();
+      if(button===max)request('maximize');
+    };
+    button.onlostpointercapture=button.onpointercancel=e=>{
+      if(press?.id===e.pointerId)cancelPress();
+    };
+  }
+  bindHold(close,'arm','close');
+  if(sendWindow)bindHold(max,'armFull','fullscreen');
+  window.addEventListener('blur',cancelPress);
+  document.addEventListener('visibilitychange',cancelPress);
+  mini.onclick=()=>request('minimize');
+  // Pointer releases are handled above. Only non-pointer activation uses click.
+  max.onclick=e=>{if(e.detail===0&&!e.pointerType)request('maximize')};
+  max.disabled=!sendWindow;
+  if(!sendWindow&&pinned)close.textContent='长按 ⌘W';
+  function refresh(){
+    cancel();
+    if(!sendWindow){
+      caption.textContent='兼容模式 · ⌘W 可能关闭标签页，最大化需低延迟连接';
+      return;
+    }
+    caption.textContent='当前窗口';
+    request('status');
+  }
+  return {refresh,cancel,result,box};
+}
+
+// The touch surface and the buttons are siblings. A drag never changes its event target.
+function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorate,menu,session,prefs,guide}){
+  const pad=document.getElementById('trackpad');
+  if(!pad||!shortcut)return null;
+  const style=document.createElement('style');
+  style.textContent=`
+    #controlZone{display:flex;flex-direction:column;gap:8px;flex:0 0 53%;min-height:0;min-width:0;
+      margin:0 10px max(10px,env(safe-area-inset-bottom));max-height:520px}
+    #controlZone[hidden],#controlZone [hidden],#trayEditor[hidden]{display:none!important}
+    #controlZone #trackpad{flex:1 1 0;max-width:none;max-height:none;margin:0;min-height:0;min-width:0}
+    #controlZone button{flex:1;min-width:0;min-height:46px;display:flex;justify-content:center;align-items:center;
+      gap:6px;white-space:normal;font:500 13px/1.2 system-ui;border:1px solid #34475f;background:#19273a;
+      padding:4px 1px;color:#ebf4ff;border-radius:13px;touch-action:none;user-select:none;-webkit-user-select:none}
+    #controlZone button:active,#controlZone [aria-pressed=true]{background:#214940;border-color:#74ddc4;color:#94f6d6}
+    #controlZone button:disabled{opacity:.52}
+    #controlZone .windowCaption{display:none}
+    #controlZone .windowRow,#padShortcuts,#directMouse{display:flex;gap:7px;flex:none}
+    #controlZone .windowRow button{position:relative;min-height:50px}
+    #controlZone .windowRow button:before{content:attr(data-symbol);background:var(--dot);color:#162334;
+      border-radius:50%;width:20px;height:20px;flex:none;font:600 15px/20px system-ui}
+    #barClose.holding:after,#barMax.holding:after{content:'';position:absolute;left:5px;bottom:3px;height:3px;background:var(--dot);
+      width:calc(100% - 10px);transform-origin:left;animation:windowHold .75s linear}
+    #directLeft:before{transform:scaleX(-1)}
+    #padShortcuts button:before,#directMouse button:before{content:"";background:#8fe3cd;width:19px;height:19px;flex:none;
+      -webkit-mask:var(--glyph) center/contain no-repeat}
+    #controlZone.direct{flex:0 0 auto;margin-top:8px}
+    #trayEditor{padding:8px 12px;background:#142235}
+    #tools #trayEditor label{padding:0 2px;min-height:45px;gap:12px}
+    #tools #trayEditor input{width:20px;height:20px;flex:none;accent-color:#84e6c5}
+    #trayEditor .sortRow{display:flex;align-items:center;border-top:1px solid #ffffff10}
+    #trayEditor .sortRow label{flex:1}
+    #trayEditor .grip{touch-action:none;color:#98b4cc;font-size:20px}
+    #trayEditor .moving{background:#244438}
+    #trayEditor .target{box-shadow:inset 0 2px #8fe3cd}
+    #trayEditor small{padding:4px 0 8px}
+    @media(orientation:landscape){
+      #controlZone{flex:0 0 clamp(196px,30%,360px);max-height:none;margin:7px max(8px,env(safe-area-inset-right)) 7px 0;gap:6px}
+      #controlZone.direct{width:70px;align-self:center;margin:0 8px 0 10px}
+      #controlZone.direct .windowRow,#directMouse{flex-direction:column;gap:5px}
+      #controlZone .windowRow,#padShortcuts{gap:5px}
+      #controlZone .windowRow button,#padShortcuts button{flex-direction:column;font-size:12px;gap:3px;min-height:50px}
+      #controlZone.direct .windowRow button,#directMouse button{min-height:clamp(46px,16vh,68px)}
+      #controlZone .padHelp{display:none}
+    }
+    @media(max-width:340px){
+      #controlZone .windowRow button,#padShortcuts button{flex-direction:column;font-size:12px;gap:3px}
+      #controlZone .padHelp{display:none}
+    }
+    @media(max-height:555px) and (orientation:portrait){#controlZone{flex-basis:57%}#controlZone .padHelp{display:none}}
+    @media(max-height:285px) and (orientation:landscape){
+      #controlZone.direct{width:auto;flex-direction:row;align-items:center}
+      #controlZone.direct .windowRow button,#directMouse button{width:60px;min-height:44px;font-size:12px}
+      #controlZone:not(.direct){display:grid;grid-template-columns:1fr 52px;grid-template-rows:auto 1fr;flex-basis:clamp(222px,38%,340px)}
+      #padShortcuts{grid-column:1;grid-row:1}
+      #controlZone #trackpad{grid-column:1;grid-row:2}
+      #controlZone .windowBox{grid-column:2;grid-row:1/3}
+      #controlZone .windowRow{height:100%;flex-direction:column}
+      #controlZone .windowRow button,#padShortcuts button{min-height:44px;font-size:11px;padding:0}
+      #controlZone .windowRow button:before,#padShortcuts button:before{width:16px;height:16px;line-height:16px}
+      #controlZone #trackpad svg{display:none}
+      #controlZone:not(.direct):has(.windowBox[hidden]){grid-template-columns:1fr 0}
+    }
+  `;
+  document.head.append(style);
+  const create=(parent,tag,id,text)=>{
+    const node=document.createElement(tag);
+    if(id)node.id=id;
+    if(text)node.textContent=text;
+    parent.append(node);
+    return node;
+  };
+  const zone=document.createElement('div');zone.id='controlZone';zone.hidden=true;
+  pad.before(zone);
+  const bar=create(zone,'div','padShortcuts');
+  zone.append(pad);
+  const allowed=()=>enabled()&&!zone.hidden&&menu.hidden&&guide.hidden&&!document.hidden;
+  const mouse=create(zone,'div','directMouse');
+  for(const [id,label,kind] of [['directLeft','左键','click'],['directRight','右键','right']]){
+    const key=decorate(create(mouse,'button',id,label),'mouse');
+    key.onclick=()=>{
+      if(allowed()&&!mouse.hidden&&controls.mode==='direct'&&!controls.active)controls.click(kind);
+    };
+    key.oncontextmenu=e=>e.preventDefault();
+  }
+  const windows=installWindowTools(mouse,windowAction,shortcut,()=>allowed()&&!windows.box.hidden,true);
+  const keys='ksop',names={k:'键盘',s:'切换',o:'总览',p:'遮罩'};
+  const icons={k:'keyboard',s:'switchApp',o:'overview',p:'curtain'};
+  const actions={k:()=>keyboard.click(),s:()=>shortcut(['Cmd'],'Tab'),o:()=>shortcut(['Ctrl'],'Up'),
+    p:()=>document.getElementById('curtainToggle')?.click()};
+  const buttons={};
+  for(const id of keys){
+    const b=buttons[id]=decorate(create(bar,'button','pad-'+id,names[id]),icons[id]);
+    b.onclick=()=>{
+      if(!allowed())return;
+      controls.reset();actions[id]();
+    };
+    b.oncontextmenu=e=>e.preventDefault();
+  }
+  const editor=create(session,'div','trayEditor');
+  editor.style.order=9;editor.hidden=true;
+  const setup=decorate(create(session,'button','traySetup','自定义快捷栏'),'customize');
+  setup.style.order=8;
+  setup.onclick=()=>{
+    editor.hidden=!editor.hidden;
+    setup.setAttribute('aria-expanded',String(!editor.hidden));
+    if(!editor.hidden)editor.scrollIntoView({block:'nearest'});
+  };
+  const landscape=matchMedia('(orientation: landscape)');
+  let order,visible,groups,live=false;
+  const local=[null,null];
+  function sync(){
+    const track=controls.mode==='trackpad';
+    const hasActions=[...order].some(id=>!buttons[id].hidden);
+    const compact=!document.getElementById('keyDock').hidden;
+    bar.hidden=!track||!groups[0]||!hasActions||compact;
+    mouse.hidden=controls.mode!=='direct'||compact;
+    windows.box.hidden=!groups[1]||compact;
+    zone.classList.toggle('direct',!track);
+    zone.hidden=!live||(!track&&mouse.hidden&&windows.box.hidden);
+  }
+  function save(){
+    const value=order.join('')+':'+visible.map(Number).join('')+':'+groups.map(Number).join('');
+    local[+landscape.matches]=value;prefs?.saveTray?.(landscape.matches,value);
+  }
+  function apply(){
+    for(const id of order){
+      const b=buttons[id];bar.append(b);
+      b.hidden=!visible[keys.indexOf(id)]||(!windowAction&&id==='p');
+    }
+    sync();
+  }
+  function check(parent,text,list,index){
+    const l=create(parent,'label'),c=create(l,'input');
+    c.type='checkbox';c.checked=list[index];l.append(document.createTextNode(text));
+    c.onchange=()=>{list[index]=c.checked;save();apply()};
+  }
+  function configure(){
+    editor.replaceChildren();
+    create(editor,'small','', (landscape.matches?'横屏':'竖屏')+'布局 · 按住右侧手柄拖动排序');
+    ['常用快捷键','窗口控制'].forEach((name,i)=>check(editor,name,groups,i));
+    for(const id of order){
+      const row=create(editor,'div');row.className='sortRow';row.dataset.id=id;
+      check(row,names[id],visible,keys.indexOf(id));
+      const grip=create(row,'button','','☰');grip.className='grip';
+      grip.setAttribute('aria-label','拖动排序，点按上移'+names[id]);
+      let target,moved=false;
+      const reorder=to=>{
+        const from=order.indexOf(id);
+        if(to<0||to===from)return;
+        order.splice(from,1);order.splice(to,0,id);
+        save();apply();configure();
+      };
+      grip.onpointerdown=e=>{
+        if(!e.isPrimary)return;
+        grip.setPointerCapture(e.pointerId);target=null;moved=false;row.classList.add('moving');
+      };
+      grip.onpointermove=e=>{
+        if(!grip.hasPointerCapture(e.pointerId))return;
+        const over=document.elementFromPoint(e.clientX,e.clientY)?.closest('.sortRow');
+        target?.classList.remove('target');target=over;
+        if(over&&over!==row){moved=true;over.classList.add('target')}
+      };
+      grip.onpointercancel=()=>{row.classList.remove('moving');target?.classList.remove('target');moved=true};
+      grip.onpointerup=()=>{
+        row.classList.remove('moving');target?.classList.remove('target');
+        if(moved&&target)reorder(order.indexOf(target.dataset.id));
+      };
+      grip.onclick=()=>{if(!moved)reorder((order.indexOf(id)+3)%4)};
+    }
+  }
+  function load(){
+    const raw=local[+landscape.matches]||prefs?.tray?.(landscape.matches)||'ksop:1111:11';
+    const [ids,flags,rows]=raw.split(':');
+    order=[...ids];visible=[...flags].map(Number);groups=[Number(rows[0]),Number(rows.at(-1))];
+    configure();apply();
+  }
+  function curtain(state,blocked){
+    const b=buttons.p;
+    b.disabled=blocked||state==='unknown'||state==='pending';
+    b.setAttribute('aria-pressed',String(state==='on'));
+    b.textContent=state==='on'?'已遮挡':state==='pending'?'确认中':'遮罩';
+    b.setAttribute('aria-label',blocked?'遮罩需在 Mac 授权':'隐私遮罩 · '+b.textContent);
+  }
+  curtain('unknown',true);load();
+  landscape.addEventListener('change',()=>{controls.reset();windows.cancel();load()});
+  window.addEventListener('desktopchange',sync);
+  new MutationObserver(sync).observe(document.getElementById('keyDock'),{attributes:true,attributeFilter:['hidden']});
+  return {
+    live(){live=true;sync()},
+    stop(){live=false;windows.cancel();sync()},
+    cancel:()=>{windows.cancel();controls.reset()},
+    curtain,
+    result:windows.result,
+    refresh(){if(allowed()&&!windows.box.hidden)windows.refresh()}
+  };
+}
+
+window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,clear,exit,pan,clipboard,requestDisplays,windowAction}){
   const get=id=>document.getElementById(id);
   const header=document.querySelector('header'), footer=document.querySelector('footer');
   const input=editor.querySelector('input');
   let [seen,right,height,direct,speed]=(window.DesktopPreferences?.load()||'0,1,62,0,10').split(',').map(Number);
-  const save=()=>window.DesktopPreferences?.save([seen,right,height,direct,speed].join(','));
+  const prefs=window.DesktopPreferences;
+  const save=()=>prefs?.save([seen,right,height,direct,speed].join(','));
+  const stored=prefs?.loadMachine?.()||'';
+  const [view,z,mode]=stored.split(',');
+  const restored=stored&&controls.restore([view,Number(z),500000,500000,500000,500000,
+    mode==='pan'&&!pan?'trackpad':mode,speed]);
+  // Never write temporary IME geometry or cursor coordinates to disk.
+  let saved=stored;
+  function remember(){
+    const [geometry,zoom,,,,,inputMode]=controls.snapshot();
+    const next=[geometry,zoom,inputMode].join(',');
+    if(next!==saved){
+      prefs?.saveMachine?.(next);
+      saved=next;
+    }
+  }
   const style=document.createElement('style');
   style.textContent=`
-    #launcher,#tools,#guide,#keyDock{position:fixed;z-index:5;background:#122034f7;color:#edf5ff;
-      border:1px solid #475b73;box-shadow:0 3px 16px #0006}
-    #launcher{height:48px;width:48px;padding:0;border-radius:50%;touch-action:none;font-size:23px;color:#91e2cc}
-    #tools,#guide{width:min(310px,96vw);padding:12px;border-radius:18px;max-height:94dvh;overflow:auto}
-    #tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
-    #tools button,#keyDock button{min-width:48px;padding:9px;min-height:48px}
-    #tools #details{margin:0}
-    #tools #exit,#tools #end{grid-column:1/-1}
-    #tools label,#tools small{grid-column:1/-1;display:flex;align-items:center;gap:10px;margin:5px}
-    #tools input{min-width:0;width:0;flex:1;padding:0;outline:none;accent-color:#8bdfcb}
+    #launcher,#tools,#guide,#keyDock{position:fixed;z-index:5;background:#111c2c;color:#edf5ff;
+      border:1px solid #364558;box-shadow:0 8px 32px #0005}
+    #launcher{height:48px;width:48px;padding:0;border-radius:50%;touch-action:none;font-size:23px;color:#88e5c8}
+    #toolShade{position:fixed;inset:0;z-index:4;background:#02091166;touch-action:none}
+    #tools{--mint:#80e5c3;--tile:#1e2c40;--soft:#aac0d9;position:fixed;bottom:0;left:50%;transform:translateX(-50%);
+      width:min(100%,456px);max-height:94vh;max-height:94dvh;display:flex;flex-direction:column;
+      border-radius:24px 24px 0 0;padding:0 16px max(12px,env(safe-area-inset-bottom));font:14px/1.35 system-ui}
+    #tools [hidden],#toolShade[hidden],#tools[hidden]{display:none!important}
+    #tools button{min-width:44px;min-height:46px;padding:8px}
+    #keyDock button{min-width:48px;min-height:48px;padding:9px}
+    #tools button{white-space:normal;color:inherit;font:inherit;background:transparent;border:0;touch-action:manipulation}
+    #tools button:active{filter:brightness(1.3);background-color:#ffffff12}
+    #tools button:disabled{color:#96a9be}
+    #tools .toolHead{display:flex;align-items:center;gap:6px;min-height:62px;flex:none}
+    #tools .toolHead strong{font-size:18px;letter-spacing:.5px}
+    #tools .toolHead span{color:var(--mint);font-weight:500;background:#1a393a;border-radius:20px;padding:4px 10px;font-size:12px}
+    #tools .toolHead #launcher{position:static;margin-left:auto;border:none;box-shadow:none;color:#c9d5e6;font:24px/1 system-ui}
+    #toolBody{overflow:auto;overscroll-behavior:contain;min-height:0;scrollbar-width:thin;scrollbar-color:#566b87 transparent}
+    #tools .quick{display:flex;gap:8px;margin-bottom:12px}
+    #tools .quick button{flex:1;min-width:0;min-height:68px;display:flex;align-items:center;justify-content:center;
+      flex-direction:column;gap:5px;background:var(--tile);font-size:13px;border-radius:14px;padding:7px 1px}
+    #tools [data-icon]:before{content:"";width:21px;height:21px;flex:none;background:var(--soft);-webkit-mask:var(--glyph) center/contain no-repeat}
+    #tools .quick button:before{background:var(--mint);width:23px;height:23px}
+    #tools button[aria-pressed=true],#tools .selected{background:#1f4946;color:var(--mint)}
+    #tools .group{border-radius:16px;background:#19273a;overflow:hidden;margin-bottom:12px}
+    #tools .group:empty,#displayChoices:empty{display:none}
+    #tools .modes{display:flex;gap:4px;padding:4px;background:#0a1321;border-radius:12px;margin:10px 10px 0}
+    #tools .modes button{flex:1;border-radius:9px;min-height:46px;color:var(--soft)}
+    #tools .modes button[aria-pressed=true]{color:#102922;background:var(--mint);font-weight:600}
+    #tools label{display:flex;align-items:center;gap:12px;min-height:52px;padding:0 14px;color:var(--soft);font-size:13px}
+    #tools input{min-width:0;width:0;flex:1;padding:0;height:40px;outline:none;accent-color:var(--mint)}
+    #tools output{font-variant-numeric:tabular-nums;color:#e7effb}
+    #tools .toolList{display:flex;flex-direction:column}
+    #tools .toolList>button,#tools #details{padding:10px 14px;display:flex;align-items:center;gap:12px;text-align:left;
+      min-height:48px;border-radius:0;line-height:1.4;font-size:14px;margin:0}
+    #tools .toolList>button:not(:first-child){border-top:1px solid #ffffff0c}
+    #tools .toolList>button:after{content:"›";font-size:19px;line-height:1;margin-left:auto;color:#859bb5}
+    #tools .toolList>button[data-value]:after{content:attr(data-value);font-size:13px;line-height:1.4;text-align:right;color:var(--mint);max-width:52%;overflow-wrap:anywhere}
+    #tools #curtainToggle:disabled:after{color:#c6cedd}
+    #tools #displayChoices{padding:6px 10px;color:var(--soft);text-align:center}
+    #tools #displayChoices button{padding:9px 12px;margin:2px;background:#283c52}
+    #tools #displayChoices button:disabled{color:var(--mint)}
+    #tools .toolFoot{display:flex;gap:10px;flex:none;align-items:center}
+    #tools .toolFoot button{flex:1;display:flex;align-items:center;justify-content:center;gap:8px;border-radius:13px}
+    #tools #exit,#tools #end{background:#422730;color:#ffb8bc;font-weight:600}
+    #tools .toolHead strong,#tools .toolHead span{overflow-wrap:anywhere}
+    #tools .toolHead #launcher{flex:none}
+    #tools .toolFoot{padding-top:5px;border-top:1px solid #ffffff0b}
+    @media(max-width:330px){
+      #tools .quick{gap:5px}
+      #tools .quick button{font-size:12px}
+      #tools .toolHead strong{font-size:16px}
+      #tools .toolHead span{padding:4px 6px}
+    }
+    @media(max-height:300px){
+      #tools .toolHead{min-height:44px}
+      #tools .quick button{min-height:52px;gap:2px}
+      #tools .toolFoot{padding:0}
+    }
+    #tools #exit:before,#tools #end:before{background:currentColor;width:18px;height:18px}
+    #tools small{display:block;color:var(--soft);font-size:12px;line-height:1.5;margin:0;padding:0 5px 10px}
+    #tools #stats{display:none}
+    #tools .windowBox{padding:9px 10px 7px}
+    #tools .windowCaption{font-size:12px;color:var(--soft);margin-left:4px;line-height:1.5}
+    #tools .windowRow{display:flex;align-items:center}
+    #tools .windowRow button{position:relative;font-size:13px;display:flex;align-items:center;justify-content:center;
+      gap:6px;padding:0 2px;min-width:0;flex:1;min-height:48px;border-radius:0;touch-action:none;user-select:none}
+    #tools .windowRow button+button{border-left:1px solid #324153}
+    #tools .windowRow button:before{content:attr(data-symbol);font:600 15px/20px system-ui;flex:none;
+      width:20px;height:20px;color:#132031;border-radius:50%;background:var(--dot)}
+    #tools .windowRow button:disabled{opacity:.55}
+    #windowClose.holding:after,#windowMax.holding:after{content:'';position:absolute;left:4px;bottom:0;height:3px;background:var(--dot);
+      width:calc(100% - 8px);transform-origin:left;animation:windowHold .75s linear}
+    @keyframes windowHold{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+    #tools.windowsOnly .quick,#tools.windowsOnly .gestures,#tools.windowsOnly .toolList,
+    #tools.windowsOnly .toolFoot,#tools.windowsOnly small,#tools.windowsOnly .toolHead span{display:none}
+    #tools.windowsOnly{width:min(350px,96vw);border-radius:20px;bottom:8px;padding:0 12px}
+    #tools.windowsOnly .toolHead{min-height:48px}
+    #tools.windowsOnly .windowBox{margin-bottom:10px}
+    @media(max-width:350px){#tools .windowRow button{font-size:12px;gap:3px}#tools .windowBox{padding-inline:4px}}
+    #guide{width:min(310px,96vw);border-radius:18px;max-height:94dvh;overflow:auto}
+    @media(orientation:landscape) and (min-width:500px){
+      #tools{width:min(368px,65vw);left:auto;right:0;transform:none;max-height:100vh;max-height:100dvh;
+        border-radius:20px 0 0 20px;padding:0 14px 8px}
+      #tools[data-side=left]{left:0;right:auto;border-radius:0 20px 20px 0}
+      #tools .toolHead{min-height:50px}
+    }
+    #tools.editing{inset:6px auto auto 6px;transform:none;width:auto;padding:0;border-radius:14px}
+    #tools.editing[data-side=right]{right:6px;left:auto}
+    #tools.editing .toolHead{min-height:0}
+    #tools.editing :is(#toolBody,.toolFoot,strong,span){display:none}
     #guide{top:50%;left:50%;transform:translate(-50%,-50%);line-height:1.75;padding:18px}
     #guide b{display:block;color:#94e9d3;font-size:17px;margin-bottom:6px}
     #dismiss{display:block;width:100%;margin-top:12px;background:#98dfd0;color:#102339}
     #keyDock{position:relative;flex:none;max-height:75dvh;overflow:auto}
-    #keyDock form,#keyDock #typing{padding:4px;gap:4px}
+    #keyDock form,#keyDock #typing{position:absolute;inset:0 auto auto 0;padding:0;width:1px;height:1px;overflow:hidden;pointer-events:none}
+    #keyDock input{opacity:0;padding:0;width:1px;height:1px}
     #keyStrip{display:flex;overflow-x:auto;gap:4px;padding:4px;scrollbar-width:none}
     #keyStrip button[aria-pressed=true]{color:#07211d;background:#94e9d3}
     #keyStrip [data-locked=true]::after{content:' •'}
@@ -302,8 +921,8 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   launcher.textContent='☰';
   launcher.setAttribute('aria-label','桌面工具');
   guide.innerHTML='<b>远程桌面手势</b>'+(control?
-    '单指滑动移光标，轻点点击，长按拖动。<br>双指轻点右键，上下滑动滚动，捏合缩放。<br>点 ☰ 切换触控模式，拖动 ☰ 换边。<br>修饰键轻点一次生效，双击锁定，再点解锁。':
-    '当前仅查看。单指平移，双指捏合缩放。点 ☰ 切换画面大小，拖动 ☰ 可换边。')+
+    '触摸板上单指移动鼠标，双指滚动。<br>在画面上捏合缩放，放大后单指平移。<br>直接触摸模式请用双指平移。<br>点按小地图跳转，拖动方框调整视口。':
+    '当前仅查看。单指平移，双指捏合缩放。放大后可点按小地图跳转或拖动方框。')+
     '<button id="dismiss">知道了</button>';
   get('dismiss').onclick=()=>{seen=1;save();guide.hidden=true};
   const details=get('details'),keyboard=get('keyboard');
@@ -311,48 +930,129 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     const b=document.createElement('button');
     b.textContent=title;b.onclick=action;parent.append(b);return b;
   };
-  function collapse(){menu.hidden=guide.hidden=true}
+  const paths={
+    customize:'M3 4h7v7H3z M14 4h7v7h-7z M3 15h7v6H3z M14 18h7m-3.5-3.5v7',
+    switchApp:'M4 7h16l-4-4M20 17H4l4 4M20 7l-4 4M4 17l4-4',
+    overview:'M3 4h8v8H3z M14 4h7v5h-7z M3 15h8v5H3z M14 12h7v8h-7z',
+    keyboard:'M3 5h18v14H3z M6 9h.1m3 0h.1m3 0h.1m3 0h.1m3 0h.1 M6 12h.1m3 0h.1m3 0h.1m3 0h.1m3 0h.1 M8 15h8',
+    mouse:'M5 10a7 7 0 0 1 14 0v4a7 7 0 0 1-14 0z M12 3v7H5m7 0h7 M15 7l1-1',
+    lens:'M17 10a7 7 0 1 0-14 0 7 7 0 1 0 14 0 M15 15l6 6 M7 10h6m-3-3v6',
+    fit:'M4 9V4h5 M15 4h5v5 M20 15v5h-5 M9 20H4v-5 M9 9h6v6H9z',
+    display:'M3 4h18v13H3z M12 17v3m-4 0h8',
+    quality:'M3 6h10m4 0h4 M3 12h3m4 0h11 M3 18h10m4 0h4 M13 4h4v4h-4z M6 10h4v4H6z M13 16h4v4h-4z',
+    audio:'M3 9h4l5-5v16l-5-5H3z M16 8q4 4 0 8 M19 5q6 7 0 14',
+    clip:'M9 5H5v16h14V5h-4 M9 3h6v4H9z M9 12h6m-6 4h4',
+    curtain:'M12 2l8 3v6q0 7-8 11-8-4-8-11V5z M9 12l2 2 4-5',
+    info:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 11v5m0-9v.3',
+    stats:'M3 19h18 M6 15v-4m6 4V5m6 10V8',
+    help:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M9 9a3 3 0 1 1 4 3q-1 .5-1 1.5 M12 17v.1',
+    exit:'M12 3v9 M6 6a9 9 0 1 0 12 0'
+  };
+  function decorate(el,icon){
+    const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="'+paths[icon]+'"/></svg>';
+    el.dataset.icon=icon;
+    el.style.setProperty('--glyph','url("data:image/svg+xml,'+encodeURIComponent(svg)+'")');
+    return el;
+  }
+  const shade=make('div','toolShade');
+  document.body.insertBefore(shade,menu);
+  menu.setAttribute('aria-label','桌面控制面板');
+  menu.innerHTML='<div class="toolHead"><strong>桌面控制</strong><span></span></div>'+
+    '<div id="toolBody"><div class="quick"></div><div class="group gestures"><div class="modes"></div></div>'+
+    '<div class="group toolList media"></div><div class="group toolList session"></div></div><div class="toolFoot"></div>';
+  const head=menu.querySelector('.toolHead'), body=get('toolBody'), quick=menu.querySelector('.quick');
+  const gestures=menu.querySelector('.gestures'), modes=menu.querySelector('.modes'), foot=menu.querySelector('.toolFoot');
+  const media=menu.querySelector('.media'),session=menu.querySelector('.session');
+  head.querySelector('span').textContent=(pan?'兼容':'低延迟')+' · '+(control?'控制':'仅查看');
+  gestures.hidden=!control;
+  function attach(el,icon){
+    const order=['quality','display','audio','clip','curtain','stats','info'];
+    el.style.order=order.indexOf(icon);
+    (['quality','display','audio'].includes(icon)?media:session).append(decorate(el,icon));
+  }
+  function showMenu(open,windowsOnly=false){
+    if(menu.hidden===!open)return;
+    if(open)tray?.cancel();
+    menu.classList.toggle('windowsOnly',open&&windowsOnly);
+    head.querySelector('strong').textContent=windowsOnly?'当前窗口':'桌面控制';
+    menu.hidden=shade.hidden=!open;
+    launcher.setAttribute('aria-expanded',String(open));
+    launcher.setAttribute('aria-label',open?'关闭控制面板':'桌面工具');
+    launcher.textContent=open?'×':'☰';
+    (open?head:document.body).append(launcher);
+    if(open){body.scrollTop=0;place();if(windowTools)windowTools.refresh()}
+    else {windowTools?.cancel();controls.showMap?.()}
+  }
+  function collapse(){showMenu(false);guide.hidden=true}
+  menu.attachTool=attach;
   const strip=make('div','keyStrip');
   dock.append(editor,strip);strip.hidden=false;
   const keys=control?installShortcutKeys({strip,input,enabled,shortcut}):null;
+  let automatic=false;
+  let savedScroll=0;
   function hideKeys(){
+    controls.typing?.(false);
     keys?.reset();
     input.blur();clear();
+    if(automatic)input.type='text';
+    automatic=false;
     dock.hidden=editor.hidden=true;
+    if(menu.classList.contains('editing')){
+      menu.classList.remove('editing');
+      shade.hidden=menu.hidden;
+      body.scrollTop=savedScroll;
+    }
   }
-  function pause(){collapse();hideKeys()}
+  function pause(){cancelMenuHold();drag=null;tray?.cancel();collapse();hideKeys()}
+  const screen=document.querySelector('main');
   function place(){
-    launcher.style.left=(right?Math.max(innerWidth-52,0):4)+'px';
-    launcher.style.top=Math.max(0,innerHeight-dock.offsetHeight-48)*height/100+'px';
-    menu.style[right?'right':'left']=innerWidth>=370?'54px':'2vw';
-    menu.style[right?'left':'right']='auto';
-    menu.style.top=Math.max(0,Math.min(innerHeight-menu.offsetHeight-4,launcher.offsetTop-menu.offsetHeight/2))+'px';
+    launcher.style.left=(right?Math.max(screen.clientWidth-52,0):4)+'px';
+    launcher.style.top=Math.max(0,screen.clientHeight-48)*height/100+'px';
+    menu.dataset.side=right?'right':'left';
   }
   let label;
+  let windowTools;
+  let tray;
   if(control){
-    menu.append(keyboard);
+    windowTools=installWindowTools(quick,windowAction,shortcut,
+      ()=>enabled()&&!menu.hidden&&!menu.classList.contains('editing')&&!document.hidden);
+    input.addEventListener('focus',()=>{if(enabled())controls.typing?.(true)});
+    input.addEventListener('blur',()=>controls.typing?.(false));
+    quick.append(decorate(keyboard,'keyboard'));
     keyboard.onclick=()=>{
       if(!enabled())return;
-      collapse();dock.hidden=editor.hidden=false;input.focus();
+      savedScroll=body.scrollTop;
+      menu.classList.add('editing');
+      shade.hidden=true;
+      dock.hidden=editor.hidden=false;input.focus();
     };
     button(strip,'收起',hideKeys).id='hideKeys';
     strip.prepend(get('hideKeys'));
-    const mode=button(menu,'',()=>{
-      direct=1-direct;controls.setMode(direct?'direct':'trackpad');save();
-    });
-    const refresh=()=>mode.textContent=controls.mode==='direct'?'切换触控板':'切换直接触摸';
-    controls.setMode(direct?'direct':'trackpad');
+    if(get('reveal'))strip.append(get('reveal'));
+    const chooseMode=value=>{
+      direct=Number(value==='direct');controls.setMode(value);save();refresh();
+    };
+    const pad=button(modes,'触摸板',()=>chooseMode('trackpad'));
+    const touch=button(modes,'直接触摸',()=>chooseMode('direct'));
+    const refresh=()=>{
+      pad.setAttribute('aria-pressed',String(!direct&&controls.mode!=='pan'));
+      touch.setAttribute('aria-pressed',String(!!direct));
+    };
+    const secondary=decorate(button(quick,'右键',()=>controls.click('right')),'mouse');
+    const showSecondary=()=>secondary.hidden=controls.mode==='trackpad';
+    window.addEventListener('desktopchange',showSecondary);showSecondary();
+    if(restored)direct=Number(controls.mode==='direct');
+    else controls.setMode(direct?'direct':'trackpad');
     controls.setSensitivity(speed/10);
     window.addEventListener('desktopchange',refresh);refresh();
-    const toggle=button(menu,'放大镜 · 关',()=>{
+    const toggle=button(quick,'放大镜',()=>{
       const active=controls.toggleLens();
-      toggle.textContent=active?'放大镜 · 开':'放大镜 · 关';
+      toggle.setAttribute('aria-label',active?'关闭放大镜':'打开放大镜');
       toggle.setAttribute('aria-pressed',String(active));
-      collapse();
     });
     toggle.id='magnify';
     toggle.setAttribute('aria-pressed','false');
-    button(menu,'右键',()=>controls.click('right'));
+    decorate(toggle,'lens');
     label=document.createElement('label');
     label.innerHTML='灵敏度<input type="range" min="5" max="30" aria-label="触控板灵敏度"><output></output>';
     const range=label.querySelector('input');
@@ -362,76 +1062,237 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     range.onchange=save;update();
     window.addEventListener('desktopchange',()=>{
       direct=Number(controls.mode==='direct');
-      speed=Math.round(controls.sensitivity*10);
+      refresh();speed=Math.round(controls.sensitivity*10);
       range.value=speed;update();
     });
   }
-  menu.append(get('fit'));
-  if(label)menu.append(label);
-  if(pan&&control)menu.append(pan);
-  button(menu,'手势帮助',()=>guide.hidden=false);
-  if(control){
-    if(clipboard)button(menu,'剪贴板同步',clipboard);
-    else {
-      const notice=document.createElement('small');
-      notice.textContent='当前连接暂不支持自动同步';
-      menu.append(notice);
-    }
-  }
+  if(prefs?.saveMachine)window.addEventListener('desktopchange',remember);
+  get('fit').hidden=false;
+  quick.append(decorate(get('fit'),'fit'));
+  if(label)gestures.append(label);
+  if(pan&&control)modes.append(pan);
+  decorate(button(foot,'手势帮助',()=>guide.hidden=false),'help');
+  if(control&&clipboard)attach(button(session,'剪贴板同步',clipboard),'clip');
   const screens=document.createElement('div');
-  if(control && requestDisplays)button(menu,'选择显示器',requestDisplays);
-  if(control)menu.append(screens);
-  menu.append(details,exit);
-  if(get('stats'))menu.append(get('stats'));
-  menu.onclick=e=>{
-    if(e.target.closest('button'))menu.hidden=true;
-  };
-  let drag;
+  let displayButton;
+  screens.id='displayChoices';
+  screens.style.order=1;
+  if(control && requestDisplays){
+    displayButton=button(media,'选择显示器',()=>{
+      if(screens.hasChildNodes()){screens.replaceChildren();return}
+      requestDisplays();
+    });
+    attach(displayButton,'display');
+    media.append(screens);
+  }
+  details.textContent='连接详情';
+  attach(details,'info');
+  if(control)tray=installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorate,menu,session,prefs,guide});
+  if(control&&!clipboard){
+    const notice=document.createElement('small');
+    notice.textContent='当前连接暂不支持自动同步';
+    body.append(notice);
+  }
+  if(get('stats'))body.append(get('stats'));
+  exit.textContent='断开连接';
+  foot.append(decorate(exit,'exit'));
+  let drag,holdMenu;
+  function cancelMenuHold(){clearTimeout(holdMenu);holdMenu=null}
+  launcher.oncontextmenu=e=>e.preventDefault();
   launcher.onpointerdown=e=>{
     if(!e.isPrimary)return;
     launcher.setPointerCapture(e.pointerId);
     drag={x:e.clientX,y:e.clientY};
+    cancelMenuHold();
+    if(control&&menu.hidden&&enabled())holdMenu=setTimeout(()=>{
+      if(!drag||drag.moved||!enabled()||!menu.hidden||document.hidden)return;
+      drag.opened=true;
+      hideKeys();guide.hidden=true;showMenu(true,true);
+      prefs?.haptic?.(1);
+    },480);
   };
   launcher.onpointermove=e=>{
-    if(!drag||!e.isPrimary)return;
+    if(!drag||!e.isPrimary||!menu.hidden)return;
     if(!drag.moved&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<6)return;
-    drag.moved=true;collapse();
+    cancelMenuHold();drag.moved=true;guide.hidden=true;
     launcher.style.left=e.clientX-24+'px';launcher.style.top=e.clientY-24+'px';
   };
-  launcher.onpointercancel=()=>{drag=null;place()};
+  launcher.onpointercancel=()=>{cancelMenuHold();drag=null;place()};
   launcher.onpointerup=e=>{
+    cancelMenuHold();
     if(!drag?.moved||!e.isPrimary)return;
-    right=Number(e.clientX>=innerWidth/2);
-    height=Math.max(0,Math.min(100,Math.round((e.clientY-24)*100/Math.max(1,innerHeight-dock.offsetHeight-48))));
+    right=Number(e.clientX>=screen.clientWidth/2);
+    height=Math.max(0,Math.min(100,Math.round((e.clientY-24)*100/Math.max(1,screen.clientHeight-48))));
     place();save();
   };
   launcher.onclick=e=>{
-    if(drag?.moved&&e.detail)return;
-    hideKeys();guide.hidden=true;menu.hidden=!menu.hidden;place();
+    if((drag?.moved||drag?.opened)&&e.detail)return;
+    hideKeys();guide.hidden=true;showMenu(menu.hidden);
   };
-  document.querySelector('main').addEventListener('pointerdown',collapse,true);
+  document.querySelector('main').addEventListener('pointerdown',()=>{guide.hidden=true},true);
   window.addEventListener('resize',place);
-  new ResizeObserver(place).observe(dock);
+  new ResizeObserver(place).observe(screen);
   footer.hidden=true;
   return {
-    pause,
-    displays(count,current,choose){
-      if(!control)return;
+    pause,attach,
+    focusField(kind){
+      if(!control||!enabled()||!menu.hidden||!guide.hidden||document.hidden)return false;
+      if(kind==='none'){
+        if(automatic&&!input.value)hideKeys();
+        return false;
+      }
+      if(kind!=='text'&&kind!=='secure')return false;
+      if(!dock.hidden&&input.value)return false;
+      automatic=true;
+      input.type=kind==='secure'?'password':'text';
+      dock.hidden=editor.hidden=false;
+      input.focus({preventScroll:true});
+      place();
+      return document.activeElement===input;
+    },
+    windowResult(value){windowTools?.result(value);tray?.result(value)},
+    curtainState(state,blocked){tray?.curtain(state,blocked)},
+    refreshWindows(){tray?.refresh()},
+    displaySelected(index){
+      if(displayButton)displayButton.dataset.value='显示器 '+index;
+    },
+    displays(count,current,choose,reason){
+      if(displayButton){
+        if(count)displayButton.dataset.value='显示器 '+current;
+        else delete displayButton.dataset.value;
+      }
+      if(!control||menu.hidden||menu.classList.contains('editing'))return;
+      if(!screens.isConnected)media.append(screens);
       screens.replaceChildren();
-      if(!count)screens.textContent='当前无法切换显示器';
+      if(!count)screens.textContent=reason||'当前无法切换显示器';
       for(let i=1;i<=count;i++)
         button(screens,'显示器 '+i+(current===i?'（当前）':''),()=>{screens.replaceChildren();choose(i)}).disabled=current===i;
-      menu.hidden=false;place();
+      screens.scrollIntoView({block:'nearest'});
     },
     live(){
+      controls.live?.();
+      tray?.live();
       launcher.hidden=false;
       header.hidden=true;
       guide.hidden=!!seen;place();
     },
     stop(){
+      tray?.stop();
+      controls.stop?.();
       pause();launcher.hidden=true;
       header.prepend(details);
     }
+  };
+};
+
+// Receives numeric counters only. Input contents, pixels and network addresses stay out of the HUD.
+window.installConnectionMeter=function(compatible){
+  const prefs=window.DesktopPreferences, tools=document.getElementById('tools');
+  const create=(tag,id,parent)=>{
+    const node=document.createElement(tag);node.id=id;parent.append(node);return node;
+  };
+  const style=create('style','meterStyle',document.head);
+  style.textContent=`
+    #linkMeter,#linkPanel{position:fixed;z-index:3;color:#f4f7ff;background:#0a1526e8;font:13px/1.5 system-ui;
+      box-shadow:0 1px 5px #0004;font-variant-numeric:tabular-nums}
+    #linkMeter{border-radius:20px;padding:7px 12px;touch-action:none;user-select:none;max-width:96vw;overflow:hidden}
+    #linkMeter:before{content:'●';color:var(--tone);margin-right:7px}
+    #linkPanel{z-index:5;top:50%;left:50%;transform:translate(-50%,-50%);padding:18px;border-radius:17px;
+      width:min(330px,94vw);max-height:90dvh;overflow:auto;background:#111e31}
+    #linkPanel h2{margin:0 0 10px;font-size:17px}
+    #linkPanel dl{display:grid;grid-template-columns:auto 1fr;margin:0;gap:6px 14px}
+    #linkPanel dt{color:#afc0d8}#linkPanel dd{margin:0;text-align:right}
+    #linkPanel p{font-size:13px;color:#bad8ff;text-align:left;padding:10px 0;margin:4px 0;line-height:1.6}
+    #linkPanel button{min-height:44px;font-size:14px;margin-right:6px}
+    #linkPanel[hidden],#linkMeter[hidden]{display:none!important}`;
+  const badge=create('button','linkMeter',document.body), panel=create('section','linkPanel',document.body);
+  panel.hidden=badge.hidden=true;
+  const mode=compatible?'兼容':'低延迟';
+  create('h2','linkMode',panel).textContent=compatible?'兼容连接 · VNC':'低延迟连接 · WebRTC';
+  const list=create('dl','linkMetrics',panel), rows={};
+  for(const [id,title] of Object.entries({delay:compatible?'输入到下次更新':'网络往返',fps:compatible?'画面更新率':'接收帧率',
+    loss:'视频丢包率',quality:'画质模式',size:'分辨率',rate:'接收速率',traffic:compatible?'接收数据':'接收视频',duration:'连接时长'})){
+    if(compatible&&(id==='loss'||id==='quality'))continue;
+    create('dt','label-'+id,list).textContent=title;
+    rows[id]=create('dd','value-'+id,list);
+  }
+  const hint=create('p','linkHint',panel);
+  const details=create('button','linkDetails',panel);
+  details.textContent=compatible?'详情与切换':'连接详情';
+  details.onclick=()=>{panel.hidden=true;document.getElementById('details').click()};
+  const close=create('button','linkClose',panel);
+  close.textContent='收起';close.onclick=()=>panel.hidden=true;
+  const toggle=create('button','linkToggle',tools);
+  tools.attachTool?.(toggle,'stats');
+  let [hidden,x,y]=(prefs?.meter?.()||'0,0,100').split(',').map(Number);
+  let started,drag,data={},stopped=false;
+  const screen=document.querySelector('main');
+  function position(){
+    const pad=8;
+    badge.style.maxWidth=Math.max(0,screen.clientWidth-2*pad)+'px';
+    badge.style.left=pad+Math.max(0,screen.clientWidth-badge.offsetWidth-2*pad)*x/100+'px';
+    badge.style.top=pad+Math.max(0,screen.clientHeight-badge.offsetHeight-2*pad)*y/100+'px';
+  }
+  new ResizeObserver(position).observe(screen);
+  const save=()=>prefs?.saveMeter?.([hidden,x,y].join(','));
+  function visibility(){
+    badge.hidden=!!hidden||started===undefined||stopped;
+    toggle.textContent=hidden?'显示连接状态':'隐藏连接状态';
+    position();
+  }
+  toggle.onclick=()=>{hidden=1-hidden;save();visibility()};
+  badge.onpointerdown=e=>{
+    if(!e.isPrimary)return;
+    badge.setPointerCapture(e.pointerId);
+    drag={x:e.clientX,y:e.clientY,moved:false};
+  };
+  badge.onpointermove=e=>{
+    if(!drag||!e.isPrimary)return;
+    if(!drag.moved&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<6)return;
+    drag.moved=true;
+    const pct=(n,d)=>Math.max(0,Math.min(100,Math.round(100*n/Math.max(1,d))));
+    x=pct(e.clientX-badge.offsetWidth/2-8,screen.clientWidth-badge.offsetWidth-16);
+    y=pct(e.clientY-badge.offsetHeight/2-8,screen.clientHeight-badge.offsetHeight-16);
+    position();
+  };
+  let moved=false;
+  badge.onpointerup=e=>{if(!e.isPrimary)return;moved=!!drag?.moved;drag=null;if(moved)save()};
+  badge.onpointercancel=()=>{drag=null;moved=false};
+  badge.onclick=e=>{if(moved&&e.detail){moved=false;return}panel.hidden=!panel.hidden;render()};
+  window.addEventListener('resize',position);
+  const number=(value,unit)=>Number.isFinite(value)&&value>=0?Math.round(value)+unit:'—';
+  function render(){
+    if(stopped||started===undefined)return;
+    const {delay,fps,size,rate,loss,traffic}=data;
+    const slow=delay>=200,lossy=loss>=3;
+    const elapsed=Math.floor((performance.now()-started)/1000);
+    rows.delay.textContent=number(delay,' ms');
+    rows.fps.textContent=number(fps,compatible?' 次/秒':' fps');
+    rows.size.textContent=size||'—';
+    rows.rate.textContent=number(rate,' kbps');
+    if(rows.loss)rows.loss.textContent=Number.isFinite(loss)?loss.toFixed(1)+'%':'暂无有效采样';
+    if(rows.quality)rows.quality.textContent=data.quality||'正在确认';
+    rows.traffic.textContent=Number.isFinite(traffic)?(traffic/1048576).toFixed(1)+' MB':'—';
+    rows.duration.textContent=Math.floor(elapsed/60)+' 分 '+elapsed%60+' 秒';
+    badge.style.setProperty('--tone',lossy||slow?'#ff9999':compatible?'#ffcd80':'#62deb1');
+    const ms=Number.isFinite(delay)?' · '+(compatible?'更新 ':'')+rows.delay.textContent:'';
+    badge.textContent=mode+ms+' · '+rows.fps.textContent;
+    if(!panel.hidden){
+      const cause=compatible?prefs?.routeReason?.():'';
+      hint.textContent=compatible?
+        (cause||'兼容连接通过 Relay 转发，可能增加延迟。')+' 更新间隔从输入算到下一次画面变化，仅供参考。静止时更新率可为 0。':
+        lossy?'近期视频丢包较多，可能出现卡顿。可尝试省流量模式。':
+        slow?'网络往返较慢，操作可能滞后。可尝试更稳定的网络。':
+        '往返时间不含画面编解码。静止画面会自动降低帧率。';
+    }
+    if(!drag&&!badge.hidden)position();
+  }
+  visibility();
+  return {
+    update(sample){if(stopped)return;data=sample;if(started===undefined){started=performance.now();visibility()}render()},
+    pause(){panel.hidden=badge.hidden=true;drag=null},
+    resume(){if(!stopped)visibility()},
+    stop(){stopped=true;panel.hidden=badge.hidden=true;window.removeEventListener('resize',position)}
   };
 };
 
@@ -479,6 +1340,8 @@ function installShortcutKeys({strip,input,enabled,shortcut}){
   const sticky=()=>Array.from(modifiers.values()).some(m=>m.state);
   const backspace=document.querySelector('[data-key="0xff08"],[data-key="Backspace"]');
   const enter=document.querySelector('[data-key="0xff0d"],[data-key="Enter"]');
+  enter.type=backspace.type='button';
+  strip.prepend(enter,backspace);
   enter.onmousedown=e=>e.preventDefault();
   enter.addEventListener('click',e=>{
     if(sticky()){e.stopImmediatePropagation();press('Enter')}

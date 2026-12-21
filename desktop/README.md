@@ -113,6 +113,22 @@ swiftc -parse-as-library Screen.swift TrustedPhone.swift ConnectionPassword.swif
 
 ## 签名升级与恢复
 
-退出旧版后运行 `VG_BUILD_NUMBER=12 desktop/build-mac.sh`，每次升级使用高于已安装版本的整数构建号。目标固定为 `~/Applications/Vijay Ghost Desktop.app`。首次安装允许密码、信任和系统权限待设置。升级时须在新进程中通过密码、信任钥匙串、录屏以及运行时和启动器检查。升级前已有的辅助功能授权必须保留，仅查看且此前未授权的用户无需新增授权。失败时恢复旧应用和启动器。若安装进程中断，重新运行安装器会先处理 `~/Applications/.vijay-recovery`。遇到恢复冲突请保留目录，核对目标，避免覆盖其他文件。
+系统询问是否允许 Vijay Ghost Desktop 读取连接密码或已信任手机时，请核对应用名称，为每一项选择「始终允许」。只点「允许」对当前进程有效。交互升级会在独立进程中复查，未通过的项目可点「重新授权」再试一次。取消或再次复查失败将保留旧版，可从「检查更新」重新开始。
+
+退出旧版后运行 `VG_INTERACTIVE_UPGRADE=1 VG_BUILD_NUMBER=14 desktop/build-mac.sh`，每次升级使用高于已安装版本的整数构建号。目标固定为 `~/Applications/Vijay Ghost Desktop.app`。首次安装允许密码、信任和系统权限待设置。升级时须在新进程中通过密码、信任钥匙串、录屏以及运行时和启动器检查。升级前已有的辅助功能授权必须保留，仅查看且此前未授权的用户无需新增授权。失败时恢复旧应用和启动器。若安装进程中断，重新运行安装器会先处理 `~/Applications/.vijay-recovery`。遇到恢复冲突请保留目录，核对目标，避免覆盖其他文件。
 
 正式构建在两个原生构建机均设置 `VG_RELEASE=1` 和 `VG_DEVELOPER_ID`（Developer ID Application 身份），重新生成两份媒体程序。打包机还需导出独立核实的十位 `VG_TEAM_ID`、已配置的 `VG_NOTARY_PROFILE` 和递增的 `VG_BUILD_NUMBER`。运行 `desktop/build-mac.sh` 将向 Apple 提交签名包、等待公证并装订票据，然后在本机安装。已有公证包可用 `VG_RELEASE=1 VG_TEAM_ID=已核实的团队编号 desktop/install-app.sh /完整路径/应用.app` 安装。不同签名身份之间禁止自动覆盖。
+
+### 本机私有更新
+
+首次需按上面的安装流程升级至 0.5.2（构建 14）或后续版本。启动时自动检查本机暂存目录，之后打开菜单时每五分钟最多自动检查一次。可点击「检查更新」手动复查。正式版仍执行 Apple 签名、公证和 Gatekeeper 校验。Mac 需要 Xcode 命令行工具。更新包由维护者放到该 Mac，和手机端 APK 的 SSH 更新源分开管理。
+
+例如，为已安装构建 14 的用户暂存下一版，沿用原构建的签名、架构和公证环境变量，运行以下命令。
+
+```sh
+VG_STAGE_UPDATE=1 VG_VERSION=0.5.3 VG_BUILD_NUMBER=15 desktop/build-mac.sh
+```
+
+也可以将已公证的应用复制到目标机器后，以目标用户运行 `VG_RELEASE=1 VG_TEAM_ID=已核实的团队编号 desktop/install-app.sh --stage-update "/完整路径/Vijay Ghost Desktop.app"`。暂存会核验签名并原子写入 `~/Library/Application Support/Vijay Ghost Desktop/Updates/<构建号>.app`，保留当前应用和启动器。每个构建号只能暂存一次。只检查比当前版本新的最高构建号，旧包可在安装完成后手动清理。
+
+菜单显示新版本后，结束共享和密码编辑，点击版本号并确认「安装并重启」。取消会保留更新包。安装器会再次校验当前版本、已确认的目标版本和签名，安装期间暂停新连接。通过升级自检后自动重启应用。若自检失败，按上面的恢复说明处理后重试。

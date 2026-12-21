@@ -13,7 +13,7 @@
   "files": [
     {
       "path": "bin/relay-health",
-      "sha256": "fabe988b52b361f7766bd50a2b777fbab6f24d3706d699f440804db4bf5694c8",
+      "sha256": "5a37270ddfd6da0553ea1f43ecbac8e31263ec1c7fb137de138a6481b0853ae7",
       "executable": true
     },
     {

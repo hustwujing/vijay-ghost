@@ -8,6 +8,7 @@ import com.termux.R;
 import com.termux.app.mobile.ui.RelayUi;
 import com.termux.app.mobile.ui.StatusCard;
 import com.termux.app.mobile.runtime.*;
+import com.termux.app.mobile.credential.AndroidKeystoreRelayCredentialStore;
 import com.termux.app.mobile.background.BackgroundSettingsActivity;
 import java.util.concurrent.*;
 
@@ -15,6 +16,8 @@ public final class ConnectionDiagnosticsActivity extends AppCompatActivity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Handler handler=new Handler(Looper.getMainLooper());
     private TextView status,details,stages;private Button pause,diagnose,verify;
+    private TextView loginResult;
+    private static final String NO_PASSWORD="未保存 AD 密码，无法独立验证。已有连接可以继续使用。请在设置 → 登录凭证中更新密码。";
     private String report="";
     private PortSettingsCard ports;
     private long observedRetry;
@@ -22,20 +25,28 @@ public final class ConnectionDiagnosticsActivity extends AppCompatActivity {
     private Button retry;
     private com.termux.app.mobile.ui.AuthProgressView authProgress;
     private boolean validating;
+    private AuthTrace verification;
     private long verificationStartedAt;
     private long lastCheckStarted;
     private RelayMaintenance.State lastObservedState;
-    private final StatusCard[] checks=new StatusCard[5];
+    private final StatusCard[] checks=new StatusCard[6];
     private final Runnable update=new Runnable(){public void run(){
         boolean paused=RelayTunnelService.isPaused(ConnectionDiagnosticsActivity.this);
         pause.setText(paused?"恢复手机回连":"暂停手机回连");
         RelayMaintenance.State state=RelayTunnelService.currentState();
         status.setTextColor(RelayUi.color(ConnectionDiagnosticsActivity.this,paused?R.color.mr_secondary:state==RelayMaintenance.State.CONNECTED?R.color.mr_green:state==RelayMaintenance.State.CREDENTIAL_REQUIRED?R.color.mr_orange:R.color.mr_blue));
-        status.setText(paused?"已暂停":state==RelayMaintenance.State.CONNECTED?"通道已连通":
+        status.setText(paused?"手机回连已暂停":state==RelayMaintenance.State.CONNECTED?"手机回连已连通":
             state==RelayMaintenance.State.CREDENTIAL_REQUIRED?"认证已暂停，请更新登录凭证或动态口令":
-            "正在维护连接 · 下次检查 / 重试 "+RelayTunnelService.retrySeconds()+" 秒");
+            "正在维护手机回连 · 下次检查 / 重试 "+RelayTunnelService.retrySeconds()+" 秒");
         if(paused&&checks[4]!=null)checks[4].setStatus("已暂停，不再维持手机回连",StatusCard.Tone.UNKNOWN);
-        if(authProgress!=null)authProgress.setStages(AuthTrace.startedAt()>=verificationStartedAt?AuthTrace.currentStages():java.util.Collections.emptyList(),validating);
+        if(validating){
+            java.util.List<String> observed=verification.progress();
+            authProgress.setStages(observed,true);
+            long seconds=(SystemClock.elapsedRealtime()-verificationStartedAt)/1000;
+            String step=observed.contains("otp_submitted")?"已提交动态口令，正在等待验证结果":
+                observed.isEmpty()?"正在准备独立验证":"正在验证已保存的 AD 密码";
+            loginResult.setText(step+" · "+seconds+" 秒");
+        }
         boolean pending = !paused && RelayTunnelService.retryPending();
         long revision = RelayTunnelService.retryRevision();
         retry.setEnabled(!pending && !paused);
@@ -57,7 +68,7 @@ public final class ConnectionDiagnosticsActivity extends AppCompatActivity {
         RelayUi.space(body,16);status=RelayUi.text(this,"",16,R.color.mr_blue,true);body.addView(status);
         RelayUi.space(body,12);body.addView(RelayUi.text(this,"逐层检查手机与 Relay 的连接。暂停回连不会主动关闭已有的堡垒机会话。",14,R.color.mr_secondary,false));
         RelayUi.space(body,20);
-        String[] icons={"network","shield","globe","terminal","phone"};String[] titles={"网络连接","VPN 检测","Relay 域名","Relay SSH 端口","手机回连"};
+        String[] icons={"network","shield","globe","terminal","phone","terminal"};String[] titles={"网络连接","VPN 检测","Relay 域名","Relay SSH 端口","手机回连","手机 → Relay 会话"};
         for(int i=0;i<checks.length;i++){checks[i]=new StatusCard(this,icons[i],titles[i]);body.addView(checks[i]);}
         retry=add(body,"立即重试",()->{RelayTunnelService.retryNow(this);markRetry();});
         pause=add(body,"暂停手机回连",()->{RelayTunnelService.setPaused(this,!RelayTunnelService.isPaused(this));handler.removeCallbacks(update);update.run();runDiagnosis();});
@@ -66,11 +77,16 @@ public final class ConnectionDiagnosticsActivity extends AppCompatActivity {
         ports=new PortSettingsCard(this,body,worker,this::markRetry);
         RelayUi.space(body,16);LinearLayout authentication=RelayUi.card(this);body.addView(authentication);
         authentication.addView(RelayUi.text(this,"独立登录验证",18,R.color.mr_text,true));RelayUi.space(authentication,8);
-        authentication.addView(RelayUi.text(this,"只有手动验证才提交凭据。节点按实际发生的步骤点亮，已有终端保持连接。",13,R.color.mr_secondary,false));
+        authentication.addView(RelayUi.text(this,"顶部显示已有通道的状态。这里单独验证保存的 AD 密码，不影响已有终端。",13,R.color.mr_secondary,false));
+        loginResult=RelayUi.text(this,"",14,R.color.mr_secondary,true);
+        loginResult.setTag("login_result");
+        RelayUi.space(authentication,10);
+        authentication.addView(loginResult);
         authProgress=new com.termux.app.mobile.ui.AuthProgressView(this);authProgress.setVisibility(android.view.View.GONE);authentication.addView(authProgress,new LinearLayout.LayoutParams(-1,RelayUi.dp(this,224)));
         verify=add(authentication,"重新验证登录",()->new android.app.AlertDialog.Builder(this).setTitle("独立验证当前凭据")
             .setMessage("建立一次全新的临时 Relay 连接，验证当前保存的凭据和动态口令。不会复用或关闭已有终端，也不会删除已保存密码。")
             .setNegativeButton("取消",null).setPositiveButton("开始验证",(d,w)->verifyLogin()).show());
+        verify.setTag("verify_saved");
         add(body,"后台运行设置",()->startActivity(new Intent(this,BackgroundSettingsActivity.class)));
         RelayUi.space(body,20);details=RelayUi.text(this,"点击检查连接，定位网络、认证和手机回连问题。",14,R.color.mr_text,false);body.addView(details);
         RelayUi.space(body,16);stages=RelayUi.text(this,"",13,R.color.mr_secondary,false);body.addView(stages);
@@ -107,11 +123,33 @@ public final class ConnectionDiagnosticsActivity extends AppCompatActivity {
                     return;
                 }
                 if(value==null){report="";details.setText("诊断暂不可用，请稍后重试。");for(StatusCard c:checks)c.setStatus("检测未完成",StatusCard.Tone.UNKNOWN);}
-                else{report=value.text();renderChecks(value);details.setText(ConnectionDiagnosis.message(value.reason));stages.setText("最近一次独立认证\n"+value.authStages);}
+                else{report=value.text();renderChecks(value);details.setText(ConnectionDiagnosis.message(value.reason));stages.setText("历史登录阶段（含自动登录）\n"+value.authStages);}
                 diagnose.setEnabled(true);});});
     }
+    private boolean saved() {
+        String account=new com.termux.app.mobile.OnboardingStateRepository(this).load().getAccount();
+        return AndroidKeystoreRelayCredentialStore.hasSaved(this,account);
+    }
+    private void refreshCredentialState() {
+        boolean exists=saved();
+        verify.setEnabled(exists && !validating);
+        verify.setAlpha(exists ? 1f : .5f);
+        if(!exists || loginResult.length()==0 || NO_PASSWORD.contentEquals(loginResult.getText())){
+            authProgress.setVisibility(android.view.View.GONE);
+            loginResult.setText(exists ? "AD 密码已保存，本次尚未验证。" : NO_PASSWORD);
+            loginResult.setTextColor(RelayUi.color(this,exists?R.color.mr_secondary:R.color.mr_orange));
+        }
+    }
     private void verifyLogin(){
-        if(!verify.isEnabled())return;verify.setEnabled(false);validating=true;verificationStartedAt=System.currentTimeMillis();authProgress.setVisibility(android.view.View.VISIBLE);authProgress.setStages(java.util.Collections.emptyList(),true);details.setText("正在建立临时连接并验证登录…");
+        refreshCredentialState();
+        if(!verify.isEnabled())return;
+        final AuthTrace attempt=AuthTrace.production();
+        verification=attempt;
+        verify.setEnabled(false);validating=true;verificationStartedAt=SystemClock.elapsedRealtime();
+        authProgress.setVisibility(android.view.View.VISIBLE);
+        authProgress.setStages(java.util.Collections.emptyList(),true);
+        loginResult.setTextColor(RelayUi.color(this,R.color.mr_blue));
+        loginResult.setText("正在独立验证已保存的 AD 密码…");
         worker.execute(()->{
             String result;boolean success=false;
             synchronized(RelayConnectionLock.INSTANCE){
@@ -119,17 +157,24 @@ public final class ConnectionDiagnosticsActivity extends AppCompatActivity {
                     android.content.Context c=getApplicationContext();
                     String account=new com.termux.app.mobile.OnboardingStateRepository(c).load().getAccount();
                     RuntimeProvisioner runtime=new RuntimeProvisioner(c);runtime.provision();runtime.configureRelay(account);
-                    RelayConnectionController controller=new RelayConnectionController(new com.termux.app.mobile.credential.AndroidKeystoreRelayCredentialStore(c),new RelayAuthenticator(c));
+                    RelayConnectionController controller=new RelayConnectionController(new AndroidKeystoreRelayCredentialStore(c),new RelayAuthenticator(c,attempt));
                     RelayConnectionController.Outcome outcome=controller.verifySaved(account);
                     success=outcome==RelayConnectionController.Outcome.CONNECTED;
                     result=success?"独立认证成功，已有终端未受影响。":ConnectionDiagnosis.message(controller.failureReason());
                     ChannelControls controls=new ChannelControls(c);
                     if(success)controls.setAuthBlocked(false);
                     else if(outcome!=RelayConnectionController.Outcome.ERROR)controls.blockAuth(controller.failureReason());
-                }catch(RuntimeException failed){result="无法开始验证，请确认运行环境和账号配置。";}
+                }catch(RuntimeException failed){success=false;result="无法完成验证，请确认运行环境和账号配置。";}
             }
             String message=result;boolean passed=success;
-            handler.post(()->{if(isFinishing()||isDestroyed())return;validating=false;authProgress.setStages(AuthTrace.startedAt()>=verificationStartedAt?AuthTrace.currentStages():java.util.Collections.emptyList(),false);verify.setEnabled(true);details.setText(message);stages.setText("本次认证阶段\n"+AuthTrace.read());
+            handler.post(()->{if(isFinishing()||isDestroyed()||verification!=attempt)return;
+                validating=false;
+                refreshCredentialState();
+                if(!verify.isEnabled())return;
+                authProgress.setStages(attempt.finished(passed),false);
+                long elapsed=SystemClock.elapsedRealtime()-verificationStartedAt;
+                loginResult.setText(message+"（耗时 "+elapsed+" 毫秒）");
+                loginResult.setTextColor(RelayUi.color(this,passed?R.color.mr_green:R.color.mr_orange));
                 if(passed)RelayTunnelService.ensureStarted(this,true);
                 Toast.makeText(this,passed?"独立登录验证成功":"验证未通过，请查看认证阶段",Toast.LENGTH_LONG).show();});
         });
@@ -143,9 +188,13 @@ public final class ConnectionDiagnosticsActivity extends AppCompatActivity {
         checks[2].setStatus(r.dns?"域名解析成功":r.network?"无法解析域名":"等待网络恢复",r.dns?StatusCard.Tone.PASS:r.network?StatusCard.Tone.FAIL:StatusCard.Tone.UNKNOWN);
         checks[3].setStatus(r.tcp?"SSH 端口可达":r.dns?"端口不可达，检查 VPN / 防火墙":"等待域名解析",r.tcp?StatusCard.Tone.PASS:r.dns?StatusCard.Tone.FAIL:StatusCard.Tone.UNKNOWN);
         boolean paused=RelayTunnelService.isPaused(this);
+        RelayHealthProbe.Session session=r.health==null?RelayHealthProbe.Session.UNKNOWN:r.health.session;
+        checks[5].setStatus(session==RelayHealthProbe.Session.PRESENT?"SSH 主连接在运行，目标机器单独检查":
+            session==RelayHealthProbe.Session.MISSING?"未检测到 SSH 主连接":"当前会话状态待确认",
+            session==RelayHealthProbe.Session.PRESENT?StatusCard.Tone.PASS:StatusCard.Tone.UNKNOWN);
         checks[4].setStatus(paused?"已暂停":healthy?"已验证手机身份与回连路径 · "+r.health.port:ConnectionDiagnosis.message(r.reason),paused?StatusCard.Tone.UNKNOWN:healthy?StatusCard.Tone.PASS:StatusCard.Tone.WARNING);
     }
-    @Override protected void onResume(){super.onResume();if(pause!=null)update.run();}
+    @Override protected void onResume(){super.onResume();refreshCredentialState();if(pause!=null)update.run();}
     @Override protected void onPause(){handler.removeCallbacks(update);super.onPause();}
     @Override protected void onDestroy(){worker.shutdownNow();handler.removeCallbacksAndMessages(null);super.onDestroy();}
 }

@@ -3,6 +3,20 @@ package com.termux.app.mobile.runtime;
 import org.junit.*;
 
 public class RelayMaintenanceTest {
+    @Test public void manualRetriesNeverIncreaseBackoffOrUnblockCredentials() {
+        Backend b = new Backend(); b.auth = RelayMaintenance.Auth.RETRY;
+        RelayMaintenance m = new RelayMaintenance(b);
+        Assert.assertEquals(15,m.tick());
+        Assert.assertEquals(30,m.tick());
+        for(int i=0;i<5;i++) Assert.assertEquals(15,m.tick(true));
+        Assert.assertEquals(15,m.tick());
+        b.auth = RelayMaintenance.Auth.CREDENTIAL_REQUIRED;
+        m.tick();
+        int calls = b.auths;
+        m.tick(true);
+        Assert.assertEquals(calls,b.auths);
+        Assert.assertEquals(RelayMaintenance.State.CREDENTIAL_REQUIRED,m.state());
+    }
     static final class Backend implements RelayMaintenance.Backend {
         boolean healthy, repaired, reusable;
         int auths, repairs, resets;

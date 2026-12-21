@@ -14,7 +14,7 @@ with sync_playwright() as pw:
     page.set_content(html.split("<script>")[0])
     page.add_script_tag(content=controls)
     page.evaluate("""() => {
-        window.toolbar=installDesktopToolbar({control:true,enabled:()=>true,editor:document.querySelector('form'),
+        window.toolbar=installDesktopToolbar({control:true,requestDisplays:()=>{},enabled:()=>true,editor:document.querySelector('form'),
             controls:{setMode(){},setSensitivity(){}},exit:document.querySelector('#end'),clear(){}});
         toolbar.live();
         document.querySelector('#launcher').click();
@@ -46,10 +46,13 @@ with sync_playwright() as pw:
         channel.onmessage({data:'display:none'});
     }""")
     assert page.get_by_text("当前无法切换显示器").is_visible()
+    page.evaluate("channel.onmessage({data:'display:single'})")
+    assert page.get_by_text("当前仅有 1 台显示器").is_visible()
     page.evaluate("""() => {
         channel.onmessage({data:'display:list:token:2:1'});
     }""")
     page.get_by_text("显示器 2",exact=True).click(timeout=1500)
+    assert page.locator('#tools').is_visible()
     assert page.evaluate("events.at(-1)") == "display:token:2"
     page.evaluate("""() => {
         channel.onmessage({data:'display:frame:old:5'});
@@ -59,8 +62,9 @@ with sync_playwright() as pw:
     }""")
     assert page.evaluate("switching") == "token"
     page.evaluate("verify(0,{rtpTimestamp:6})")
-    assert page.evaluate("events.at(-1)") == "display:seen:token"
+    assert page.evaluate("events.slice(-2)") == ["display:seen:token","curtain:status"]
     assert page.evaluate("switching") is None
+    assert page.locator('[data-icon=display]').get_attribute('data-value') == '显示器 2'
     page.evaluate("""() => {
         window.vibrations=0;
         navigator.vibrate=()=>{vibrations++;return true};
@@ -70,12 +74,16 @@ with sync_playwright() as pw:
     page.evaluate("channel.onmessage({data:'curtain:off:status'})")
     page.evaluate("document.querySelector('#curtainToggle').click()")
     assert page.evaluate("events.at(-1)")=="curtain:on"
+    assert page.locator('#tools').is_visible()
     assert not page.evaluate("document.querySelector('#curtainBadge').dataset.state==='on'")
     page.evaluate("channel.onmessage({data:'curtain:on:phone'})")
     assert page.evaluate("document.querySelector('#curtainBadge').dataset.state")== 'on'
     page.evaluate("channel.onmessage({data:'curtain:off:local'});channel.onmessage({data:'curtain:off:status'})")
     assert page.evaluate("vibrations===1 && !paused && !ended")
     assert '本机' in page.locator('#curtainNotice').inner_text()
+    assert page.locator('#curtainNotice button').is_visible()
+    page.locator('#curtainNotice button').click()
+    assert page.locator('#curtainNotice').is_hidden()
     page.evaluate("channel.onmessage({data:'curtain:on:status'});document.querySelector('#curtainToggle').click()")
     assert page.evaluate("events.at(-1)")=="curtain:off"
     page.evaluate("channel.onmessage({data:'curtain:off:phone'})")

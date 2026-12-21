@@ -1,5 +1,7 @@
 package com.termux.app.mobile.desktop;
 
+import static com.termux.app.mobile.desktop.log.DesktopLogEvent.*;
+
 import android.content.Context;
 import android.os.Build;
 
@@ -29,7 +31,44 @@ public final class DesktopProbeClient implements AutoCloseable {
     private static final byte[] HOST_FAILED = ascii("Host key verification failed");
     private static final byte[] HOST_CHANGED = ascii("REMOTE HOST IDENTIFICATION HAS CHANGED");
     private static final byte[] KEY_DENIED = ascii("Permission denied (");
-    private static final int OVERLAP = Math.max(HOST_CHANGED.length, Math.max(HOST_FAILED.length, KEY_DENIED.length)) - 1;
+    private static final byte[] REFUSED = ascii("connect failed: Connection refused");
+    private static final byte[] MAC_STARTED = ascii("VG-REMOTE-START");
+    private static final byte[] TIMED_OUT = ascii("timed out");
+    private volatile boolean handshakeTimeout;
+    private volatile long startedAt, acquiredAt, launchedAt, remoteAt, replyAt, finishedAt;
+
+    private String elapsed(long start, long end) {
+        if (start == 0) return "—";
+        if (end == 0) return "未完成（"+TimeUnit.NANOSECONDS.toMillis(Math.max(0,finishedAt-start))+" ms）";
+        return end < start ? "—" : TimeUnit.NANOSECONDS.toMillis(end-start)+" ms";
+    }
+
+    String timings() {
+        return "排队 " + elapsed(startedAt,acquiredAt) + " · 准备 " + elapsed(acquiredAt,launchedAt)
+            + "\nSSH 建连 " + elapsed(launchedAt,remoteAt) + " · Mac 响应 " + elapsed(remoteAt,replyAt)
+            + "\n总计 " + elapsed(startedAt,finishedAt);
+    }
+
+    void recordTimings(com.termux.app.mobile.desktop.log.DesktopSessionLog log) {
+        if (log == null) return;
+        recordPhase(log, Component.ROUTER, Stage.ROUTING, startedAt, acquiredAt);
+        recordPhase(log, Component.CREDENTIALS, Stage.ROUTING, acquiredAt, launchedAt);
+        recordPhase(log, Component.SSH, Stage.SSH_CONNECTING, launchedAt, remoteAt);
+        recordPhase(log, Component.LAUNCHER, Stage.ROUTING, remoteAt, replyAt);
+    }
+
+    private void recordPhase(com.termux.app.mobile.desktop.log.DesktopSessionLog log,
+                             Component component, Stage stage, long start, long end) {
+        if (start == 0) return;
+        long duration = TimeUnit.NANOSECONDS.toMillis(Math.max(0,(end==0 ? finishedAt : end)-start));
+        log.record(Level.INFO, component, Event.STATUS, b -> b.stage(stage).durationMs(duration)
+            .outcome(end==0 ? Outcome.FAILURE : Outcome.SUCCESS));
+    }
+    private static final int OVERLAP = Math.max(REFUSED.length,
+        Math.max(HOST_CHANGED.length, Math.max(HOST_FAILED.length, KEY_DENIED.length))) - 1;
+    private volatile boolean serviceRefused;
+
+    public boolean serviceRefused() { return serviceRefused; }
 
     // GNU timeout bounds the supervisor. The separate SSH group also contains ProxyCommand
     // descendants, even if ssh exits first. No host, account or path enters the script.
@@ -77,7 +116,12 @@ public final class DesktopProbeClient implements AutoCloseable {
     private FutureTask<ProbeResult> running;
 
     public DesktopProbeClient(Context context, ConnectionShortcut machine) {
-        this(new Target(context.getApplicationContext(), machine), 5000);
+        this(context, machine, false);
+    }
+
+    // A live VNC session remains usable while a fresh SSH connection and Mac probe run.
+    DesktopProbeClient(Context context, ConnectionShortcut machine, boolean upgrading) {
+        this(new Target(context.getApplicationContext(), machine, upgrading), upgrading ? 12000 : 5000);
     }
 
     DesktopProbeClient(Connection connection, long timeoutMillis) {
@@ -86,14 +130,18 @@ public final class DesktopProbeClient implements AutoCloseable {
     }
 
     static ProcessBuilder command(ConnectionShortcut machine, boolean control) {
+        return command(machine, control, false);
+    }
+
+    static ProcessBuilder command(ConnectionShortcut machine, boolean control, boolean upgrading) {
         File config = new File(TermuxConstants.TERMUX_HOME_DIR,
             ".local/config/mobile-relay/targets/" + machine.getId() + ".conf");
         String bin = TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH;
-        ProcessBuilder builder = new ProcessBuilder(new File(bin, "timeout").getPath(), "-k", "0.2s", "4.45s",
+        ProcessBuilder builder = new ProcessBuilder(new File(bin, "timeout").getPath(), "-k", "0.2s", upgrading ? "11.45s" : "4.45s",
             new File(bin, "python3").getPath(), "-I", "-S", "-c", SUPERVISOR, "--", new File(bin, "ssh").getPath(),
-            "-T", "-F", config.getPath(), "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+            "-T", "-F", config.getPath(), "-o", "BatchMode=yes", "-o", upgrading ? "ConnectTimeout=8" : "ConnectTimeout=5",
             "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none",
-            "target", "exec ~/.local/bin/vijay-desktop --probe-" + (control ? "control" : "view"));
+            "target", "echo VG-REMOTE-START >&2; exec ~/.local/bin/vijay-desktop --probe-" + (control ? "control" : "view"));
         builder.environment().putAll(RuntimeProvisioner.termuxCommandEnvironment());
         return builder;
     }
@@ -103,9 +151,11 @@ public final class DesktopProbeClient implements AutoCloseable {
         private final ConnectionShortcut machine;
         private volatile DeviceSshKeyManager staged;
 
-        Target(Context context, ConnectionShortcut machine) {
+        private final boolean upgrading;
+        Target(Context context, ConnectionShortcut machine, boolean upgrading) {
             this.context = context;
             this.machine = machine;
+            this.upgrading = upgrading;
         }
 
         @Override public void configure() throws IOException {
@@ -123,7 +173,7 @@ public final class DesktopProbeClient implements AutoCloseable {
 
         @Override public Process start(boolean control) throws IOException {
             if (Thread.currentThread().isInterrupted()) throw new IOException();
-            return command(machine, control).start();
+            return command(machine, control, upgrading).start();
         }
 
         @Override public boolean keyPending() { return staged != null; }
@@ -135,6 +185,13 @@ public final class DesktopProbeClient implements AutoCloseable {
     }
 
     public ProbeResult probe(boolean control) {
+        startedAt = System.nanoTime();
+        ProbeResult result = runProbe(control);
+        finishedAt = System.nanoTime();
+        return result;
+    }
+
+    private ProbeResult runProbe(boolean control) {
         long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         FutureTask<ProbeResult> task = new FutureTask<>(() -> exchange(control));
         synchronized (this) {
@@ -225,6 +282,7 @@ public final class DesktopProbeClient implements AutoCloseable {
         // The staged SSH key is shared. Always retire it before releasing the connection lock.
         synchronized (RelayConnectionLock.INSTANCE) {
             if (closed) return ProbeResult.CANCELLED;
+            acquiredAt = System.nanoTime();
             try {
                 connection.configure();
                 if (closed) return ProbeResult.CANCELLED;
@@ -235,6 +293,7 @@ public final class DesktopProbeClient implements AutoCloseable {
                     return terminal;
                 }
                 if (closed) return ProbeResult.CANCELLED;
+                launchedAt = System.nanoTime();
                 Process process = connection.start(control);
                 child = process;
                 try {
@@ -245,6 +304,7 @@ public final class DesktopProbeClient implements AutoCloseable {
                     ProbeResult result;
                     try (InputStream input = process.getInputStream()) {
                         result = read(input);
+                        if (result != null) replyAt = System.nanoTime();
                     }
                     if (result == ProbeResult.UPDATE_REQUIRED) return reject(process, result);
                     int exit = process.waitFor();
@@ -253,7 +313,7 @@ public final class DesktopProbeClient implements AutoCloseable {
                     if (exit == 65 || (exit == 0 && result == null)) return reject(process, ProbeResult.UPDATE_REQUIRED);
                     if (exit == 126 || exit == 127) return ProbeResult.CLIENT_UNAVAILABLE;
                     if (exit == 124 || exit == 137) return ProbeResult.TIMEOUT;
-                    if (exit == 255) return ProbeResult.UNAVAILABLE;
+                    if (exit == 255) return handshakeTimeout ? ProbeResult.TIMEOUT : ProbeResult.UNAVAILABLE;
                     if (exit != 0) return ProbeResult.RUNTIME_UNAVAILABLE;
                     return result;
                 } finally {
@@ -294,9 +354,13 @@ public final class DesktopProbeClient implements AutoCloseable {
             int tail = 0;
             for (int count; (count = input.read(window, tail, 4096)) != -1;) {
                 int length = tail + count;
+                // Timing only. The marker is never used to authenticate or accept a frame.
+                if (remoteAt == 0 && contains(window, length, MAC_STARTED)) remoteAt = System.nanoTime();
+                if (contains(window, length, TIMED_OUT)) handshakeTimeout = true;
                 if (contains(window, length, HOST_FAILED) || contains(window, length, HOST_CHANGED))
                     return reject(process, ProbeResult.HOST_KEY_REJECTED);
                 if (contains(window, length, KEY_DENIED)) return reject(process, ProbeResult.SSH_KEY_REJECTED);
+                if (contains(window, length, REFUSED)) serviceRefused = true;
                 tail = Math.min(OVERLAP, length);
                 System.arraycopy(window, length - tail, window, 0, tail);
             }

@@ -1,0 +1,129 @@
+"""Real toolbar, synthetic screen and channel. Exercise short viewports without remote input."""
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+assets = Path(__file__).resolve().parents[1] / 'app/src/main/assets'
+html = (assets/'desktop/index.html').read_text().replace(
+    '/*__CONTROLS__*/', (assets/'vnc/controls.js').read_text()
+).replace('__CONFIG__', '{"control":true,"embedded":true}')
+
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(channel='chrome')
+    page = browser.new_page()
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.set_content("""<script>
+        window.DesktopPreferences={load:()=>'1,1,62,0,10',save(){}};
+        window.RTCPeerConnection=class {setRemoteDescription(){return new Promise(()=>{})} async getStats(){return []}};
+    </script>""" + html)
+    page.evaluate("""()=>{
+        video.hidden=statusText.hidden=true;
+        window.sent=[];
+        pc.ondatachannel({channel:{readyState:'open',bufferedAmount:0,send:m=>sent.push(m)}});
+        reported=true;paused=false;toolbar.live();
+        toolbar.attach(soundButton,'audio');
+        soundButton.dataset.value='等待 Mac 授权 · 取消';
+        channel.onmessage({data:'curtain:off:unauthorized'});
+        document.getElementById('launcher').click();
+    }""")
+    for width,height in [(280,540),(320,568),(360,640),(372,798),(390,844),(430,932),
+                         (568,320),(640,360),(798,372),(844,180),(960,540),(768,1024)]:
+        page.set_viewport_size(dict(width=width,height=height))
+        for large in [False,True]:
+            page.evaluate("""large=>{
+                document.getElementById('tools').style.fontSize=large?'19px':'14px'
+            }""",large)
+            issues = page.evaluate("""()=>{
+                const panel=document.getElementById('tools'), r=panel.getBoundingClientRect();
+                const out=[];
+                if(r.left<0||r.top<0||r.right>innerWidth+1||r.bottom>innerHeight+1)out.push('panel');
+                for(const b of panel.querySelectorAll('button,input')){
+                    if(!b.offsetWidth)continue;
+                    b.scrollIntoView({block:'nearest'});
+                    const box=b.getBoundingClientRect();
+                    const visible=document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);
+                    if(!b.contains(visible)||b.scrollWidth>b.clientWidth+1||box.width<40||box.height<39)
+                        out.push([b.id,b.textContent,b.scrollWidth,b.clientWidth,visible?.id]);
+                }
+                return out;
+            }""")
+            assert not issues, (width,height,large,issues)
+    page.set_viewport_size(dict(width=372,height=798))
+    page.evaluate("channel.onmessage({data:'window:normal'});sent.length=0")
+    green=page.locator('#windowMax')
+    green.click(delay=850)
+    assert page.evaluate("sent.filter(m=>m.startsWith('window:'))")==['window:armFull','window:fullscreen']
+    assert '正在进入全屏' in page.locator('#tools .windowCaption').inner_text()
+    page.evaluate("channel.onmessage({data:'window:fullscreen'});sent.length=0")
+    green.click(delay=850)
+    assert page.evaluate("sent.filter(m=>m.startsWith('window:'))")==['window:armFull','window:fullscreen']
+    page.evaluate("channel.onmessage({data:'window:restored'});sent.length=0")
+    green.hover()
+    page.mouse.down()
+    page.mouse.move(3,3)
+    page.mouse.up()
+    page.wait_for_timeout(800)
+    assert page.evaluate("sent.filter(m=>m.startsWith('window:'))")==['window:armFull']
+    page.evaluate("channel.onmessage({data:'window:fullscreen'})")
+    assert page.locator('#windowMax').inner_text()=='还原'
+    page.locator('#windowMax').click()
+    assert '正在退出全屏' in page.locator('#tools .windowCaption').inner_text()
+    page.evaluate("channel.onmessage({data:'window:restored'})")
+    assert page.locator('#windowMax').inner_text()=='最大化'
+    page.evaluate("channel.onmessage({data:'window:normal'})")
+    page.locator('#windowMax').click()
+    assert page.evaluate("sent.includes('window:maximize')")
+    page.evaluate("channel.onmessage({data:'window:maximized'})")
+    assert page.locator('#windowMax').inner_text()=='还原'
+    page.locator('#windowMax').click()
+    page.evaluate("channel.onmessage({data:'window:restored'})")
+    page.locator('#windowMin').click()
+    assert page.evaluate("sent.includes('window:minimize')")
+    page.evaluate("channel.onmessage({data:'window:minimized'})")
+    page.locator('#windowClose').click()
+    page.wait_for_timeout(810)
+    assert not page.evaluate("sent.includes('window:close')")
+    page.locator('#windowClose').click(delay=850)
+    assert page.evaluate("sent.filter(m=>m==='window:close').length")==1
+    page.evaluate("channel.onmessage({data:'window:closed'})")
+    page.locator('#launcher').click()
+    page.locator('#launcher').click(delay=600)
+    assert page.locator('#windowMin').is_visible()
+    assert page.locator('#magnify').is_hidden()
+    page.locator('#launcher').click()
+    page.locator('#launcher').click()
+    page.locator('#magnify').click()
+    assert page.locator('#tools').is_visible()
+    assert page.locator('#magnify').get_attribute('aria-pressed') == 'true'
+    page.locator('#magnify').click()
+    assert page.locator('#magnify').get_attribute('aria-pressed') == 'false'
+    page.locator('#fit').click()
+    assert page.locator('#tools').is_visible()
+    page.locator('[data-icon=quality]').click()
+    assert page.locator('#tools').is_visible()
+    page.locator('[data-icon=help]').click()
+    page.locator('#dismiss').click()
+    assert page.locator('#tools').is_visible()
+    page.locator('#keyboard').click()
+    assert page.locator('#keyDock').is_visible()
+    page.locator('#hideKeys').click()
+    assert page.locator('#tools').is_visible() and page.locator('#toolBody').is_visible()
+    page.set_viewport_size(dict(width=740,height=320))
+    page.evaluate("document.querySelector('#toolBody').scrollTop=10000")
+    offset=page.locator('#toolBody').evaluate("el=>el.scrollTop")
+    assert offset>0
+    page.locator('#linkToggle').click()
+    assert page.locator('#tools').is_visible()
+    assert page.locator('#toolBody').evaluate("el=>el.scrollTop")==offset
+    page.locator('#launcher').click()
+    assert page.locator('#tools').is_hidden()
+    assert page.locator('#toolShade').is_hidden()
+    page.evaluate("sent.length=0")
+    page.locator('#barMax').click(delay=850)
+    assert page.evaluate("sent.filter(m=>m.startsWith('window:'))")==['window:armFull','window:fullscreen']
+    page.evaluate("channel.onmessage({data:'window:fullscreen'})")
+    assert page.locator('#barMax').inner_text()=='还原'
+    page.locator('#barMax').click()
+    assert page.evaluate("sent.filter(m=>m.startsWith('window:')).at(-1)")=='window:maximize'
+    assert not errors,errors
+    browser.close()

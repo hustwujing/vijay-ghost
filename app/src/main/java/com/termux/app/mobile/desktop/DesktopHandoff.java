@@ -5,7 +5,9 @@ import com.termux.app.mobile.desktop.credential.DesktopCredentialLease;
 /** One attempt. The session owns the lease, including wiping it after authentication. */
 final class DesktopHandoff {
     enum State { VNC_ACTIVE, WEBRTC_PREPARING, SWITCHING, WEBRTC_ACTIVE, ABORTED }
-    static final long TIMEOUT_MS = 10_000;
+    // Keep VNC interactive through SSH, authentication and the first decoded frame.
+    static final long PREPARE_MS = 30_000;
+    static final long INPUT_TRANSFER_MS = 2_000;
     private State state = State.VNC_ACTIVE;
     private long generation;
     private boolean cleared;

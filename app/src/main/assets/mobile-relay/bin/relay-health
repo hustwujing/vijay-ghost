@@ -33,7 +33,8 @@ def probe():
         code, _ = run(['ssh', '-F', str(config), '-O', 'check', 'relay'], 3)
         if code != 0:
             return result
-        result.update(state='partial', reason='forward_unavailable')
+        # The master can be running even if a reverse forward or its identity check fails.
+        result.update(state='partial', reason='forward_unavailable', master=True)
         if sys.argv[1:] == ['--verify-candidate']:
             value = os.environ.get('MOBILE_RELAY_CANDIDATE_PORT','')
         else:

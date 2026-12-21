@@ -104,24 +104,28 @@ with sync_playwright() as pw:
         assert page.evaluate("document.querySelector('#lens').width===0 && !messages.length")
         page.evaluate("desktopInput('resume-input')")
         page.evaluate("document.querySelector('#magnify').click();desktopControls.restore(initialView)")
+        page.wait_for_function("document.getElementById('launcher').getBoundingClientRect().right <= innerWidth")
         button=page.locator('#launcher').bounding_box()
         assert button['width']==button['height']==48
         page.mouse.move(button['x']+24,button['y']+24)
         page.mouse.down()
-        page.mouse.move(50,223,steps=4)
+        screen=page.locator('main').bounding_box()
+        page.mouse.move(50,24+(screen['height']-48)*.25,steps=4)
         page.mouse.up()
         assert page.evaluate("saved")=="1,0,25,0,10"
         assert page.locator('#tools').is_hidden()
         original = page.locator("video").bounding_box()
-        page.mouse.click(75, original['y']+84)
+        page.mouse.click(75, 84)
         events = page.evaluate("messages.splice(0)")
         events=[m for m in events if m["kind"]!="move"]
         assert len(events)==1 and events[0]["kind"]=="click"
         assert abs(events[0]["x"]-(75-original["x"])/original["width"]) < .005
-        assert abs(events[0]["y"]-84/original["height"]) < .005
+        assert abs(events[0]["y"]-(84-original["y"])/original["height"]) < .005
         page.locator("#launcher").click()
         page.locator("#fit").click()
         assert page.evaluate("fit")
+        assert page.locator("#tools").is_visible()
+        page.locator("#launcher").click()
         box = page.locator("video").bounding_box()
         x,y = box['x']+box['width']/2,box['y']+box['height']/2
         assert page.evaluate("desktopInput('resume-input')") is True
@@ -150,7 +154,6 @@ with sync_playwright() as pw:
         if os.environ.get('VG_TOOLBAR_SCREENSHOTS'):
             page.screenshot(path=root/'.build/keys.png')
         page.locator("form input").fill("你好 Mac")
-        page.locator("form button").click()
         page.locator('[data-key="Enter"]').click()
         messages = page.evaluate("messages.filter(m=>m.kind!=='move')")
         assert [m["kind"] for m in messages] == ["click","right","down","drag","up","scroll","text","key"], messages
@@ -188,9 +191,10 @@ with sync_playwright() as pw:
         print("Embedded video, coordinate mapping, right click, scroll, Chinese text and Enter passed")
         page.evaluate("""() => {
             messages.length=0;
-            window.touch=(type,...points)=>video.dispatchEvent(new TouchEvent('touch'+type,{
+            const pad=document.querySelector('#trackpad');
+            window.touch=(type,...points)=>pad.dispatchEvent(new TouchEvent('touch'+type,{
                 bubbles:true,cancelable:true,changedTouches:points.map(([identifier,clientX,clientY])=>
-                    new Touch({identifier,target:video,clientX,clientY}))
+                    new Touch({identifier,target:pad,clientX,clientY:pad.getBoundingClientRect().top+clientY-260}))
             }));
             window.a=[1,110,320]; window.b=[2,210,320];
             touch('start',a); touch('move',[1,140,320]); touch('end',a);
