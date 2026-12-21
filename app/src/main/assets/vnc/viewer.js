@@ -484,11 +484,15 @@ window.addEventListener('message',async event=>{
     };
     const special=key=>{
       if(!live || ended || readOnly || paused || composing)return;
+      // VNC has no remote focus notifications. A nonempty secure submission
+      // ends this input session even when the connection remains on VNC.
+      const submitted=key===0xff0d && input.type==='password' && !!input.value;
       if(key===0xff08){
         echo=Array.from(echo).slice(0,-1).join('');
         input.value=echo;
       }else resetEcho();
       rfb.sendKey(key,null);
+      if(submitted)toolbar.hideKeys();
     };
     input.oncompositionstart=()=>{composing=true};
     input.oncompositionend=()=>{composing=false;commit()};

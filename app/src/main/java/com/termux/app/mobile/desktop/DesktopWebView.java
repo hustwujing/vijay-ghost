@@ -13,6 +13,22 @@ import android.webkit.WebView;
 /** Block dispatch synchronously even while the page is processing an input pause. */
 final class DesktopWebView extends WebView {
     private boolean acceptingInput;
+    private boolean imeVisible;
+
+    @Override public android.view.WindowInsets onApplyWindowInsets(android.view.WindowInsets insets) {
+        updateKeyboardVisibility(androidx.core.view.WindowInsetsCompat.toWindowInsetsCompat(insets, this)
+            .isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()));
+        return super.onApplyWindowInsets(insets);
+    }
+
+    void updateKeyboardVisibility(boolean visible) {
+        // Android Back can dismiss the IME while the HTML input retains focus.
+        // Only a visible-to-hidden transition should close the shortcut strip.
+        if (imeVisible && !visible && acceptingInput && isShown()) {
+            evaluateJavascript("window.dispatchEvent(new Event('desktopimehidden'))", null);
+        }
+        imeVisible = visible;
+    }
 
     DesktopWebView(Context context) {
         this(context, null);

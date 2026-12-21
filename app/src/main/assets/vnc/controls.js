@@ -669,6 +669,34 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
     @media(orientation:landscape) and (min-height:451px){
       #controlZone.direct .windowRow button{min-height:50px}
     }
+    /* A resized portrait IME can leave a viewport wider than it is tall.
+       Keep the portrait controls in place and reserve space for the desktop. */
+    #desktopStage.imePortrait{flex-direction:column}
+    #desktopStage.imePortrait #controlZone:not(.direct){
+      display:flex;flex-direction:column;flex:0 0 var(--tray-height);max-height:calc(100% - clamp(90px,29%,166px));
+      margin:0 10px max(10px,env(safe-area-inset-bottom));gap:8px}
+    #desktopStage.imePortrait #controlZone .windowRow{height:auto;flex-direction:row;gap:7px}
+    #desktopStage.imePortrait #controlZone .windowRow button{min-height:50px}
+    @media(min-width:340px){
+      #desktopStage.imePortrait #controlZone #padShortcuts button{min-height:50px}
+      #desktopStage.imePortrait #controlZone #padShortcuts{display:flex}
+    }
+    @media(max-width:339px) and (max-height:430px), (max-height:330px){
+      #desktopStage.imePortrait #controlZone:not(.direct){
+        gap:4px;margin:0 4px 4px;max-height:calc(100% - 68px)}
+      #desktopStage.imePortrait #controlZone #padShortcuts{display:flex;gap:2px}
+      #desktopStage.imePortrait #controlZone #padShortcuts button,
+      #desktopStage.imePortrait #controlZone .windowRow button{
+        min-height:44px;flex-direction:column;font-size:11px;gap:2px;padding:1px}
+      #desktopStage.imePortrait #trackpad>div{gap:0}
+      #desktopStage.imePortrait #trackpad svg{display:none}
+    }
+    @media(orientation:landscape) and (max-height:245px){
+      #desktopStage.imeWide #controlZone:not(.direct){flex-basis:clamp(342px,44%,398px);margin-block:2px}
+      #desktopStage.imeWide #controlZone #padShortcuts{display:flex;gap:2px}
+      #desktopStage.imeWide #controlZone #padShortcuts button{font-size:11px;padding:0;flex-direction:column}
+      #desktopStage.imeWide #trackpad svg{display:none}
+    }
     @media(orientation:portrait) and (max-width:300px){
       #controlZone #directMouse button{font-size:11px;padding-inline:0}
     }
@@ -699,7 +727,7 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
   const windows=installWindowTools(mouse,windowAction,shortcut,()=>allowed()&&!windows.box.hidden,true);
   const keys='ksop',names={k:'键盘',s:'切换',o:'总览',p:'遮罩'};
   const icons={k:'keyboard',s:'switchApp',o:'overview',p:'curtain'};
-  const actions={k:()=>keyboard.click(),s:()=>shortcut(['Cmd'],'Tab'),o:()=>windowAction?shortcut([],'MissionControl'):shortcut(['Ctrl'],'Up'),
+  const actions={k:()=>document.getElementById('keyDock').hidden?keyboard.click():document.getElementById('hideKeys').click(),s:()=>shortcut(['Cmd'],'Tab'),o:()=>windowAction?shortcut([],'MissionControl'):shortcut(['Ctrl'],'Up'),
     p:()=>document.getElementById('curtainToggle')?.click()};
   const buttons={};
   for(const id of keys){
@@ -722,17 +750,37 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
   };
   const landscape=matchMedia('(orientation: landscape)');
   let order,visible,groups,live=false;
+  let pinnedWidth=0;
+  const stage=zone.parentElement;
+  function pinTray(){
+    if(pinnedWidth || controls.mode!=='trackpad')return;
+    pinnedWidth=innerWidth;
+    zone.style.setProperty('--tray-height',zone.getBoundingClientRect().height+'px');
+    stage.classList.add(landscape.matches?'imeWide':'imePortrait');
+  }
+  function unpinTray(){
+    if(!pinnedWidth)return;
+    const wide=stage.classList.contains('imeWide');
+    pinnedWidth=0;
+    stage.classList.remove('imePortrait','imeWide');
+    zone.style.removeProperty('--tray-height');
+    if(landscape.matches!==wide)load();
+  }
+  window.addEventListener('resize',()=>{
+    if(pinnedWidth && innerWidth!==pinnedWidth)unpinTray();
+  });
   const local=[null,null];
   function sync(){
     const track=controls.mode==='trackpad';
     // Reuse the same controls so pressed state and scale labels survive mode changes.
     const tools=track?bar:mouse;
     if(fit.parentNode!==tools || tools.lastChild!==fit)tools.append(lens,fit);
-    const compact=!document.getElementById('keyDock').hidden;
-    bar.hidden=!track||compact||!groups[0];
+    const editing=!document.getElementById('keyDock').hidden;
+    buttons.k.setAttribute('aria-pressed',String(editing));
+    bar.hidden=!track||!groups[0];
     for(const id of keys)buttons[id].hidden=!visible[keys.indexOf(id)]||(!windowAction&&id==='p');
-    mouse.hidden=controls.mode!=='direct'||compact;
-    windows.box.hidden=!groups[1]||compact;
+    mouse.hidden=controls.mode!=='direct';
+    windows.box.hidden=!groups[1];
     zone.classList.toggle('direct',!track);
     zone.hidden=!live||(!track&&mouse.hidden&&windows.box.hidden);
   }
@@ -797,10 +845,14 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
     b.setAttribute('aria-label',blocked?'隐私遮罩 · 查看授权说明':'隐私遮罩 · '+b.textContent);
   }
   curtain('unknown',true);load();
-  landscape.addEventListener('change',()=>{controls.reset();windows.cancel();load()});
+  landscape.addEventListener('change',()=>{
+    if(pinnedWidth && innerWidth===pinnedWidth)return;
+    controls.reset();windows.cancel();load();
+  });
   window.addEventListener('desktopchange',sync);
   new MutationObserver(sync).observe(document.getElementById('keyDock'),{attributes:true,attributeFilter:['hidden']});
   return {
+    pinTray,unpinTray,
     live(){live=true;sync()},
     stop(){live=false;windows.cancel();sync()},
     cancel:()=>{windows.cancel();controls.reset()},
@@ -1029,12 +1081,16 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     if(automatic)input.type='text';
     automatic=false;
     dock.hidden=editor.hidden=true;
+    tray?.unpinTray();
     if(menu.classList.contains('editing')){
       menu.classList.remove('editing');
       shade.hidden=menu.hidden;
       body.scrollTop=savedScroll;
     }
   }
+  window.addEventListener('desktopimehidden',()=>{
+    if(!dock.hidden)hideKeys();
+  });
   function pause(){cancelMenuHold();drag=null;tray?.cancel();collapse();hideKeys()}
   const screen=document.querySelector('main');
   function place(){
@@ -1056,6 +1112,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
       savedScroll=body.scrollTop;
       menu.classList.add('editing');
       shade.hidden=true;
+      tray?.pinTray();
       dock.hidden=editor.hidden=false;input.focus();
     };
     button(strip,'收起',hideKeys).id='hideKeys';
@@ -1163,7 +1220,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   new ResizeObserver(place).observe(screen);
   footer.hidden=true;
   return {
-    pause,attach,
+    pause,attach,hideKeys,
     focusField(kind){
       if(!control||!enabled()||!menu.hidden||!guide.hidden||document.hidden)return false;
       if(kind==='none'){
@@ -1174,6 +1231,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
       if(!dock.hidden&&input.value)return false;
       automatic=true;
       input.type=kind==='secure'?'password':'text';
+      tray?.pinTray();
       dock.hidden=editor.hidden=false;
       input.focus({preventScroll:true});
       place();

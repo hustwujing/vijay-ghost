@@ -260,6 +260,39 @@ def pending_desktop(browser):
     return page
 
 
+def check_keyboard_tray(browser):
+    page=pending_desktop(browser)
+    send(page,FRAME)
+    wait(page,"rx.includes('live')")
+    send(page,'resume-input:1')
+    wait(page,'!rfb.viewOnly')
+    page.locator('#guide button').first.click()
+    field=page.locator('#input')
+    def restored():
+        page.wait_for_timeout(100)
+        assert page.locator('#keyDock').is_hidden(), "VNC keyboard tray remained open"
+        assert page.locator('#pad-k').is_visible() and page.locator('#barMin').is_visible()
+        assert field.input_value()==''
+    for action in ('key','button','ime'):
+        page.locator('#pad-k').click()
+        field.fill('sample')
+        assert page.locator('#pad-k').is_visible()
+        assert page.locator('#barMin').is_visible()
+        if action=='key': field.press('Enter')
+        elif action=='button': page.locator('[data-key="0xff0d"]').click()
+        else: field.evaluate("""el=>el.dispatchEvent(new InputEvent('beforeinput',
+            {inputType:'insertLineBreak',cancelable:true}))""")
+        restored()
+    page.locator('#pad-k').click()
+    page.locator('#reveal').click()
+    field.fill('line')
+    field.press('Enter')
+    assert page.locator('#keyDock').is_visible()
+    page.evaluate("window.dispatchEvent(new Event('desktopimehidden'))")
+    restored()
+    close(page)
+
+
 def verify_first_pixels(browser,case):
     page=pending_desktop(browser)
     def rect(codec,data=b'',width=96,height=60):
@@ -565,6 +598,7 @@ if __name__=='__main__':
                 });
             }"""), (width,height)
         close(page)
+        check_keyboard_tray(browser)
         for case in ('h264','copy','resize'):
             verify_first_pixels(browser,case)
             print("First pixel and input gate passed:",case)

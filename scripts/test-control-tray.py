@@ -49,6 +49,32 @@ with sync_playwright() as pw:
                 return bad;
             }""")
             assert not failed,(w,h,mode,failed)
+    # Simulate Android adjustResize without changing the physical orientation.
+    for w,h,available in [(372,798,470),(390,844,365),(300,560,320),(320,568,280),
+                          (844,390,190),(844,390,245),(768,1024,690)]:
+        page.set_viewport_size(dict(width=w,height=h))
+        page.wait_for_timeout(100)
+        pad=page.locator('#trackpad')
+        before=pad.bounding_box()
+        page.locator('#pad-k').tap()
+        assert page.locator('#keyDock').is_visible()
+        assert pad.bounding_box()['height']<=before['height']+1
+        page.set_viewport_size(dict(width=w,height=available))
+        page.wait_for_timeout(100)
+        assert page.locator('#pad-k').is_visible() and page.locator('#barMin').is_visible()
+        assert page.evaluate("""()=>{
+            const areas=[...document.querySelectorAll('main,#controlZone button,#trackpad')].filter(e=>e.offsetWidth);
+            return areas.every(e=>{
+                const r=e.getBoundingClientRect();
+                return r.height>=43 && r.width>=43 && r.top>=0 && r.right<=innerWidth+1 &&
+                    r.bottom<=document.getElementById('keyDock').getBoundingClientRect().top+1 &&
+                    (e.tagName!=='BUTTON'||e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+            });
+        }"""),(w,h,available)
+        page.evaluate("window.dispatchEvent(new Event('desktopimehidden'))")
+        page.set_viewport_size(dict(width=w,height=h))
+        page.wait_for_timeout(100)
+        assert page.locator('#keyDock').is_hidden() and pad.bounding_box()==before,(w,h)
     page.set_viewport_size(dict(width=372,height=798))
     page.wait_for_timeout(150)
     page.evaluate("desktopControls.setMode('direct');sent.length=0")
