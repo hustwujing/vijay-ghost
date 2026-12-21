@@ -501,6 +501,34 @@ function installWindowTools(quick,sendWindow,shortcut,enabled,pinned=false){
   const close=action('windowClose','长按关闭','×','#ff8984');
   const mini=action('windowMin','最小化','−','#ffcf67');
   const max=action('windowMax','最大化','+','#78e3ab');
+  const regular=box.lastChild;
+  const slides=document.createElement('div');
+  slides.className='windowRow';
+  slides.hidden=true;
+  box.append(slides);
+  let finishSlides;
+  for(const [id,label,glyph,key,color] of [
+    ['End','结束放映','×','Escape','#ff8984'],
+    ['Prev','上一步','←','Left','#93ccff'],
+    ['Next','下一步','→','Right','#78e3ab']
+  ]){
+    const b=action('windowSlide'+id,label,glyph,color);
+    b.setAttribute('aria-label',label+'，发送 '+key);
+    b.onclick=()=>{
+      if(slides.hidden||!enabled()||document.hidden)return;
+      shortcut([],key);
+      if(key==='Escape')finishSlides();
+    };
+  }
+  function setSlides(active,onEnd){
+    cancel();
+    finishSlides=onEnd;
+    slides.hidden=!active;
+    regular.hidden=active;
+    if(active)caption.textContent='请先点选放映画面。结束放映发送 Esc，保留文稿。';
+    else if(sendWindow)present('checking');
+    else refresh();
+  }
   let press,timeout,waiting=false;
   const explain={
     checking:'正在确认前台窗口',normal:'当前窗口',maximized:'已最大化',restored:'已还原',closed:'已请求关闭窗口',minimized:'已最小化',
@@ -529,7 +557,7 @@ function installWindowTools(quick,sendWindow,shortcut,enabled,pinned=false){
     cancelPress();clearTimeout(timeout);timeout=null;waiting=false;
   }
   function request(kind){
-    if(!enabled()||waiting||press||(kind!=='status'&&sendWindow&&max.disabled))return;
+    if(regular.hidden||!enabled()||waiting||press||(kind!=='status'&&sendWindow&&max.disabled))return;
     if(!sendWindow){
       if(kind==='close'||kind==='minimize')shortcut(['Cmd'],kind==='close'?'W':'M');
       return;
@@ -549,7 +577,7 @@ function installWindowTools(quick,sendWindow,shortcut,enabled,pinned=false){
     },3500);
   }
   function result(value){
-    if(!sendWindow||value==='armed'||!Object.hasOwn(explain,value))return;
+    if(regular.hidden||!sendWindow||value==='armed'||!Object.hasOwn(explain,value))return;
     // After a window disappears its successor may have different capabilities.
     const changed=['minimized','closed','cancelled','busy','unsupported'].includes(value);
     present(changed?'checking':value);
@@ -569,7 +597,7 @@ function installWindowTools(quick,sendWindow,shortcut,enabled,pinned=false){
   function bindHold(button,arm,kind){
     button.oncontextmenu=e=>e.preventDefault();
     button.onpointerdown=e=>{
-      if(!e.isPrimary||e.button!==0||!enabled()||waiting)return;
+      if(regular.hidden||!e.isPrimary||e.button!==0||!enabled()||waiting)return;
       cancelPress();
       button.setPointerCapture(e.pointerId);
       if(sendWindow&&!sendWindow(arm))return;
@@ -607,6 +635,7 @@ function installWindowTools(quick,sendWindow,shortcut,enabled,pinned=false){
     max.setAttribute('aria-label','最大化需要低延迟连接');
   }else present('checking');
   function refresh(){
+    if(regular.hidden)return;
     cancel();
     if(!sendWindow){
       caption.textContent='兼容模式 · ⌘W 可能关闭标签页，最大化需低延迟连接';
@@ -615,7 +644,7 @@ function installWindowTools(quick,sendWindow,shortcut,enabled,pinned=false){
     caption.textContent='当前窗口';
     request('status');
   }
-  return {refresh,poll,cancel,result,box};
+  return {refresh,poll,cancel,result,box,setSlides};
 }
 
 // The touch surface and the buttons are siblings. A drag never changes its event target.
@@ -756,6 +785,7 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
   }
   const lens=document.getElementById('magnify'),fit=document.getElementById('fit');
   mouse.append(keyboard);
+  let showSlides=false;
   const windows=installWindowTools(mouse,windowAction,shortcut,()=>allowed()&&!windows.box.hidden,true);
   const keys='ksop',names={k:'键盘',s:'上个应用',o:'总览',p:'遮罩'};
   const icons={k:'keyboard',s:'switchApp',o:'overview',p:'curtain'};
@@ -815,7 +845,7 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
     bar.hidden=!track||!groups[0];
     for(const id of keys)buttons[id].hidden=!visible[keys.indexOf(id)]||(!windowAction&&id==='p');
     mouse.hidden=controls.mode!=='direct';
-    windows.box.hidden=!groups[1];
+    windows.box.hidden=!groups[1]&&!showSlides;
     zone.classList.toggle('direct',!track);
     zone.hidden=!live||(!track&&mouse.hidden&&windows.box.hidden);
   }
@@ -888,6 +918,7 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
   new MutationObserver(sync).observe(document.getElementById('keyDock'),{attributes:true,attributeFilter:['hidden']});
   return {
     pinTray,unpinTray,
+    setSlides(active,onEnd){showSlides=active;windows.setSlides(active,onEnd);sync()},
     live(){live=true;sync()},
     stop(){live=false;windows.cancel();sync()},
     cancel:()=>{windows.cancel();controls.reset()},
@@ -947,6 +978,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     #tools .group{border-radius:16px;background:#19273a;overflow:hidden;margin-bottom:12px}
     #tools .group:empty,#displayChoices:empty{display:none}
     #tools .modes{display:flex;gap:4px;padding:4px;background:#0a1321;border-radius:12px;margin:10px 10px 0}
+    #tools #actionModes{margin:0 0 10px}
     #tools .modes button{flex:1;border-radius:9px;min-height:46px;color:var(--soft)}
     #tools .modes button[aria-pressed=true]{color:#102922;background:var(--mint);font-weight:600}
     #tools label{display:flex;align-items:center;gap:12px;min-height:52px;padding:0 14px;color:var(--soft);font-size:13px}
@@ -1036,7 +1068,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   launcher.textContent='☰';
   launcher.setAttribute('aria-label','桌面工具');
   guide.innerHTML='<b>远程桌面手势</b>'+(control?
-    '触摸板上单指移动鼠标，双指滚动。<br>在画面上捏合缩放，放大后单指平移。<br>直接触摸模式请用双指平移。<br>点按小地图跳转，拖动方框调整视口。<br>「上个应用」切回最近使用的应用，「总览」展开窗口供选择。':
+    '触摸板上单指移动鼠标，双指滚动。<br>在画面上捏合缩放，放大后单指平移。<br>直接触摸模式请用双指平移。<br>点按小地图跳转，拖动方框调整视口。<br>「上个应用」切回最近使用的应用，「总览」展开窗口供选择。<br>演示时在 ☰ 选择「放映控制」，用方向键前后翻页，Esc 结束放映。':
     '当前仅查看。单指平移，双指捏合缩放。放大后可点按小地图跳转或拖动方框。')+
     '<button id="dismiss">知道了</button>';
   get('dismiss').onclick=()=>{seen=1;save();guide.hidden=true};
@@ -1093,7 +1125,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
       if(stats)stats.hidden=true;
     }
     menu.classList.toggle('windowsOnly',open&&windowsOnly);
-    head.querySelector('strong').textContent=windowsOnly?'当前窗口':'桌面控制';
+    head.querySelector('strong').textContent=windowsOnly?(slideMode?'放映控制':'当前窗口'):'桌面控制';
     menu.hidden=shade.hidden=!open;
     launcher.setAttribute('aria-expanded',String(open));
     launcher.setAttribute('aria-label',open?'关闭控制面板':'桌面工具');
@@ -1134,9 +1166,34 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     menu.dataset.side=right?'right':'left';
   }
   let label;
-  let windowTools;
+  let slideMode=false;
+  let windowTools,windowModeButton,slideModeButton;
+  function chooseActions(active,save=true){
+    if(!control||!windowTools)return;
+    if(save&&(!enabled()||document.hidden))return;
+    if(save)prefs?.setSlideControls?.(active);
+    windowModeButton.setAttribute('aria-pressed',String(!active));
+    slideModeButton.setAttribute('aria-pressed',String(active));
+    if(active===slideMode)return;
+    slideMode=active;
+    const end=()=>chooseActions(false);
+    windowTools.setSlides(active,end);
+    tray?.setSlides(active,end);
+    if(menu.classList.contains('windowsOnly'))head.querySelector('strong').textContent=active?'放映控制':'当前窗口';
+    if(!active){windowTools.poll();tray?.poll()}
+  }
+  function restoreActions(){
+    if(prefs?.slideControls)chooseActions(prefs.slideControls(),false);
+  }
   let tray;
   if(control){
+    const actions=document.createElement('div');
+    actions.className='modes';actions.id='actionModes';
+    actions.setAttribute('role','group');actions.setAttribute('aria-label','快捷按钮功能');
+    quick.before(actions);
+    windowModeButton=button(actions,'窗口控制',()=>chooseActions(false));
+    slideModeButton=button(actions,'放映控制',()=>chooseActions(true));
+    windowModeButton.id='windowMode';slideModeButton.id='slideMode';
     windowTools=installWindowTools(quick,windowAction,shortcut,
       ()=>enabled()&&!menu.hidden&&menu.classList.contains('windowsOnly')&&!document.hidden);
     input.addEventListener('focus',()=>{if(enabled())controls.typing?.(true)});
@@ -1211,6 +1268,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   details.textContent='连接详情';
   attach(details,'info');
   if(control)tray=installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorate,menu,session,prefs,guide});
+  if(control)chooseActions(prefs?.slideControls?.()===true,false);
   if(control&&!clipboard){
     const notice=document.createElement('small');
     notice.textContent='当前连接暂不支持自动同步';
@@ -1257,7 +1315,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   new ResizeObserver(place).observe(screen);
   footer.hidden=true;
   return {
-    pause,attach,hideKeys,
+    pause,attach,hideKeys,restoreActions,
     focusField(kind){
       if(!control||!enabled()||!menu.hidden||!guide.hidden||document.hidden)return false;
       if(kind==='none'){
@@ -1276,7 +1334,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     },
     windowResult(value){windowTools?.result(value);tray?.result(value)},
     curtainState(state,blocked){tray?.curtain(state,blocked)},
-    refreshWindows(){tray?.refresh()},
+    refreshWindows(){restoreActions();tray?.refresh()},
     pollWindows(){windowTools?.poll();tray?.poll()},
     displaySelected(index){
       if(displayButton)displayButton.dataset.value='显示器 '+index;

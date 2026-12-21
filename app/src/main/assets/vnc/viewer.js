@@ -216,6 +216,7 @@ window.addEventListener('message',async event=>{
         this._gestures.attach(this._canvas);
         this.viewOnly=readOnly;
         paused=false;
+        toolbar?.restoreActions();
         meter?.resume();
       }
       pauseInput(){

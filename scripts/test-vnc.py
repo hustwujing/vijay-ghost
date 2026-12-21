@@ -290,6 +290,16 @@ def check_keyboard_tray(browser):
     assert page.locator('#keyDock').is_visible()
     page.evaluate("window.dispatchEvent(new Event('desktopimehidden'))")
     restored()
+    page.locator('#launcher').click()
+    page.locator('#slideMode').click()
+    page.locator('#launcher').click()
+    page.evaluate('rx.length=0')
+    for action in ('Prev','Next','End'):
+        page.locator('#barSlide'+action).click()
+    wait(page,"rx.filter(x=>x.startsWith('input:')).length>=3 && rx.filter(x=>x.startsWith('release:')).length>=3")
+    keys=[base64.b64decode(s.split(':')[2]) for s in page.evaluate('rx') if s.startswith('input:')]
+    assert [int.from_bytes(k[4:8],'big') for k in keys if k[:2]==bytes([4,1])]==[0xff51,0xff53,0xff1b]
+    assert page.locator('#barMax').is_disabled() and page.locator('#barSlideEnd').is_hidden()
     close(page)
 
 

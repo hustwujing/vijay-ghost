@@ -65,6 +65,14 @@ final class DesktopWebView extends WebView {
             viewer = view;
         }
 
+        @JavascriptInterface public boolean slideControls() {
+            return viewer!=null && viewer.getContext() instanceof RemoteDesktopActivity &&
+                ((RemoteDesktopActivity)viewer.getContext()).slideControls;
+        }
+        @JavascriptInterface public void setSlideControls(boolean enabled) {
+            if(viewer!=null && viewer.getContext() instanceof RemoteDesktopActivity)
+                ((RemoteDesktopActivity)viewer.getContext()).slideControls=enabled;
+        }
         @JavascriptInterface public String loadMachine() { return preferences.getString("geometry", ""); }
         @JavascriptInterface public void saveMachine(String state) {
             if (state == null || state.length()>36 ||

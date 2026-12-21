@@ -41,6 +41,8 @@ import java.util.function.BiFunction;
 
 /** One Activity owns routing, prompts and input. Views and credentials never survive recreation. */
 public final class RemoteDesktopActivity extends Activity {
+    // Shared by both WebViews only for this session, never saved to machine preferences.
+    volatile boolean slideControls;
     interface TransportFactory {
         RemoteDesktopTransport create(Route route, long generation);
     }

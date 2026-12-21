@@ -154,5 +154,33 @@ with sync_playwright() as pw:
     page.evaluate("sent.length=0;toolbar.pollWindows()")
     assert not page.evaluate("sent.includes('window:status')")
     page.mouse.up()
+    page.evaluate("channel.onmessage({data:'window:normal'})")
+    page.locator('#launcher').click()
+    page.evaluate('''()=>{
+        window.slides=false;
+        DesktopPreferences.slideControls=()=>slides;
+        DesktopPreferences.setSlideControls=v=>slides=v;
+    }''')
+    page.locator('#slideMode').click(timeout=1500)
+    assert page.evaluate('slides')
+    assert page.locator('#tools').is_visible()
+    page.locator('#launcher').click()
+    page.evaluate("sent.length=0;toolbar.pollWindows();channel.onmessage({data:'window:unavailable'})")
+    assert page.locator('#barClose').is_hidden() and page.locator('#barMax').is_hidden()
+    page.locator('#barSlidePrev').click()
+    page.locator('#barSlideNext').click()
+    page.locator('#barSlideEnd').click()
+    assert page.evaluate("sent.filter(s=>s.startsWith('{')).map(s=>JSON.parse(s).value)")==['Left','Right','Escape']
+    assert not page.evaluate("sent.some(s=>s.startsWith('window:')&&s!=='window:status')")
+    assert page.locator('#barMax').is_visible() and not page.evaluate('slides')
+    page.evaluate("slides=true;toolbar.refreshWindows()")
+    assert page.locator('#barSlideNext').is_visible()
+    page.evaluate("slides=false;toolbar.refreshWindows()")
+    assert page.locator('#barMax').is_visible()
+    page.locator('#launcher').click(delay=600)
+    page.locator('#slideMode').click()
+    assert page.locator('#windowSlideNext').is_visible()
+    page.locator('#windowMode').click()
+    assert page.locator('#windowMax').is_visible()
     assert not errors,errors
     browser.close()
