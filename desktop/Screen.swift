@@ -100,8 +100,79 @@ final class Screen: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Senda
 struct Input: Decodable {
     let kind: String
     var payloadBytes: Int64?
+    var editID: Int?
     var x, y: Double?
     var value: String?
+}
+
+// Check a remote editing shortcut without reading the text or clipboard data.
+struct DesktopEditReceipt {
+    let id: Int
+    let pid: pid_t
+    private let revision: Int?
+    private let field: AXUIElement?
+    private let previous: Selection?
+
+    struct Selection: Equatable {
+        let count, location, length: Int
+        func replaced(by next: Selection) -> Bool {
+            // A pure caret move is not an insertion.
+            next.length == 0 && next.location > location &&
+                next.count - count + length == next.location - location
+        }
+    }
+
+    private static func focused(_ pid: pid_t) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.04)
+        var result: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &result) == .success,
+              let result, CFGetTypeID(result) == AXUIElementGetTypeID() else { return nil }
+        return (result as! AXUIElement)
+    }
+
+    private static func selection(_ element: AXUIElement) -> Selection? {
+        AXUIElementSetMessagingTimeout(element, 0.04)
+        let attrs = [kAXSubroleAttribute, kAXNumberOfCharactersAttribute, kAXSelectedTextRangeAttribute]
+        var values: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(element, attrs as CFArray, [], &values) == .success,
+              let items = values as? [AnyObject], items.count == 3,
+              items[0] as? String != "AXSecureTextField",
+              let count = items[1] as? Int, CFGetTypeID(items[2]) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        guard AXValueGetValue(items[2] as! AXValue, .cfRange, &range),
+              range.location >= 0, range.length >= 0, range.location <= count,
+              range.length <= count - range.location else { return nil }
+        return Selection(count:count, location:range.location, length:range.length)
+    }
+
+    @MainActor init?(_ input: Input) {
+        guard input.kind == "shortcut", let token = input.editID, (1...999999999).contains(token),
+              let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              pid != getpid() else { return nil }
+        self.id = token
+        self.pid = pid
+        switch input.value {
+        case "Cmd+C", "Cmd+X":
+            revision = NSPasteboard.general.changeCount
+            field = nil
+            previous = nil
+        case "Cmd+V":
+            guard let target = Self.focused(pid), let selection = Self.selection(target) else { return nil }
+            field = target
+            previous = selection
+            revision = nil
+        default: return nil
+        }
+    }
+
+    @MainActor func confirmed() -> Bool {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+        if let revision { return NSPasteboard.general.changeCount != revision }
+        guard let field, let previous, let current = Self.focused(pid), CFEqual(field,current),
+              let next = Self.selection(current) else { return false }
+        return previous.replaced(by:next)
+    }
 }
 
 // Never read AXValue, selected text, field names or the contents of a document.

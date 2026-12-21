@@ -182,7 +182,8 @@ with sync_playwright() as pw:
         page.locator('[data-mod="Cmd"]').dblclick()
         page.keyboard.press('Shift+z')
         page.keyboard.press('c')
-        assert page.evaluate("messages.splice(0)")==[dict(kind="shortcut",value=v) for v in ["Cmd+Shift+Z","Cmd+C"]]
+        assert page.evaluate("messages.splice(0)")==[dict(kind="shortcut",value="Cmd+Shift+Z"),
+            dict(kind="shortcut",value="Cmd+C",editID=1)]
         page.evaluate("desktopInput('pause-input');desktopInput('resume-input')")
         assert page.locator('form input').is_hidden()
         page.keyboard.press('Control+c')

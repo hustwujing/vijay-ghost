@@ -1,11 +1,13 @@
 import AppKit
+import UniformTypeIdentifiers
 
 // A focused phone polls one request at a time. No timer or pasteboard observer on Mac.
 final class DesktopClipboard {
     private let count: () -> Int
     private let read: () -> String?
-    private let write: (String) -> Void
+    private let write: (String) -> Bool
     private var sequence = 0, part = 0, expected = -1, acknowledged = -1
+    private var previousRevision = -1
     private var pending = ""
     private var deadline = Date.distantPast
 
@@ -20,7 +22,7 @@ final class DesktopClipboard {
         return locked as? Bool == false
     }
 
-    init(eligible: @escaping () -> Bool, count: @escaping () -> Int, read: @escaping () -> String?, write: @escaping (String) -> Void) {
+    init(eligible: @escaping () -> Bool, count: @escaping () -> Int, read: @escaping () -> String?, write: @escaping (String) -> Bool) {
         self.eligible = eligible
         self.count = count
         self.read = read
@@ -31,18 +33,34 @@ final class DesktopClipboard {
         return DesktopClipboard(eligible: {
             Self.eligible(CGSessionCopyCurrentDictionary() as? [String: Any], uid: getuid())
         }, count: { NSPasteboard.general.changeCount }, read: {
-            let board = NSPasteboard.general
-            guard let items = board.pasteboardItems, items.count == 1,
-                  items[0].types.allSatisfy({ [.string, NSPasteboard.PasteboardType("NSStringPboardType")].contains($0) })
-            else { return nil }
-            return items[0].string(forType: .string)
+            plain(NSPasteboard.general.pasteboardItems ?? [])
         }, write: { text in
             let item = NSPasteboardItem()
-            guard item.setString(text, forType: .string) else { return }
+            guard item.setString(text, forType: .string) else { return false }
             let board = NSPasteboard.general
             board.clearContents()
-            board.writeObjects([item])
+            return board.writeObjects([item])
         })
+    }
+
+    // Office editors advertise alternate representations of the same text.
+    // Only fetch the plain string. Unknown, concealed, URL and file types veto it.
+    private static let textTypes: Set<String> = [
+        "public.utf8-plain-text", "NSStringPboardType", "public.utf16-external-plain-text",
+        "public.utf16-plain-text", "CorePasteboardFlavorType 0x75743136",
+        "public.rtf", "NeXT Rich Text Format v1.0 pasteboard type", "text/richtext",
+        "public.html", "Apple HTML pasteboard type", "text/html", "text/plain",
+        "application/vnd.oasis.opendocument.text-flat-xml", "application/x-openoffice-internal"
+    ]
+
+    static func plain(_ items: [NSPasteboardItem]) -> String? {
+        guard items.count == 1, items[0].types.contains(.string) else { return nil }
+        for type in items[0].types where !textTypes.contains(type.rawValue) {
+            guard type.rawValue.hasPrefix("dyn."),
+                  let aliases = UTType(type.rawValue)?.tags[UTTagClass(rawValue:"com.apple.nspboard-type")],
+                  !aliases.isEmpty, aliases.allSatisfy(textTypes.contains) else { return nil }
+        }
+        return items[0].string(forType: .string)
     }
 
     static func safe(_ text: String) -> Bool {
@@ -93,6 +111,7 @@ final class DesktopClipboard {
         pending = ""
         part = -1
         acknowledged = -1
+        previousRevision = -1
         deadline = .distantPast
     }
 
@@ -128,7 +147,11 @@ final class DesktopClipboard {
         part += 1
         guard fields[3] == "1" else { return nil }
         defer { pending = ""; part = -1 }
-        guard revision == -1 || revision >= 0 && acknowledged == revision else { return nil }
+        // A reply can be lost as the phone loses focus. Only retry the last
+        // observed revision, and still compare it with the current pasteboard.
+        guard revision == -1 || revision >= 0 && (acknowledged == revision || previousRevision == revision)
+            else { return nil }
+        previousRevision = revision
         guard eligible() else { return denied() }
         let current = count()
         guard eligible() else { return denied() }
@@ -145,8 +168,7 @@ final class DesktopClipboard {
                 guard eligible() else { return denied() }
                 guard count() == current else { return nil }
                 guard eligible() else { return denied() }
-                write(text)
-                guard eligible() else { return denied() }
+                guard write(text), eligible() else { return denied() }
                 acknowledged = count()
                 guard eligible() else { return denied() }
                 return "\(id):\(acknowledged):"

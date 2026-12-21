@@ -65,6 +65,20 @@ with sync_playwright() as pw:
     assert cmd.get_attribute('aria-pressed')=='false'
     page.locator('[data-chord="Cmd+Tab"]').tap()
     assert events()==[['shortcut','Cmd+Tab']]*2,events()
+    toast=page.locator('#editToast')
+    for key, label in [('C','已复制'),('X','已剪切'),('V','已粘贴')]:
+        page.locator(f'[data-chord="Cmd+{key}"]').tap()
+        token=page.evaluate("JSON.parse(sent.at(-1)).editID")
+        assert token and toast.is_hidden()
+        page.evaluate("id=>channel.onmessage({data:'clip:1:0:'+(id+1)+':ok'})",token)
+        assert toast.is_hidden()
+        page.evaluate("id=>channel.onmessage({data:'clip:1:0:'+id+':ok'})",token)
+        assert toast.is_visible() and toast.text_content()==label
+        page.wait_for_function("document.querySelector('#editToast').hidden",timeout=2000)
+        page.evaluate("id=>channel.onmessage({data:'clip:1:0:'+id+':ok'})",token)
+        assert toast.is_hidden()
+    page.evaluate('desktopSyncNotice(true)')
+    assert toast.text_content()=='已同步到 Mac'
     page.locator('#hideKeys').click()
     page.evaluate("reply(last,'text')")
     assert dock.is_hidden() and page.locator('#tools').is_hidden()

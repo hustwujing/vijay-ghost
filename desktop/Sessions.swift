@@ -99,6 +99,7 @@ private final class SoundOutput: NSObject, SCStreamOutput, SCStreamDelegate, @un
     let sound = SoundConsent()
     let inputDevice = DesktopInput()
     var focusCheck: Task<Void,Never>?
+    var editCheck: Task<Void,Never>?
     let control: Bool
     var phone: TrustedPhone?
     var checkedAutoCurtain = false
@@ -117,6 +118,7 @@ private final class SoundOutput: NSObject, SCStreamOutput, SCStreamDelegate, @un
     func stop() {
         guard !stopping else { return }
         focusCheck?.cancel()
+        editCheck?.cancel()
         inputDevice.release()
         sound.check(false)
         stopping = true
@@ -172,6 +174,7 @@ final class FrameSink: @unchecked Sendable {
     func afterCurrentFrame(_ action: @escaping @Sendable () -> Void) {
         queue.async(execute: action)
     }
+    private let editSlot = DispatchSemaphore(value: 1)
     private let clipboardSlot = DispatchSemaphore(value: 1)
     private let resetSlot = DispatchSemaphore(value: 1)
     private let displaySlot = DispatchSemaphore(value: 1)
@@ -212,7 +215,8 @@ final class FrameSink: @unchecked Sendable {
     }
 
     func sendClipboard(_ value: String) {
-        let slot = value == "0:0:-" ? resetSlot : clipboardSlot
+        // Request zero is reserved for notices, never a clipboard transfer.
+        let slot = value == "0:0:-" ? resetSlot : (value.hasPrefix("0:") ? editSlot : clipboardSlot)
         guard slot.wait(timeout: .now()) == .success else { return }
         queue.async { [self] in
             defer { slot.signal() }

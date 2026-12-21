@@ -632,6 +632,11 @@ final class WebRtcTransport implements RemoteDesktopTransport {
 
     private boolean pageResumed;
 
+    void clipboardSynced(boolean toMac) {
+        if (viewer != null && !closed && macAuthenticated && control)
+            viewer.evaluateJavascript("desktopSyncNotice(" + toMac + ")", null);
+    }
+
     @Override public void clipboard(String value) {
         if (viewer != null && !closed && macAuthenticated && control)
             viewer.evaluateJavascript("desktopClipboard(" + JSONObject.quote(value) + ")", null);

@@ -72,6 +72,56 @@ public class DesktopClipboardTest {
         assertEquals(0,memory.writes);
     }
 
+    @Test public void foregroundReturnComparesBothSidesWithoutUploadingOldText() {
+        class Versioned extends Memory {
+            long version = 10;
+            public long version() { return version; }
+            public boolean changed() { return false; }
+        }
+        Versioned board = new Versioned();
+        java.util.List<Boolean> notices = new java.util.ArrayList<>();
+        DesktopClipboard bridge = new DesktopClipboard(board, sent::add, () -> conflicts++, notices::add);
+        bridge.poll(0);
+        bridge.receive("1:1:4:",1);
+        bridge.suspend();
+        board.active = false;
+        board.version++;
+        board.text = "a";
+        assertEquals(1,sent.size());
+        board.active = true;
+        bridge.poll(4);
+        assertEquals("2:4:0:1:YQ==",sent.get(1));
+        assertTrue(notices.isEmpty());
+        bridge.receive("1:2:5:",5);
+        assertEquals(java.util.Collections.singletonList(true),notices);
+        bridge.suspend();
+        bridge.poll(6);
+        assertEquals("3:5:0:1:",sent.get(2));
+        bridge.receive("1:3:6:Yg==",7);
+        assertEquals("b",board.text);
+        bridge.poll(8);
+        bridge.suspend();
+        board.version++;
+        board.text = "c";
+        bridge.receive("1:4:7:ZA==",9);
+        assertEquals("c",board.text);
+        bridge.poll(10);
+        bridge.receive("1:5:7:ZA==",11);
+        assertEquals(1,conflicts);
+        assertEquals("c",board.text);
+        assertEquals(java.util.Arrays.asList(true,false),notices);
+    }
+
+    @Test public void hardStopDiscardsSuspendedBaseline() {
+        sync.poll(0);
+        sync.receive("1:1:3:",1);
+        sync.suspend();
+        sync.stop();
+        memory.text="copied while locked";
+        sync.poll(2);
+        assertTrue(sent.get(sent.size()-1).endsWith(":-1:0:1:"));
+    }
+
     @Test public void plainTextOnly() {
         android.content.ClipData data = android.content.ClipData.newPlainText("note", "hello");
         assertEquals("hello", DesktopClipboard.plain(data));

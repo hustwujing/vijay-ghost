@@ -1172,7 +1172,23 @@ import UserNotifications
             case "key", "text", "shortcut": peer.diagnostics?.input(.keyCount)
             default: break
             }
+            if input.kind != "move" { peer.editCheck?.cancel() }
+            let receipt = DesktopEditReceipt(input)
             peer.inputDevice.send(input, to:bounds)
+            if let receipt {
+                peer.editCheck = Task { @MainActor [weak self, weak peer] in
+                    for delay in [100, 180, 280] {
+                        try? await Task.sleep(for: .milliseconds(delay))
+                        guard !Task.isCancelled, let self, let peer, self.sessions.acceptsInput(peer),
+                              self.allowControl, AXIsProcessTrusted(), self.hub.inputBounds(for:peer) == bounds,
+                              !self.grantingCurtain, self.curtain?.paused != true else { return }
+                        if receipt.confirmed() {
+                            self.hub.sendClipboard("0:\(receipt.id):ok", to:peer)
+                            return
+                        }
+                    }
+                }
+            }
             if input.kind=="click" || input.kind=="double" {
                 checkTextFocus(input,peer:peer,bounds:bounds)
             }

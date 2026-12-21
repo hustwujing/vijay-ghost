@@ -1,6 +1,18 @@
 import AppKit
 @main struct TestClipboard {
     static func main() {
+        let rich = NSPasteboardItem()
+        rich.setString("普通文字",forType:.string)
+        rich.setString("ignored",forType:.rtf)
+        rich.setString("ignored",forType:.init("dyn.ah62d4rv4gu80c6durvy0g2pyrf106p52fz11a3psr7xgq4pdqy00w5xyqz3g62pq"))
+        precondition(DesktopClipboard.plain([rich]) == "普通文字")
+        precondition(DesktopClipboard.plain([rich,rich]) == nil)
+        for type in [NSPasteboard.PasteboardType.fileURL,.URL,.init("org.nspasteboard.ConcealedType"),.init("unknown.private")] {
+            let protected = NSPasteboardItem()
+            protected.setString("example",forType:.string)
+            protected.setString("ignore",forType:type)
+            precondition(DesktopClipboard.plain([protected]) == nil)
+        }
         let active: [String: Any] = [kCGSessionOnConsoleKey: true, kCGSessionLoginDoneKey: true,
                                      kCGSessionUserIDKey: 501]
         var session: [String: Any]? = active
@@ -34,7 +46,7 @@ import AppKit
         precondition(!DesktopClipboard.safe("https://example.org"))
         var revision = 1
         var text = "before"
-        let board = DesktopClipboard(eligible: { true }, count: { revision }, read: { text }, write: { text = $0; revision += 1 })
+        let board = DesktopClipboard(eligible: { true }, count: { revision }, read: { text }, write: { text = $0; revision += 1; return true })
         precondition(board.receive("1:-1:0:1:") == "1:1:")
         precondition(board.receive("2:1:0:1:") == "2:1:")
         revision += 1
@@ -71,5 +83,10 @@ import AppKit
         precondition(board.receive("13:4:0:1:YQ==") == nil)
         precondition(board.receive("14:-1:0:1:") == "14:4:")
         precondition(text == full)
+        text = "a"
+        revision += 1
+        precondition(board.receive("15:4:0:1:") == "15:5:YQ==")
+        precondition(board.receive("16:4:0:1:Yg==") == "16:5:YQ==")
+        precondition(text == "a")
     }
 }

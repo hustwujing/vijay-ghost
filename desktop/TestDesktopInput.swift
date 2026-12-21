@@ -70,6 +70,12 @@ import AppKit
         precondition(switchKeys.map { $0.getIntegerValueField(.keyboardEventKeycode) } == [55,48,48,55])
         precondition(switchKeys.dropLast().allSatisfy { $0.flags.contains(.maskCommand) })
         precondition(switchKeys.last?.flags.isEmpty == true)
+        typealias Selection = DesktopEditReceipt.Selection
+        let caret = Selection(count:10,location:2,length:0)
+        precondition(!caret.replaced(by:caret))
+        precondition(!caret.replaced(by:Selection(count:10,location:5,length:0)))
+        precondition(caret.replaced(by:Selection(count:13,location:5,length:0)))
+        precondition(Selection(count:10,location:2,length:3).replaced(by:Selection(count:10,location:5,length:0)))
         print("Desktop input tests passed")
     }
 }

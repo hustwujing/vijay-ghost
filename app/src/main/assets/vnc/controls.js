@@ -1347,7 +1347,7 @@ function installShortcutKeys({strip,input,enabled,shortcut}){
     if(sticky()){e.stopImmediatePropagation();press('Enter')}
   },true);
   const chords={Escape:'Esc',Tab:'Tab',Left:'←',Up:'↑',Down:'↓',Right:'→',Backspace:'⌫',
-    'Cmd+C':'⌘C','Cmd+V':'⌘V','Cmd+A':'⌘A','Cmd+Z':'⌘Z','Cmd+Tab':'⌘Tab','Cmd+Space':'⌘空格','Ctrl+C':'Ctrl C'};
+    'Cmd+C':'⌘C','Cmd+X':'⌘X','Cmd+V':'⌘V','Cmd+A':'⌘A','Cmd+Z':'⌘Z','Cmd+Tab':'⌘Tab','Cmd+Space':'⌘空格','Ctrl+C':'Ctrl C'};
   for(const [chord,label] of Object.entries(chords)){
     const b=chord==='Backspace'?backspace:add(label);
     b.dataset.chord=chord;

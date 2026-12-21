@@ -282,8 +282,15 @@ public final class RemoteDesktopActivity extends Activity {
         }, "desktop-log-management").start();
     }
 
+    private final android.content.BroadcastReceiver screenOff = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction()) && current != null) current.stopClipboard();
+        }
+    };
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        registerReceiver(screenOff, new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF));
         networks = getSystemService(ConnectivityManager.class);
         recovery = new DesktopReconnect(state == null ? now() : state.getLong("desktopStart", now()));
         if (state != null) recovery.attempts = state.getInt("desktopAttempts");
@@ -1081,13 +1088,24 @@ public final class RemoteDesktopActivity extends Activity {
         private final Runnable clipboardTick = this::syncClipboard;
 
         private boolean eligible() {
+            return continuousControl() && inputEnabled && resumed && hasWindowFocus();
+        }
+
+        private boolean continuousControl() {
             return current == this && accepts(generation) && control && route == Route.WEBRTC &&
-                authenticated && firstFrame && live && inputEnabled && resumed && hasWindowFocus() &&
+                authenticated && firstFrame && live &&
                 !disconnected && !restoring && now() < recovery.deadline && transport instanceof WebRtcTransport;
         }
 
         private boolean syncEnabled() {
             return getSharedPreferences("desktop_clipboard", MODE_PRIVATE).getBoolean(machine.getId(), true);
+        }
+
+        private void suspendClipboard() {
+            if (!continuousControl() || !syncEnabled()) { stopClipboard(); return; }
+            ui.removeCallbacks(clipboardTick);
+            if (clipboard != null) clipboard.suspend();
+            dismissConflict();
         }
 
         private void stopClipboard() {
@@ -1103,7 +1121,8 @@ public final class RemoteDesktopActivity extends Activity {
 
         private void syncClipboard() {
             ui.removeCallbacks(clipboardTick);
-            if (!eligible() || !syncEnabled()) { stopClipboard(); return; }
+            if (!eligible()) { suspendClipboard(); return; }
+            if (!syncEnabled()) { stopClipboard(); return; }
             if (unsupported) return;
             if (clipboard != null && clipboard.baselineTimedOut(now())) {
                 unsupported = true;
@@ -1119,7 +1138,8 @@ public final class RemoteDesktopActivity extends Activity {
                     android.widget.Toast.LENGTH_LONG).show();
             }
             if (clipboard == null) clipboard = new DesktopClipboard(
-                DesktopClipboard.system(RemoteDesktopActivity.this), transport::clipboard, this::showConflict);
+                DesktopClipboard.system(RemoteDesktopActivity.this), transport::clipboard, this::showConflict,
+                ((WebRtcTransport) transport)::clipboardSynced);
             try { clipboard.poll(now()); }
             catch (RuntimeException unavailable) { stopClipboard(); return; }
             if (!clipboard.hasConflict()) dismissConflict();
@@ -1127,29 +1147,13 @@ public final class RemoteDesktopActivity extends Activity {
         }
 
         private void showConflict() {
-            android.widget.LinearLayout choices = new android.widget.LinearLayout(RemoteDesktopActivity.this);
-            choices.setOrientation(android.widget.LinearLayout.VERTICAL);
-            choices.setBackgroundColor(0xff162439);
-            android.widget.TextView title = new android.widget.TextView(RemoteDesktopActivity.this);
-            title.setText("两端都有新内容");
-            title.setTextColor(android.graphics.Color.WHITE);
-            choices.addView(title);
-            String[] labels = {"跳过", "使用 Mac 内容", "使用手机内容"};
-            for (int i = 0; i < labels.length; i++) {
-                int choice = i;
-                android.widget.Button button = new android.widget.Button(RemoteDesktopActivity.this);
-                button.setText(labels[i]);
-                button.setOnClickListener(v -> {
-                    if (conflict != choices || !eligible() || !syncEnabled()) return;
-                    content.removeView(choices);
-                    conflict = null;
-                    try { clipboard.resolve(choice, now()); }
-                    catch (RuntimeException unavailable) { stopClipboard(); }
-                });
-                choices.addView(button);
-            }
-            conflict = choices;
-            content.addView(choices, new FrameLayout.LayoutParams(-2, -2, android.view.Gravity.CENTER));
+            conflict = new ClipboardConflictView(RemoteDesktopActivity.this, (view, choice) -> {
+                if (conflict != view || !eligible() || !syncEnabled()) return;
+                dismissConflict();
+                try { clipboard.resolve(choice, now()); }
+                catch (RuntimeException unavailable) { stopClipboard(); }
+            });
+            content.addView(conflict, new FrameLayout.LayoutParams(-1, -1));
         }
 
         @Override public void onClipboard(long token, String value) {
@@ -1159,7 +1163,7 @@ public final class RemoteDesktopActivity extends Activity {
                 new android.app.AlertDialog.Builder(RemoteDesktopActivity.this)
                     .setTitle(unsupported ? "当前连接暂不支持自动同步" :
                         enabled ? "剪贴板同步已开启" : "剪贴板同步已关闭")
-                    .setMessage("仅在前台控制时双向同步新复制的纯文本，可能包含未标记的秘密。不会自动粘贴。")
+                    .setMessage("返回同一控制会话后同步新复制的纯文本。两端都复制时由你选择。可能包含未标记的秘密，不会自动粘贴。")
                     .setPositiveButton(enabled ? "关闭同步" : "开启同步", (dialog, which) -> {
                         if (current != this || stopped) return;
                         unsupported = false;
@@ -1178,7 +1182,7 @@ public final class RemoteDesktopActivity extends Activity {
 
         void updateInput() {
             boolean enabled = resumed && live && !disconnected && !stopped && now() < recovery.deadline;
-            if (!enabled) stopClipboard();
+            if (!enabled) suspendClipboard();
             if (inputEnabled == enabled) return;
             inputEnabled = enabled;
             transport.setInputEnabled(enabled);
@@ -1206,7 +1210,7 @@ public final class RemoteDesktopActivity extends Activity {
         super.onWindowFocusChanged(focused);
         if (current != null) {
             if (focused) current.syncClipboard();
-            else current.stopClipboard();
+            else current.suspendClipboard();
         }
     }
 
@@ -1295,6 +1299,7 @@ public final class RemoteDesktopActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        unregisterReceiver(screenOff);
         release();
         super.onDestroy();
     }

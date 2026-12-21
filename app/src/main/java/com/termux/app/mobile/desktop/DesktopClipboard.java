@@ -94,22 +94,43 @@ final class DesktopClipboard {
     private final Board board;
     private final Consumer<String> send;
     private final Runnable conflict;
+    private final Consumer<Boolean> syncedToMac;
+    private boolean uploading;
     private long id, revision = -1, deadline;
     private byte[] local, sent;
     private String incoming;
     private StringBuilder response;
     private boolean running, excludedChange;
+    private long observedVersion;
+    private boolean suspended;
     private int choice;
     private long conflictDeadline, conflictVersion;
     private byte[] conflictHash;
 
     DesktopClipboard(Board board, Consumer<String> send, Runnable conflict) {
+        this(board, send, conflict, ignored -> {});
+    }
+
+    DesktopClipboard(Board board, Consumer<String> send, Runnable conflict, Consumer<Boolean> syncedToMac) {
+        this.syncedToMac = syncedToMac;
         this.board = board;
         this.send = send;
         this.conflict = conflict;
     }
 
+    // Only keep change metadata across focus loss on the same live connection.
+    void suspend() {
+        if (!running) return;
+        if (revision < 0 || incoming != null) { stop(); return; }
+        running = false;
+        suspended = true;
+        response = null;
+        sent = null;
+        board.stop();
+    }
+
     void stop() {
+        suspended = false;
         boolean wasRunning = running;
         running = false;
         choice = 0;
@@ -143,7 +164,10 @@ final class DesktopClipboard {
             board.start();
             running = true;
         }
-        boolean changed = board.changed();
+        long version = board.version();
+        boolean changed = board.changed() || ((suspended || revision >= 0) && version != observedVersion);
+        observedVersion = version;
+        suspended = false;
         String text = changed ? board.read() : null;
         excludedChange = changed && text == null;
         sent = changed ? hash(text) : local;
@@ -154,6 +178,7 @@ final class DesktopClipboard {
     }
 
     private void request(String data, long now) {
+        uploading = !data.isEmpty();
         response = new StringBuilder();
         deadline = now + 3000;
         id++;
@@ -188,16 +213,24 @@ final class DesktopClipboard {
                     return;
                 }
                 if (choice == 1) board.write(incoming);
+                if (choice == 1 || next != revision) syncedToMac.accept(choice == 2);
                 stop();
                 return;
             }
+            boolean uploaded = uploading && next != revision;
             revision = next;
-            if (fields[2].isEmpty()) { local = sent; return; }
+            if (fields[2].isEmpty()) {
+                local = sent;
+                if (uploaded) syncedToMac.accept(true);
+                return;
+            }
             if (fields[2].equals("-")) { local = sent; return; }
             String text = StandardCharsets.UTF_8.newDecoder().decode(
                 ByteBuffer.wrap(Base64.decode(fields[2], Base64.NO_WRAP))).toString();
             if (!safe(text)) return;
-            boolean changed = board.changed();
+            long version = board.version();
+            boolean changed = board.changed() || version != observedVersion;
+            observedVersion = version;
             String current = changed ? board.read() : null;
             if (text.equals(current)) { local = hash(current); return; }
             byte[] latest = changed ? hash(current) : sent;
@@ -209,7 +242,9 @@ final class DesktopClipboard {
                 conflict.run();
             } else {
                 board.write(text);
+                observedVersion = board.version();
                 local = hash(text);
+                syncedToMac.accept(false);
             }
         } catch (IllegalArgumentException | java.nio.charset.CharacterCodingException malformed) {
             stop();
