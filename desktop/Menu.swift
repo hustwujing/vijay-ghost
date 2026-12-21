@@ -190,6 +190,7 @@ import UserNotifications
         menu.addItem(.separator())
         screenItem = add("录屏权限", "display", #selector(screenSettings))
         inputItem = add("辅助功能权限", "keyboard", #selector(inputSettings))
+        add("检查文件访问…", "folder.badge.questionmark", #selector(checkFileAccess(_:)))
         add("远程连接设置…", "questionmark.circle", #selector(showGuide))
         restartItem = add("重新启动以应用权限", "arrow.clockwise", #selector(restart))
         menu.addItem(.separator())
@@ -602,6 +603,41 @@ import UserNotifications
         dialog.addButton(withTitle: confirm == nil ? "知道了" : "取消")
         if let confirm { dialog.addButton(withTitle:confirm) }
         return dialog.runModal() == .alertSecondButtonReturn
+    }
+
+    @objc private func checkFileAccess(_ sender: NSMenuItem) {
+        sender.isEnabled = false
+        sender.title = "正在检查文件访问…"
+        Task { @MainActor in
+            let summary = await Task.detached(priority:.utility) {
+                SystemReadinessProbe().checkFileAccess()
+            }.value
+            sender.title = "检查文件访问…"
+            sender.isEnabled = true
+            let dialog = NSAlert()
+            dialog.messageText = "远程文件访问"
+            dialog.informativeText = """
+            \(summary)
+
+            只需互传文件时，可在当前用户主目录创建或打开 Vijay-Transfer。请用同一账号登录，在手机文件树刷新主目录。
+
+            如需访问下载、桌面或文稿，请检查「共享 → 远程登录 ⓘ」。完全磁盘访问会扩大远程用户的访问范围，请先核对允许登录的账号。
+            """
+            dialog.addButton(withTitle:"准备传输文件夹")
+            dialog.addButton(withTitle:"打开共享设置")
+            dialog.addButton(withTitle:"关闭").keyEquivalent = "\u{1b}"
+            NSApp.activate(ignoringOtherApps:true)
+            switch dialog.runModal() {
+            case .alertFirstButtonReturn:
+                guard let url = FileAccessCheck.prepareFolder(in:FileManager.default.homeDirectoryForCurrentUser),
+                      NSWorkspace.shared.open(url) else {
+                    _ = alert("无法打开传输文件夹", "请检查主目录里的 Vijay-Transfer 是否为本人专用的可读写文件夹。现有文件和权限未被修改。")
+                    return
+                }
+            case .alertSecondButtonReturn: ReadinessAction.sharing.openSettings()
+            default: break
+            }
+        }
     }
 
     @objc private func screenSettings() {

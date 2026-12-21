@@ -47,6 +47,15 @@ cat "$out"
 - 要听到 Mac 系统声音，在手机点「开启 Mac 系统声音」，再从 Mac 菜单核对手机配对码并允许本次共享，通过本机身份验证。其他应用播放的声音也可能传输。默认关闭，不录制麦克风。可在两端停止。
 - Mac 本机可在单个控制会话中点「本机隐私遮罩…」，完成本机身份验证后检查是否实际遮挡。现场保留解除和停止共享按钮，黑色区域点击会穿透。切屏或断开会解除遮挡。菜单栏、Dock、系统窗口、较高层窗口及其他显示器仍可能可见。遮罩不能替代系统锁屏。若出现「遮罩不可用」，请按屏幕仍可见处理。
 
+### 远程文件访问
+
+手机的文件树使用 SSH 远程登录服务提供的 SFTP。即使桌面共享和录屏权限正常，macOS 仍可能拒绝该服务读取「下载」「桌面」或「文稿」。
+
+1. 在手机上重现错误。用对应的 Mac 登录账号，在 3 分钟内点菜单栏 Vijay Ghost →「检查文件访问…」。
+2. 检查只查询本机系统日志中该账号三个目录的 SFTP 拒绝记录，不读取文件内容，不保存日志原文。没有记录、查询超时或日志不可用时显示「无法确认」。旧拒绝记录也可能出现在刚授权后的结果中，请以手机重试为准。
+3. 普通互传可点「准备传输文件夹」，在主目录创建或打开仅本人可访问的 `Vijay-Transfer`。同名文件、符号链接或权限过宽的已有目录会被拒绝，程序不会替你修改权限。回到手机刷新主目录，再进入该文件夹。
+4. 如确需访问受保护目录，可点「打开共享设置」，在「远程登录」旁点信息按钮核对允许登录的用户。请按组织策略决定是否启用「允许远程用户对磁盘进行完全访问」。此项扩大远程登录账号的访问范围，普通文件传输无须默认开启。详见[苹果远程登录说明](https://support.apple.com/zh-cn/guide/mac-help/mchlp1066/15.0/mac/15.0)。
+
 ### 手机输入和剪贴板
 
 手机操作步骤见[项目使用说明](../README.md#用手机操作-mac)。使用新版键盘和窗口控制时，请同时更新 Android 客户端、Mac 客户端及其媒体程序。更新后若系统询问是否允许读取连接密码或信任记录，请核对应用名称并为每一项选择「始终允许」。
@@ -123,7 +132,7 @@ swiftc -parse-as-library Screen.swift TrustedPhone.swift ConnectionPassword.swif
 
 系统询问是否允许 Vijay Ghost Desktop 读取连接密码或已信任手机时，请核对应用名称，为每一项选择「始终允许」。只点「允许」对当前进程有效。交互升级会在独立进程中复查，未通过的项目可点「重新授权」再试一次。取消或再次复查失败将保留旧版，可从「检查更新」重新开始。
 
-退出旧版后运行 `VG_INTERACTIVE_UPGRADE=1 VG_BUILD_NUMBER=23 desktop/build-mac.sh`，每次升级使用高于已安装版本的整数构建号。目标固定为 `~/Applications/Vijay Ghost Desktop.app`。首次安装允许密码、信任和系统权限待设置。升级时须在新进程中通过密码、信任钥匙串、录屏以及运行时和启动器检查。升级前已有的辅助功能授权必须保留，仅查看且此前未授权的用户无需新增授权。失败时恢复旧应用和启动器。若安装进程中断，重新运行安装器会先处理 `~/Applications/.vijay-recovery`。遇到恢复冲突请保留目录，核对目标，避免覆盖其他文件。
+退出旧版后运行 `VG_INTERACTIVE_UPGRADE=1 VG_BUILD_NUMBER=24 desktop/build-mac.sh`，每次升级使用高于已安装版本的整数构建号。目标固定为 `~/Applications/Vijay Ghost Desktop.app`。首次安装允许密码、信任和系统权限待设置。升级时须在新进程中通过密码、信任钥匙串、录屏以及运行时和启动器检查。升级前已有的辅助功能授权必须保留，仅查看且此前未授权的用户无需新增授权。失败时恢复旧应用和启动器。若安装进程中断，重新运行安装器会先处理 `~/Applications/.vijay-recovery`。遇到恢复冲突请保留目录，核对目标，避免覆盖其他文件。
 
 正式构建在两个原生构建机均设置 `VG_RELEASE=1` 和 `VG_DEVELOPER_ID`（Developer ID Application 身份），重新生成两份媒体程序。打包机还需导出独立核实的十位 `VG_TEAM_ID`、已配置的 `VG_NOTARY_PROFILE` 和递增的 `VG_BUILD_NUMBER`。运行 `desktop/build-mac.sh` 将向 Apple 提交签名包、等待公证并装订票据，然后在本机安装。已有公证包可用 `VG_RELEASE=1 VG_TEAM_ID=已核实的团队编号 desktop/install-app.sh /完整路径/应用.app` 安装。不同签名身份之间禁止自动覆盖。
 
@@ -134,7 +143,7 @@ swiftc -parse-as-library Screen.swift TrustedPhone.swift ConnectionPassword.swif
 例如，为已安装构建 14 的用户暂存下一版，沿用原构建的签名、架构和公证环境变量，运行以下命令。
 
 ```sh
-VG_STAGE_UPDATE=1 VG_VERSION=0.5.3 VG_BUILD_NUMBER=24 desktop/build-mac.sh
+VG_STAGE_UPDATE=1 VG_VERSION=0.5.3 VG_BUILD_NUMBER=25 desktop/build-mac.sh
 ```
 
 也可以将已公证的应用复制到目标机器后，以目标用户运行 `VG_RELEASE=1 VG_TEAM_ID=已核实的团队编号 desktop/install-app.sh --stage-update "/完整路径/Vijay Ghost Desktop.app"`。暂存会核验签名并原子写入 `~/Library/Application Support/Vijay Ghost Desktop/Updates/<构建号>.app`，保留当前应用和启动器。每个构建号只能暂存一次。只检查比当前版本新的最高构建号，旧包可在安装完成后手动清理。

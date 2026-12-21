@@ -8,6 +8,8 @@ import android.view.*;
 import android.widget.*;
 
 import androidx.core.content.FileProvider;
+import com.termux.R;
+import com.termux.app.mobile.ui.RelayUi;
 
 import com.termux.app.mobile.OnboardingStateRepository;
 import com.termux.app.mobile.files.TransferQueue.Job;
@@ -20,14 +22,15 @@ import java.util.concurrent.*;
 
 public final class RemoteFilesActivity extends Activity {
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
+    private static final ExecutorService BROWSE = Executors.newSingleThreadExecutor();
+    private volatile SftpClient browsing;
     private ConnectionShortcut machine;
     private String identity;
     private TransferQueue queue;
-    private LinearLayout entries, jobs;
-    private TextView location;
-    private Button download, upload;
-    private final Set<String> selected = new LinkedHashSet<>();
-    private String folder = "";
+    private LinearLayout jobs;
+    private FileBrowserView browser;
+    private final FileTree tree = new FileTree();
+    private String uploadFolder;
     private String retryId, exportId;
     private volatile boolean foreground;
     private volatile SftpClient current;
@@ -39,22 +42,20 @@ public final class RemoteFilesActivity extends Activity {
         Button b = new Button(this);
         b.setText(label);
         b.setOnClickListener(v -> action.run());
-        row.addView(b);
+        b.setAllCaps(false);
+        b.setTextColor(RelayUi.color(this,R.color.mr_blue));
+        b.setTextSize(14);
+        b.setPadding(0,0,0,0);
+        b.setBackground(RelayUi.surface(this,R.color.mr_blue_soft,12,false));
+        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(0,-2,1);
+        if(row.getChildCount()>0) params.setMarginStart(RelayUi.dp(this,6));
+        row.addView(b,params);
         return b;
     }
 
-    private LinearLayout column(LinearLayout root) {
-        LinearLayout v = new LinearLayout(this);
-        v.setOrientation(LinearLayout.VERTICAL);
-        if (root != null) root.addView(v);
-        return v;
-    }
-
     private TextView text(LinearLayout parent, String label) {
-        TextView t = new TextView(this);
-        t.setText(label);
-        t.setTextSize(16);
-        t.setPadding(12, 14, 12, 14);
+        TextView t=RelayUi.text(this,label,14,R.color.mr_text,false);
+        t.setPadding(0,RelayUi.dp(this,6),0,RelayUi.dp(this,8));
         parent.addView(t);
         return t;
     }
@@ -84,52 +85,44 @@ public final class RemoteFilesActivity extends Activity {
                 UpdateController.identity(
                         new OnboardingStateRepository(this).load().getAccount(), machine);
         if (saved != null) {
-            folder = saved.getString("folder", "");
+            tree.folder = saved.getString("folder", "");
+            tree.showHidden = saved.getBoolean("hidden");
+            ArrayList<String> open = saved.getStringArrayList("expanded");
+            if (open != null) tree.expanded.addAll(open);
+            ArrayList<String> checked = saved.getStringArrayList("selected");
+            if (checked != null) tree.selected.addAll(checked);
+            uploadFolder = saved.getString("uploadFolder");
             retryId = saved.getString("retry");
             exportId = saved.getString("export");
         }
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout root = column(null);
-        scroll.addView(root);
-        setContentView(scroll);
-        text(root, "文件 · " + machine.getName());
-        location = text(root, "正在连接…");
-        LinearLayout bar = new LinearLayout(this);
-        root.addView(bar);
-        button(bar, "返回", this::onBackPressed);
-        button(bar, "刷新", () -> browse(folder));
-        upload = button(bar, "上传", () -> pick(null));
-        download =
-                button(
-                        bar,
-                        "下载",
-                        () -> {
-                            List<Transfer> batch = new ArrayList<>();
-                            for (String name : selected) prepare(batch, null, name, null);
-                            submit(batch);
-                            selected.clear();
-                            browse(folder);
-                        });
-        download.setEnabled(false);
-        text(root, "切到后台后传输会继续。下载保存在应用内，任务自创建起保留 24 小时。请及时另存为。");
-        jobs = column(root);
-        entries = column(root);
+        RelayUi.prepare(this);
+        browser = new FileBrowserView(this,machine.getName(),tree,this::browse,
+                () -> pick(null),this::downloadSelection);
+        jobs = browser.jobs;
+        setContentView(browser);
+        if (saved != null) browser.showTransfers(saved.getBoolean("transfers"));
+        render();
         WORK.execute(
                 () -> {
                     try {
-                        queue = new TransferQueue(getApplicationContext(), owner());
-                        List<Job> restored = queue.restore();
+                        TransferQueue restoredQueue = new TransferQueue(getApplicationContext(), owner());
+                        List<Job> restored = restoredQueue.restore();
                         runOnUiThread(
                                 () -> {
+                                    queue = restoredQueue;
                                     if (queue.partialRecovery) message("部分传输记录无法恢复，其余任务仍可继续");
                                     for (Job j : restored) {
                                         tasks.put(j.value("id"), j);
                                         if (queue.expired(j)) cancel(j);
                                     }
                                     render();
+                                    if (foreground) reloadTree();
                                 });
                     } catch (Exception e) {
-                        error(e);
+                        runOnUiThread(() -> {
+                            tree.failed("",reason(e));
+                            browser.refresh();
+                        });
                     }
                 });
     }
@@ -137,7 +130,12 @@ public final class RemoteFilesActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        out.putString("folder", folder);
+        out.putString("folder", tree.folder);
+        out.putString("uploadFolder", uploadFolder);
+        out.putBoolean("hidden",tree.showHidden);
+        out.putBoolean("transfers",browser != null && browser.inTransfers());
+        out.putStringArrayList("expanded",new ArrayList<>(tree.expanded));
+        if (tree.selected.size() <= 200) out.putStringArrayList("selected",new ArrayList<>(tree.selected));
         out.putString("retry", retryId);
         out.putString("export", exportId);
     }
@@ -146,7 +144,7 @@ public final class RemoteFilesActivity extends Activity {
     protected void onStart() {
         super.onStart();
         foreground = true;
-        if (machine != null) browse(folder);
+        if (machine != null && queue != null) reloadTree();
     }
 
     @Override
@@ -154,6 +152,8 @@ public final class RemoteFilesActivity extends Activity {
         foreground = false;
         generation++;
         // Only browsing belongs to the foreground screen. Transfer connections are independent.
+        SftpClient reader = browsing;
+        if (reader != null) reader.close();
         SftpClient c = current;
         if (c != null) c.close();
         super.onStop();
@@ -161,8 +161,12 @@ public final class RemoteFilesActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (folder.isEmpty()) super.onBackPressed();
-        else browse(folder.substring(0, folder.lastIndexOf('/', folder.length() - 2) + 1));
+        if (browser.inTransfers()) browser.showTransfers(false);
+        else if (!tree.folder.isEmpty()) {
+            String parent = FileTree.parent(tree.folder);
+            tree.collapse(tree.folder);
+            browser.jump(parent);
+        } else super.onBackPressed();
     }
 
     private SftpClient connect() throws IOException {
@@ -176,56 +180,71 @@ public final class RemoteFilesActivity extends Activity {
         return c;
     }
 
+    private void reloadTree() {
+        readDirectories(new ArrayList<>(tree.expanded));
+    }
+
     private void browse(String path) {
-        int n = ++generation;
-        location.setText("正在读取 ~/" + path);
-        entries.removeAllViews();
-        selected.clear();
-        upload.setEnabled(false);
-        download.setText("下载");
-        download.setEnabled(false);
-        WORK.execute(
-                () -> {
-                    if (n != generation) return;
-                    try (SftpClient c = connect()) {
-                        List<SftpClient.Entry> files =
-                                c.list(path.isEmpty() ? "." : path.substring(0, path.length() - 1));
-                        runOnUiThread(
-                                () -> {
-                                    if (n != generation) return;
-                                    folder = path;
-                                    upload.setEnabled(true);
-                                    location.setText("~/" + folder);
-                                    for (SftpClient.Entry e : files) {
-                                        if (e.dir())
-                                            button(
-                                                    entries,
-                                                    "📁 " + e.name,
-                                                    () -> browse(path + e.name + "/"));
-                                        else {
-                                            CheckBox b = new CheckBox(this);
-                                            b.setText(e.name + "   " + e.size + " B");
-                                            entries.addView(b);
-                                            b.setOnCheckedChangeListener(
-                                                    (v, yes) -> {
-                                                        if (yes) selected.add(e.name);
-                                                        else selected.remove(e.name);
-                                                        download.setEnabled(!selected.isEmpty());
-                                                        download.setText("下载 " + selected.size());
-                                                    });
-                                        }
-                                    }
-                                });
-                    } catch (Exception e) {
-                        runOnUiThread(
-                                () -> {
-                                    if (n == generation) location.setText(reason(e));
-                                });
+        if (queue == null) { message("请重新打开文件页面"); return; }
+        if (foreground && tree.expanded.contains(path)) readDirectories(Collections.singletonList(path));
+    }
+
+    private void readDirectories(List<String> paths) {
+        int n = generation;
+        for (String path : paths) tree.loading(path);
+        browser.refresh();
+        // Rehydrate expanded branches in one connection, independently of long transfers.
+        BROWSE.execute(() -> {
+            if (n != generation) return;
+            int index = 0;
+            try {
+                if (!foreground || queue == null || !queue.owner.equals(owner())) throw new IOException();
+                try (SftpClient c = SftpClient.connect(getApplicationContext(),machine,identity)) {
+                    browsing = c;
+                    for (; index < paths.size() && n == generation; index++) {
+                        String path = paths.get(index);
+                        try {
+                            List<SftpClient.Entry> files = c.list(path.isEmpty() ? "." : path.substring(0,path.length()-1));
+                            runOnUiThread(() -> {
+                                if (n != generation) return;
+                                tree.loaded(path,files);
+                                browser.refresh();
+                            });
+                        } catch (SftpClient.Status e) {
+                            directoryError(n,path,e);
+                        }
                     }
-                });
+                }
+            } catch (Exception e) {
+                for (; index < paths.size(); index++) directoryError(n,paths.get(index),e);
+            } finally {
+                browsing = null;
+            }
+        });
+    }
+
+    private void directoryError(int n,String path,Exception e) {
+        runOnUiThread(() -> {
+            if (n != generation) return;
+            if (accessDenied(e)) tree.denied(path);
+            else tree.failed(path,reason(e));
+            browser.refresh();
+        });
+    }
+
+    private void downloadSelection() {
+        List<Transfer> batch = new ArrayList<>();
+        for (String path : tree.selected) prepare(batch,null,path,null);
+        if (!batch.isEmpty()) {
+            submit(batch);
+            tree.selected.clear();
+            browser.refresh();
+            browser.showTransfers(true);
+        }
     }
 
     private void pick(Job j) {
+        if (j == null) uploadFolder = tree.folder;
         retryId = j == null ? null : j.value("id");
         Intent i =
                 new Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -299,27 +318,44 @@ public final class RemoteFilesActivity extends Activity {
             }
         }
         retryId = null;
+        if (!batch.isEmpty()) browser.showTransfers(true);
         submit(batch);
     }
 
+    private final Set<Job> deniedJobs = new HashSet<>();
     private final Map<Job, String> status = new HashMap<>();
     private final Map<Job, TextView> labels = new HashMap<>();
 
     private void render() {
+        browser.setCount(tasks.size());
         jobs.removeAllViews();
+        text(jobs, tasks.isEmpty() ? "暂无传输任务" : "支持后台传输。下载副本保留 24 小时，请及时另存为。");
         labels.clear();
         for (Job j : tasks.values()) {
             boolean done = j.data.has("done");
-            text(jobs, (j.upload() ? "↑ " : "↓ ") + j.data.optString("published", j.value("name")));
+            LinearLayout card = RelayUi.card(this);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1,-2);
+            lp.topMargin=RelayUi.dp(this,12);
+            jobs.addView(card,lp);
+            text(card, (j.upload() ? "上传  " : "下载  ") + j.data.optString("published", j.value("name")));
+            text(card, "~/" + j.value("folder")).setTextColor(RelayUi.color(this,R.color.mr_secondary));
             labels.put(
                     j,
                     text(
-                            jobs,
+                            card,
                             done
-                                    ? "已完成 · " + j.value("size") + " B"
+                                    ? "已完成 · " + android.text.format.Formatter.formatShortFileSize(this,j.data.optLong("size"))
                                     : status.getOrDefault(j, "已暂停")));
+            if (deniedJobs.contains(j) && !done && !queue.expired(j) && !j.data.optBoolean("cancelled")) {
+                TextView help = text(card,"查看文件权限说明 ›");
+                help.setTextColor(RelayUi.color(this,R.color.mr_blue));
+                help.setMinHeight(RelayUi.dp(this,48));
+                help.setOnClickListener(v -> browser.explainAccess(j.value("folder"), () -> {
+                    if (deniedJobs.contains(j) && !queue.expired(j) && !j.data.optBoolean("cancelled")) start(j);
+                }));
+            }
             LinearLayout bar = new LinearLayout(this);
-            jobs.addView(bar);
+            card.addView(bar);
             if (done) {
                 if (!j.upload()) {
                     button(bar, "打开", () -> confirm(j));
@@ -360,6 +396,7 @@ public final class RemoteFilesActivity extends Activity {
                                 () -> {
                                     tasks.remove(j.value("id"));
                                     status.remove(j);
+                                    deniedJobs.remove(j);
                                     removing.remove(j);
                                     render();
                                 });
@@ -410,6 +447,7 @@ public final class RemoteFilesActivity extends Activity {
     private void queued(Job j) {
         tasks.put(j.value("id"), j);
         running.add(j);
+        deniedJobs.remove(j);
         j.stopped = false;
         status.put(j, "排队中");
         render();
@@ -429,8 +467,9 @@ public final class RemoteFilesActivity extends Activity {
 
         Transfer(
                 RemoteFilesActivity a, TransferService.Lease lease, Job job, String name, Uri uri) {
-            path = a.folder;
-            this.name = name;
+            // Capture the selected file's parent, independent of the active upload directory.
+            path = name != null ? FileTree.parent(name) : a.uploadFolder;
+            this.name = name == null ? null : FileTree.leaf(name);
             this.uri = uri;
             this.job = job;
             screen = new WeakReference<>(a);
@@ -498,10 +537,15 @@ public final class RemoteFilesActivity extends Activity {
             RemoteFilesActivity a = activity();
             if (a == null) return;
             a.running.remove(j);
+            if (!j.stopped && accessDenied(error)) a.deniedJobs.add(j);
             if (error != null) a.status.put(j, j.stopped ? "已暂停" : a.reason(error));
-            else if (j.upload() && a.foreground) a.browse(a.folder);
+            else if (j.upload() && a.foreground) a.browse(j.value("folder"));
             a.render();
         }
+    }
+
+    private static boolean accessDenied(Exception e) {
+        return e instanceof SftpClient.Status && ((SftpClient.Status)e).code == 3;
     }
 
     private String reason(Exception e) {
@@ -514,7 +558,7 @@ public final class RemoteFilesActivity extends Activity {
                 case 2:
                     return "远端文件已不存在";
                 case 3:
-                    return "远端拒绝访问";
+                    return "远端拒绝访问，请检查文件或目录权限";
                 case 4:
                     return "远端操作失败，请检查空间和写权限";
                 case 8:

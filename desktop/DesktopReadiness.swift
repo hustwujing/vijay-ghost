@@ -264,8 +264,19 @@ struct SystemReadinessProbe: DesktopReadinessProbing {
         data.runtime = true
     }
 
+    func checkFileAccess() -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let filters = FileAccessCheck.folders.map {
+            NSPredicate(format:"eventMessage ENDSWITH %@", " " + home + "/" + $0.0)
+        }
+        let scope = NSCompoundPredicate(orPredicateWithSubpredicates:filters).predicateFormat
+        let query = #"processID == 0 AND subsystem == "com.apple.sandbox.reporting" AND eventMessage CONTAINS "System Policy: sftp-server(" AND eventMessage CONTAINS " deny(" AND ("# + scope + ")"
+        let records = output("/usr/bin/log", ["show","--last","3m","--style","compact","--predicate",query],timeout:10)
+        return FileAccessCheck.summary(records,home:home)
+    }
+
     // Drain while running. A wedged worker or inherited pipe cannot stall setup indefinitely.
-    private func output(_ executable: String, _ args: [String], demo: Bool = false) -> String? {
+    private func output(_ executable: String, _ args: [String], demo: Bool = false, timeout: Int = 5) -> String? {
         let process = Process(), pipe = Pipe(), input = Pipe()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = args
@@ -280,7 +291,7 @@ struct SystemReadinessProbe: DesktopReadinessProbing {
         process.terminationHandler = { _ in done.signal() }
         do { try process.run() } catch { return nil }
         defer { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
-        let deadline = DispatchTime.now() + .seconds(demo ? 20 : 5)
+        let deadline = DispatchTime.now() + .seconds(demo ? 20 : timeout)
         let handle = pipe.fileHandleForReading
         var output = Data(), fd = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
         while output.count < 262144 {
@@ -296,5 +307,32 @@ struct SystemReadinessProbe: DesktopReadinessProbing {
         guard output.count < 262144, done.wait(timeout: deadline) == .success,
               process.terminationReason == .exit, process.terminationStatus == 0 else { return nil }
         return String(data: output, encoding: .utf8)
+    }
+}
+
+// The desktop app and sshd have separate grants. Only report observed SFTP denials.
+// Run on explicit request, never as a remote desktop or installation prerequisite.
+enum FileAccessCheck {
+    static let folders = [("Downloads","下载"), ("Desktop","桌面"), ("Documents","文稿")]
+    static func summary(_ output: String?, home: String) -> String {
+        guard let output else { return "无法确认远程文件权限。系统日志不可用，请在手机上打开目标文件夹验证。" }
+        let lines = output.split(separator:"\n").filter {
+            $0.contains("System Policy: sftp-server(") && $0.contains(" deny(")
+        }
+        let denied = folders.compactMap { folder, label in
+            lines.contains { $0.hasSuffix(" " + home + "/" + folder) } ? label : nil
+        }
+        if denied.isEmpty { return "最近 3 分钟未发现相关拒绝记录，无法确认是否已授权。请在手机上打开目标文件夹验证。" }
+        return "最近 3 分钟，macOS 曾拒绝远程登录服务访问「" + denied.joined(separator:"」「") + "」。如果刚改过权限，请在手机上重试。"
+    }
+
+    static func prepareFolder(in home: URL) -> URL? {
+        let folder = home.appendingPathComponent("Vijay-Transfer", isDirectory:true)
+        guard mkdir(folder.path, 0o700) == 0 || errno == EEXIST else { return nil }
+        var info = stat()
+        guard lstat(folder.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR,
+              info.st_uid == getuid(), info.st_mode & 0o077 == 0,
+              access(folder.path, R_OK | W_OK | X_OK) == 0 else { return nil }
+        return folder
     }
 }

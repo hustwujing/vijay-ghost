@@ -12,6 +12,23 @@ private struct FakeProbe: DesktopReadinessProbing {
 
 @main struct TestDesktopReadiness {
     static func main() async throws {
+        let line = "System Policy: sftp-server(123) deny(1) file-read-data /Users/test/Downloads"
+        precondition(FileAccessCheck.summary(line, home:"/Users/test").contains("下载"))
+        precondition(!FileAccessCheck.summary(line, home:"/Users/test").contains("/Users/"))
+        precondition(FileAccessCheck.summary(line, home:"/Users/other").contains("无法确认"))
+        precondition(FileAccessCheck.summary(nil, home:"/Users/test").contains("无法确认"))
+        precondition(FileAccessCheck.summary("", home:"/Users/test").contains("无法确认"))
+        precondition(FileAccessCheck.summary(line + "/private", home:"/Users/test").contains("无法确认"))
+        precondition(FileAccessCheck.summary(line.replacingOccurrences(of:"sftp-server",with:"other"), home:"/Users/test").contains("无法确认"))
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at:temp,withIntermediateDirectories:false)
+        defer { try? fm.removeItem(at:temp) }
+        let folder = FileAccessCheck.prepareFolder(in:temp)!
+        precondition(FileAccessCheck.prepareFolder(in:temp) == folder)
+        try fm.removeItem(at:folder)
+        try fm.createSymbolicLink(at:folder, withDestinationURL:temp)
+        precondition(FileAccessCheck.prepareFolder(in:temp) == nil)
         try runtime()
         var data = ReadinessSnapshot()
         func rows(_ control: Bool = true) async -> [ReadinessItem: ReadinessResult] {

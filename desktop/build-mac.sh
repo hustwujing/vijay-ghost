@@ -66,7 +66,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>Vijay Ghost Desktop</string>
 <key>CFBundleName</key><string>Vijay Ghost Desktop</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>22</string>
+<key>CFBundleVersion</key><string>23</string>
 <key>CFBundleShortVersionString</key><string>0.5.2</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>LSUIElement</key><true/>
