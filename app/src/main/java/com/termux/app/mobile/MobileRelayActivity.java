@@ -163,7 +163,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
                     cardFeedback.setText(s);
                     cardFeedback.setVisibility(s.length() == 0 ? View.GONE : View.VISIBLE);
                 }
-                statusView.setVisibility(cardFeedback == null ? View.VISIBLE : View.GONE);
+                statusView.setVisibility(cardFeedback == null && s.length() > 0 ? View.VISIBLE : View.GONE);
             }
             @Override public void afterTextChanged(android.text.Editable s) { }
         });
@@ -276,8 +276,9 @@ public final class MobileRelayActivity extends AppCompatActivity {
         findViewById(R.id.mobile_relay_authorize_key_button).setAlpha(state.isComplete() ? 1f : .4f);
         boolean ready = state.isComplete();
         findViewById(R.id.mr_setup_card).setVisibility(ready ? View.GONE : View.VISIBLE);
+        getWindow().getDecorView().findViewWithTag("relay_card").setVisibility(ready ? View.VISIBLE : View.GONE);
         ((TextView) findViewById(R.id.mr_account)).setText(ready ?
-            state.getAccount() + "  ·  ✓ 已配置" : "完成账号设置，开始远程连接");
+            state.getAccount() + "  ·  已配置" : "完成账号设置，开始远程连接");
         ((TextView) findViewById(R.id.mr_settings_account)).setText(ready ?
             state.getAccount() : "账号尚未配置");
         ((TextView) getWindow().getDecorView().findViewWithTag("account_configuration")).setText(
@@ -305,12 +306,22 @@ public final class MobileRelayActivity extends AppCompatActivity {
             RelayIconView icon = new RelayIconView(this, "server", RelayUi.color(this, R.color.mr_blue));
             icon.setBackground(RelayUi.surface(this, R.color.mr_blue_soft, 14, false));
             heading.addView(icon, new LinearLayout.LayoutParams(RelayUi.dp(this, 44), RelayUi.dp(this, 44)));
-            TextView name = RelayUi.text(this, shortcut.getName(), 21, R.color.mr_text, true);
-            name.setPadding(RelayUi.dp(this, 14), 0, RelayUi.dp(this, 8), 0);
-            heading.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+            LinearLayout info = RelayUi.column(this);
+            info.setPaddingRelative(RelayUi.dp(this,12),0,RelayUi.dp(this,4),0);
+            TextView name = RelayUi.text(this, shortcut.getName(), 18, R.color.mr_text, true);
+            info.addView(name);
+            RelayUi.space(info,4);
+            String address = shortcut.getType() == ConnectionShortcut.Type.SSH
+                    ? shortcut.getUser()+"@"+shortcut.getHost() : shortcut.getHost();
+            TextView host = RelayUi.text(this, address, 13, R.color.mr_secondary, false);
+            host.setMaxLines(2);
+            host.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            host.setContentDescription(address);
+            host.setTextIsSelectable(true);
+            info.addView(host);
+            heading.addView(info,new LinearLayout.LayoutParams(0,-2,1));
             View edit = RelayUi.iconButton(this, "more", "编辑 " + shortcut.getName());
             edit.setOnClickListener(v -> showShortcutDialog(shortcut));heading.addView(edit);card.addView(heading);
-            RelayUi.space(card, 18);
             String id = shortcut.getId();
             boolean pinned = home.getBoolean("pin." + id, false);
             LinearLayout meta = RelayUi.row(this);
@@ -320,33 +331,28 @@ public final class MobileRelayActivity extends AppCompatActivity {
             meta.addView(availability,new LinearLayout.LayoutParams(0,-2,1));
             TextView pin = RelayUi.text(this,pinned ? "★ 已置顶" : "☆ 置顶",14,R.color.mr_blue,true);
             pin.setTag("pin_" + id);
-            pin.setGravity(android.view.Gravity.CENTER);
+            pin.setGravity(android.view.Gravity.END | android.view.Gravity.CENTER_VERTICAL);
             pin.setOnClickListener(v -> {
                 home.edit().putBoolean("pin." + id, !pinned).apply();
                 renderShortcuts();
             });
-            meta.addView(pin, RelayUi.dp(this,84),RelayUi.dp(this,48));
+            pin.setMinHeight(RelayUi.dp(this,48));
+            pin.setPaddingRelative(RelayUi.dp(this,8),0,0,0);
+            meta.addView(pin, -2,-2);
             card.addView(meta);
             if (shortcut.getType()==ConnectionShortcut.Type.SSH) {
                 availability.setMinHeight(RelayUi.dp(this,48));
                 availability.setGravity(android.view.Gravity.CENTER_VERTICAL);
                 machines.bind(shortcut, availability);
             }
-            RelayUi.space(card, 6);
-            TextView host = RelayUi.text(this, shortcut.getHost(), 14, R.color.mr_text, false);
-            host.setTextIsSelectable(true);card.addView(host);
-            if (shortcut.getType() == ConnectionShortcut.Type.SSH) {
-                RelayUi.space(card, 5);card.addView(RelayUi.text(this, shortcut.getUser(), 13, R.color.mr_secondary, false));
-            }
-            RelayUi.space(card, 20);
+            RelayUi.space(card, 4);
             Button connect = RelayUi.button(this, CONNECTING.get() && shortcut.getId().equals(activeShortcutId) ? "正在连接…" : "连接", true);
             connect.setId(R.id.mobile_relay_connect_button);
             connect.setEnabled(stateRepository.isComplete() && !CONNECTING.get());
             connect.setAlpha(connect.isEnabled() ? 1f : .5f);
             connect.setOnClickListener(v -> { shortcutRepository.select(shortcut.getId()); connect(shortcut, null, false); });
             if (shortcut.getType() == ConnectionShortcut.Type.SSH) {
-                LinearLayout actions = RelayUi.row(this);
-                connect.setText("终端");
+                if (!CONNECTING.get() || !id.equals(activeShortcutId)) connect.setText("终端");
                 Button desktop = RelayUi.button(this, "远程桌面", false);
                 desktop.setTag("desktop_" + shortcut.getId());
                 desktop.setEnabled(connect.isEnabled());
@@ -355,21 +361,25 @@ public final class MobileRelayActivity extends AppCompatActivity {
                     this, shortcut.getName(), control -> openDesktop(shortcut, control),
                     () -> startActivity(new Intent(this, DesktopCredentialSettingsActivity.class)
                         .putExtra("shortcut", shortcut.getId()))));
-                actions.addView(connect, new LinearLayout.LayoutParams(0, RelayUi.dp(this,52),1));
-                actions.addView(new android.widget.Space(this), RelayUi.dp(this,10),1);
-                actions.addView(desktop, new LinearLayout.LayoutParams(0, RelayUi.dp(this,52),1));
-                card.addView(actions);
                 Button files = RelayUi.button(this, "文件", false);
                 files.setTag("files_" + shortcut.getId());
                 files.setEnabled(connect.isEnabled());
                 files.setOnClickListener(v -> startActivity(new Intent(this,
                     com.termux.app.mobile.files.RemoteFilesActivity.class).putExtra("shortcut", shortcut.getId())));
-                RelayUi.space(card, 10);
-                card.addView(files);
+                files.setAlpha(connect.getAlpha());
+                // Keep the full labels on narrow screens; normal phones get a single action row.
+                if (RelayUi.fitsRow(this,connect,desktop,files)) {
+                    card.addView(RelayUi.actionRow(this,connect,desktop,files));
+                } else {
+                    card.addView(RelayUi.actionRow(this,connect,desktop));
+                    RelayUi.space(card,10);
+                    card.addView(files);
+                }
                 if (recent.equals(id) && home.getBoolean("desktopRecent",false)) {
                     boolean control = home.getBoolean("control",false);
                     Button resume = RelayUi.button(this,control ? "最近使用 · 控制桌面" : "最近使用 · 仅查看",true);
                     resume.setEnabled(connect.isEnabled());
+                    resume.setAlpha(connect.getAlpha());
                     resume.setTag("recent_" + id);
                     resume.setOnClickListener(v -> openDesktop(shortcut,control));
                     RelayUi.space(card, 10);
@@ -404,8 +414,6 @@ public final class MobileRelayActivity extends AppCompatActivity {
         cancelEdit();
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
-        int padding = (int) (20 * getResources().getDisplayMetrics().density);
-        form.setPadding(padding, 0, padding, 0);
         EditText name = shortcutField(R.string.mobile_relay_shortcut_name,
             existing == null ? "" : existing.getName());
         Spinner type = new Spinner(this);
@@ -420,13 +428,14 @@ public final class MobileRelayActivity extends AppCompatActivity {
         host.setTag("shortcut_host");
         user.setTag("shortcut_user");
         RelayUi.label(form, "名称", name);
+        type.setMinimumHeight(RelayUi.dp(this,48));
         RelayUi.label(form, "连接方式", type);
         RelayUi.label(form, "地址", host);
         TextView userLabel = RelayUi.text(this, "登录账号", 13, R.color.mr_secondary, true);
         RelayUi.space(form, 16);form.addView(userLabel);form.addView(user);
         AlertDialog dialog = new AlertDialog.Builder(this)
             .setTitle(existing == null ? "添加机器" : "编辑机器")
-            .setView(form)
+            .setView(RelayUi.formScroll(this,form))
             .setNegativeButton(R.string.mobile_relay_cancel, null)
             .setPositiveButton(R.string.mobile_relay_shortcut_save, null).create();
         Runnable formChanged = () -> {
@@ -620,8 +629,6 @@ public final class MobileRelayActivity extends AppCompatActivity {
     private void showRelayCredentialDialog(@Nullable ConnectionShortcut shortcut) {
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
-        int padding = (int) (20 * getResources().getDisplayMetrics().density);
-        form.setPadding(padding, 0, padding, 0);
         TextView account = new TextView(this);
         account.setText(getString(R.string.mobile_relay_credential_account, stateRepository.load().getAccount()));
         EditText password = shortcutField(R.string.enrollment_password_hint, "");
@@ -632,11 +639,12 @@ public final class MobileRelayActivity extends AppCompatActivity {
         save.setText(R.string.enrollment_save_password);
         form.addView(account);
         form.addView(password);
+        RelayUi.checkbox(save);
         form.addView(save);
         AlertDialog dialog = new AlertDialog.Builder(this)
             .setTitle(R.string.mobile_relay_credential_update)
             .setMessage(R.string.mobile_relay_credential_prompt)
-            .setView(form)
+            .setView(RelayUi.formScroll(this,form))
             .setNegativeButton(R.string.mobile_relay_cancel, null)
             .setPositiveButton(R.string.mobile_relay_credential_continue, null).create();
         dialog.setOnDismissListener(ignored -> password.setText(""));

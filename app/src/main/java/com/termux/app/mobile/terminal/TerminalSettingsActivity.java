@@ -12,14 +12,28 @@ public final class TerminalSettingsActivity extends AppCompatActivity {
         TerminalPreferences prefs=new TerminalPreferences(this);
         TerminalSettingsData data=prefs.get();
         LinearLayout page=RelayUi.column(this);
-        android.view.View back=RelayUi.iconButton(this,"back","返回"); back.setOnClickListener(v->finish());
-        page.addView(back);RelayUi.space(page,16);page.addView(RelayUi.text(this,"终端设置",28,R.color.mr_text,true)); RelayUi.space(page,20);
+        page.addView(RelayUi.pageHeader(this,"终端设置",this::finish));
+        RelayUi.space(page,16);
         LinearLayout card=RelayUi.card(this); page.addView(card);
+        card.addView(RelayUi.text(this,"显示与输入",18,R.color.mr_text,true));
         EditText font=RelayUi.field(this,"8–32",String.valueOf(data.fontSize)); font.setInputType(2);
         RelayUi.label(card,"字体大小",font);
         EditText keys=RelayUi.field(this,TerminalSettingsData.DEFAULT_KEYS,data.shortcutKeys);
         RelayUi.label(card,"快捷键顺序（英文逗号分隔）",keys);
-        RelayUi.space(card,8);card.addView(RelayUi.text(this,"使用 Termux 原生快捷键，每行最多 9 个。支持 ESC、TAB、CTRL、ALT、LEFT、DOWN、UP、RIGHT、HOME、END、PGUP、PGDN、KEYBOARD、DRAWER。修改顺序后保存会更新 ~/.termux/termux.properties 的 extra-keys；只改字号会保留已有配置。",13,R.color.mr_secondary,false));
+        RelayUi.space(card,8);
+        card.addView(RelayUi.text(this,"每行最多 9 个快捷键。只调整字号时会保留原快捷键配置。",13,R.color.mr_secondary,false));
+        TextView namesHint=RelayUi.text(this,"ESC、TAB、CTRL、ALT、LEFT、DOWN、UP、RIGHT、HOME、END、PGUP、PGDN、KEYBOARD、DRAWER",13,R.color.mr_secondary,false);
+        namesHint.setVisibility(android.view.View.GONE);
+        TextView help=RelayUi.text(this,"查看可用快捷键  ▾",14,R.color.mr_blue,true);
+        help.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        help.setMinHeight(RelayUi.dp(this,48));
+        help.setOnClickListener(v->{
+            boolean open=namesHint.getVisibility()!=android.view.View.VISIBLE;
+            namesHint.setVisibility(open?android.view.View.VISIBLE:android.view.View.GONE);
+            help.setText(open?"收起可用快捷键  ▴":"查看可用快捷键  ▾");
+        });
+        card.addView(help);
+        card.addView(namesHint);
         RelayUi.space(page,16);
         LinearLayout section = RelayUi.card(this);
         page.addView(section);
@@ -48,7 +62,7 @@ public final class TerminalSettingsActivity extends AppCompatActivity {
         RelayUi.space(page,16);
         card = RelayUi.card(this);
         page.addView(card);
-        Switch tmux=new Switch(this);tmux.setText("远端 tmux 会话恢复");tmux.setChecked(data.remoteTmux);RelayUi.label(card,"SSH 连接",tmux);
+        Switch tmux=new Switch(this);tmux.setText("远端 tmux 会话恢复");tmux.setChecked(data.remoteTmux);RelayUi.checkbox(tmux);card.addView(tmux);
         RelayUi.space(card,8);card.addView(RelayUi.text(this,"新建直连 SSH 终端时生效。Linux / macOS 已安装 tmux 时恢复同一连接的会话；未安装则进入普通终端。堡垒机菜单不受影响。",13,R.color.mr_secondary,false));
         RelayUi.space(page,20);Button save=RelayUi.button(this,"保存",true);page.addView(save);
         save.setOnClickListener(v->{try {
@@ -86,7 +100,9 @@ public final class TerminalSettingsActivity extends AppCompatActivity {
             TextView remove = RelayUi.text(context,"移除",14,R.color.mr_danger,false);
             remove.setGravity(android.view.Gravity.CENTER);
             remove.setOnClickListener(v -> ((LinearLayout)getParent()).removeView(this));
-            header.addView(remove,RelayUi.dp(context,52),RelayUi.dp(context,48));
+            remove.setMinHeight(RelayUi.dp(context,48));
+            remove.setMinWidth(RelayUi.dp(context,48));
+            header.addView(remove,-2,-2);
             RelayUi.space(this,18);
             addView(header);
             command = RelayUi.field(context,"命令，例如 git status",value);

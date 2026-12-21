@@ -51,8 +51,8 @@
                     android:orientation="horizontal">
                     <ImageButton
                         android:id="@+id/settings_button"
-                        android:layout_width="40dp"
-                        android:layout_height="40dp"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
                         android:src="@drawable/ic_settings"
                         android:background="@null"
                         android:contentDescription="@string/action_open_settings"
@@ -118,9 +118,9 @@
     <LinearLayout
         android:id="@id/mr_terminal_controls"
         android:layout_width="match_parent"
-        android:layout_height="32dp"
+        android:layout_height="48dp"
         android:paddingStart="12dp"
-        android:paddingEnd="8dp"
+        android:paddingEnd="12dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:visibility="gone"
@@ -134,8 +134,8 @@
             android:layout_height="wrap_content"
             android:paddingStart="8dp"
             android:text="手机回连"
-            android:textSize="11sp"
-            android:textColor="#A9B8CE" />
+            android:textSize="13sp"
+            android:textColor="#B6C6D9" />
         <Space
             android:layout_width="0dp"
             android:layout_height="1dp"
@@ -153,7 +153,7 @@
             android:singleLine="true"
             android:text="常用命令"
             android:textColor="#C4DFFF"
-            android:textSize="12sp"
+            android:textSize="13sp"
             android:fontFamily="sans-serif-medium"
             android:stateListAnimator="@null" />
     </LinearLayout>

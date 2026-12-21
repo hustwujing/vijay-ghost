@@ -35,7 +35,9 @@ final class PortSettingsCard {
         current=RelayUi.text(host,"",14,R.color.mr_secondary,false);
         card.addView(current);
         RadioGroup options=new RadioGroup(host);
-        options.setOrientation(RadioGroup.HORIZONTAL);
+        boolean narrow=host.getResources().getConfiguration().screenWidthDp<340 ||
+                host.getResources().getConfiguration().fontScale>1.15f;
+        options.setOrientation(narrow ? RadioGroup.VERTICAL : RadioGroup.HORIZONTAL);
         dynamic=option(options,"动态分配","relay_port_dynamic");
         fixed=option(options,"固定端口","relay_port_fixed");
         card.addView(options);
@@ -70,7 +72,9 @@ final class PortSettingsCard {
         button.setTag(tag);
         button.setText(name);
         button.setTextColor(RelayUi.color(host,R.color.mr_text));
-        group.addView(button,new RadioGroup.LayoutParams(0,RelayUi.dp(host,50),1));
+        button.setMinHeight(RelayUi.dp(host,48));
+        if(group.getOrientation()==RadioGroup.HORIZONTAL)group.addView(button,new RadioGroup.LayoutParams(0,-2,1));
+        else group.addView(button,new RadioGroup.LayoutParams(-1,-2));
         return button;
     }
 

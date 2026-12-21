@@ -87,17 +87,11 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
     private android.view.View buildScreen() {
         LinearLayout page = RelayUi.column(this);
         page.setBackgroundColor(RelayUi.color(this, R.color.mr_background));
-        LinearLayout toolbar = RelayUi.row(this);
-        toolbar.setTag("phone_toolbar");
-        android.view.View back = RelayUi.iconButton(this, "back", "返回");
-        back.setTag("phone_back");
-        back.setOnClickListener(view -> finish());
-        toolbar.addView(back);
-        TextView title = RelayUi.text(this, "访问这台手机", 28, R.color.mr_text, true);
-        title.setTag("phone_title");
-        toolbar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout toolbar = RelayUi.pageHeader(this,"访问这台手机",this::finish);
+        toolbar.getChildAt(0).setTag("phone_back");
+        toolbar.getChildAt(1).setTag("phone_title");
         page.addView(toolbar);
-        RelayUi.space(page, 20);
+        RelayUi.space(page, 16);
 
         channelCard = new StatusCard(this, "phone", "手机连接");
         channelCard.setStatus("正在检查连接…", StatusCard.Tone.CHECKING);
@@ -112,7 +106,7 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
 
         LinearLayout setup = RelayUi.card(this);
         setup.setTag("phone_step_prepare");
-        setup.addView(RelayUi.text(this, "1 · 准备电脑公钥", 20, R.color.mr_text, true));
+        setup.addView(RelayUi.text(this, "1 · 准备电脑公钥", 18, R.color.mr_text, true));
         RelayUi.space(setup, 12);
         setup.addView(RelayUi.text(this, "电脑系统", 13, R.color.mr_secondary, true));
         computerSystem = new Spinner(this);
@@ -153,7 +147,7 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
 
         LinearLayout keys = RelayUi.card(this);
         keys.setTag("phone_step_authorize");
-        keys.addView(RelayUi.text(this, "2 · 授权这台电脑", 20, R.color.mr_text, true));
+        keys.addView(RelayUi.text(this, "2 · 授权这台电脑", 18, R.color.mr_text, true));
         RelayUi.space(keys, 12);
         keys.addView(RelayUi.text(this, "点击添加，填写便于识别的电脑名称，粘贴以 ssh-ed25519、ssh-rsa 或 ecdsa-sha2- 开头的一整行公钥。不要粘贴私钥。", 14, R.color.mr_secondary, false));
         RelayUi.space(keys, 12);
@@ -169,16 +163,12 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
         chooser.setId(R.id.phone_key_spinner);
         chooser.setContentDescription("选择已授权设备");
         manage.addView(chooser, new LinearLayout.LayoutParams(-1, RelayUi.dp(this, 52)));
-        LinearLayout actions = RelayUi.row(this);
         Button edit = RelayUi.button(this, "编辑", false);
         edit.setId(R.id.phone_key_edit);
-        LinearLayout.LayoutParams editParams = new LinearLayout.LayoutParams(0, RelayUi.dp(this, 52), 1);
-        editParams.rightMargin = RelayUi.dp(this, 8);
-        actions.addView(edit, editParams);
         Button delete = RelayUi.button(this, "删除授权", false);
         delete.setId(R.id.phone_key_delete);
-        actions.addView(delete, new LinearLayout.LayoutParams(0, RelayUi.dp(this, 52), 1));
-        manage.addView(actions);
+        delete.setTextColor(RelayUi.color(this,R.color.mr_danger));
+        manage.addView(RelayUi.actionRow(this, edit, delete));
         RelayUi.space(keys, 8);
         disclosure(keys, "管理已授权设备", "phone_toggle_key_management", manage);
         TextView feedback = RelayUi.text(this, "", 14, R.color.mr_secondary, false);
@@ -191,7 +181,7 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
 
         LinearLayout login = RelayUi.card(this);
         login.setTag("phone_step_login");
-        login.addView(RelayUi.text(this, "3 · 复制命令登录", 20, R.color.mr_text, true));
+        login.addView(RelayUi.text(this, "3 · 复制命令登录", 18, R.color.mr_text, true));
         RelayUi.space(login, 12);
         login.addView(RelayUi.text(this, "根据第 1 步输出的私钥路径选择下方选项，再复制命令到电脑终端执行。", 14, R.color.mr_secondary, false));
         dedicatedKey = new CheckBox(this);
@@ -199,6 +189,7 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
         dedicatedKey.setText("公钥准备命令新建了专用密钥");
         dedicatedKey.setTextColor(RelayUi.color(this, R.color.mr_text));
         dedicatedKey.setOnCheckedChangeListener((button, checked) -> refreshCommandPreview());
+        dedicatedKey.setMinHeight(RelayUi.dp(this,48));
         login.addView(dedicatedKey);
         login.addView(RelayUi.text(this, "私钥路径以 id_vijay_phone 结尾时勾选；复用 id_ed25519、id_rsa 等已有密钥时不勾选。", 13, R.color.mr_secondary, false));
         RelayUi.space(login, 12);
@@ -376,8 +367,6 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
     private void showKeyDialog(ManagedPhoneKey existing) {
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
-        int padding = (int) (20 * getResources().getDisplayMetrics().density);
-        form.setPadding(padding, 0, padding, 0);
         EditText name = RelayUi.field(this, "例如 工作电脑", existing == null ? "" : existing.getName());
         EditText publicKey = RelayUi.field(this, getString(R.string.mobile_relay_public_key_hint), existing == null ? "" : existing.getPublicKey());
         publicKey.setSingleLine(false);
@@ -392,7 +381,7 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
         RelayUi.label(form, "SSH 公钥", publicKey);
         AlertDialog dialog = new AlertDialog.Builder(this)
             .setTitle(existing == null ? R.string.mobile_relay_phone_key_add : R.string.mobile_relay_phone_key_edit)
-            .setView(form)
+            .setView(RelayUi.formScroll(this,form))
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.mobile_relay_shortcut_save, null).create();
         RelayUi.sheet(dialog);

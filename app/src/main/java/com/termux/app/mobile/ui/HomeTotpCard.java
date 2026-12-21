@@ -41,15 +41,20 @@ public final class HomeTotpCard extends LinearLayout {
 
     HomeTotpCard(Context c,Source source,LongSupplier clock){
         super(c);this.source=source;this.clock=clock;seen=c.getSharedPreferences("home_totp_connection",Context.MODE_PRIVATE);
-        setTag("home_totp_card");setOrientation(VERTICAL);int pad=RelayUi.dp(c,18);setPadding(pad,pad,pad,pad);
-        setBackground(RelayUi.surface(c,R.color.mr_surface,22,true));setVisibility(GONE);setSaveEnabled(false);
-        LinearLayout.LayoutParams outer=new LinearLayout.LayoutParams(-1,-2);outer.bottomMargin=RelayUi.dp(c,16);setLayoutParams(outer);
+        setTag("home_totp_card");setOrientation(VERTICAL);int pad=RelayUi.cardInset(c);setPadding(pad,pad,pad,pad);
+        setBackground(RelayUi.surface(c,R.color.mr_surface,18,true));setVisibility(GONE);setSaveEnabled(false);
+        LinearLayout.LayoutParams outer=new LinearLayout.LayoutParams(-1,-2);outer.bottomMargin=RelayUi.dp(c,12);setLayoutParams(outer);
         LinearLayout heading=RelayUi.row(c);heading.addView(RelayUi.text(c,"动态口令",13,R.color.mr_secondary,true),new LinearLayout.LayoutParams(0,-2,1));
         timer=RelayUi.text(c,"",13,R.color.mr_blue,true);timer.setTag("totp_remaining");timer.setSaveEnabled(false);heading.addView(timer);
-        copy=RelayUi.button(c,"复制",false);copy.setTag("copy_totp_code");copy.setContentDescription("复制当前动态口令");copy.setSingleLine(true);copy.setPadding(RelayUi.dp(c,8),0,RelayUi.dp(c,8),0);
-        LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(RelayUi.dp(c,72),RelayUi.dp(c,44));copyParams.leftMargin=RelayUi.dp(c,10);heading.addView(copy,copyParams);addView(heading);RelayUi.space(this,10);
+        copy=RelayUi.button(c,"复制",false);copy.setTag("copy_totp_code");copy.setContentDescription("复制当前动态口令");copy.setMaxLines(1);copy.setPadding(RelayUi.dp(c,8),0,RelayUi.dp(c,8),0);
+        addView(heading);
+        RelayUi.space(this,4);
         LinearLayout codeRow=RelayUi.row(c);digits=RelayUi.text(c,"",28,R.color.mr_text,true);digits.setTag("totp_digits");digits.setTypeface(Typeface.MONOSPACE);digits.setSingleLine(true);digits.setSaveEnabled(false);digits.setFreezesText(false);if(android.os.Build.VERSION.SDK_INT>=26)digits.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        codeRow.addView(digits,new LinearLayout.LayoutParams(-1,-2));digits.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->fitDigits());addView(codeRow);RelayUi.space(this,12);
+        codeRow.addView(digits,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout.LayoutParams copyParams=new LinearLayout.LayoutParams(RelayUi.dp(c,72),RelayUi.dp(c,48));
+        copyParams.setMarginStart(RelayUi.dp(c,10));
+        codeRow.addView(copy,copyParams);
+        digits.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->fitDigits());addView(codeRow);RelayUi.space(this,12);
         progress=new ProgressBar(c,null,android.R.attr.progressBarStyleHorizontal);progress.setProgressBackgroundTintList(ColorStateList.valueOf(RelayUi.color(c,R.color.mr_border)));addView(progress,new LinearLayout.LayoutParams(-1,RelayUi.dp(c,3)));
         copy.setOnClickListener(v->copyCurrent());
     }

@@ -59,7 +59,6 @@ final class DesktopProgress extends ScrollView {
         LinearLayout column=new LinearLayout(host);
         column.setOrientation(LinearLayout.VERTICAL);
         column.setGravity(Gravity.CENTER_VERTICAL);
-        column.setPadding(dp(24),dp(28),dp(24),dp(28));
         addView(column);
         column.addView(text(control?"远程桌面   /   申请控制":"远程桌面   /   仅查看",13,BLUE));
         title=text("正在连接",26,WHITE);
@@ -69,7 +68,7 @@ final class DesktopProgress extends ScrollView {
         list=new LinearLayout(host);
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(dp(16),dp(10),dp(16),dp(10));
-        list.setBackground(fill(0xff151f2d,20));
+        list.setBackground(fill(0xff151f2d,18));
         column.addView(list);
         detail=text("",15,WHITE);
         detail.setPadding(0,dp(22),0,dp(8));
@@ -92,13 +91,32 @@ final class DesktopProgress extends ScrollView {
         TextView t=new TextView(getContext());
         t.setText(value);t.setTextColor(color);t.setTextSize(size);return t;
     }
+    @Override protected void onMeasure(int width,int height) {
+        int available = MeasureSpec.getSize(width);
+        int edge = Math.max(com.termux.app.mobile.ui.RelayUi.inset(getContext()),(available-dp(520))/2);
+        View column = getChildAt(0);
+        if (column.getPaddingLeft()!=edge) column.setPadding(edge,dp(16),edge,dp(20));
+        super.onMeasure(width,height);
+    }
+
     private void button(String label,boolean primary,OnClickListener listener){
         Button b=new Button(getContext());
         b.setText(label);b.setTextColor(primary?0xff0b1830:WHITE);
-        b.setBackground(fill(primary?BLUE:0xff23344a,14));
+        b.setBackground(fill(primary?BLUE:0xff23344a,12));
+        b.setMinHeight(dp(48));
+        b.setPadding(dp(8),dp(10),dp(8),dp(10));
+        b.setTextSize(15);
+        b.setLetterSpacing(0);
         b.setOnClickListener(listener);
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(50),1);
-        if(actions.getChildCount()>0) lp.setMarginStart(dp(12));
+        boolean stack=getResources().getConfiguration().screenWidthDp<340 ||
+                getResources().getConfiguration().fontScale>1.15f;
+        actions.setOrientation(stack?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lp=stack?new LinearLayout.LayoutParams(-1,-2)
+                :new LinearLayout.LayoutParams(0,-2,1);
+        if(actions.getChildCount()>0) {
+            if(stack) lp.topMargin=dp(10);
+            else lp.setMarginStart(dp(10));
+        }
         actions.addView(b,lp);
     }
 

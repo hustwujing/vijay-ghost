@@ -95,7 +95,8 @@ public final class UpdateController {
 
     private void show(AlertDialog.Builder b) {
         if (dialog != null) dialog.dismiss();
-        dialog = b.setOnCancelListener(d -> stop()).show();
+        dialog = b.setOnCancelListener(d -> stop()).create();
+        com.termux.app.mobile.ui.RelayUi.sheet(dialog);
     }
 
     public void settings() {

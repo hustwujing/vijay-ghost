@@ -32,19 +32,20 @@ final class FileBrowserView extends LinearLayout {
         setOrientation(VERTICAL);
         setBackgroundColor(color(host,R.color.mr_background));
         LinearLayout bar=row(host);
-        bar.setPadding(px(8),px(4),px(8),px(4));
+        bar.setPadding(inset(host),px(10),inset(host),0);
         View back=iconButton(host,"back","返回");
         back.setOnClickListener(v -> host.onBackPressed());
         bar.addView(back);
         LinearLayout caption=column(host);
         caption.setPadding(px(10),0,px(4),0);
         caption.addView(text(host,"文件",20,R.color.mr_text,true));
-        TextView device=text(host,machine,12,R.color.mr_secondary,false);
-        device.setSingleLine();
+        TextView device=text(host,machine,13,R.color.mr_secondary,false);
+        device.setMaxLines(1);
         device.setEllipsize(TextUtils.TruncateAt.END);
         caption.addView(device);
         bar.addView(caption,new LayoutParams(0,-2,1));
         taskButton=action("传输",false);
+        taskButton.setMaxLines(1);
         taskButton.setOnClickListener(v -> showTransfers(!inTransfers()));
         bar.addView(taskButton);
         View more=iconButton(host,"more","文件选项");
@@ -57,7 +58,7 @@ final class FileBrowserView extends LinearLayout {
         path=new HorizontalScrollView(host);
         path.setHorizontalScrollBarEnabled(false);
         crumbs=row(host);
-        crumbs.setPadding(px(8),0,px(8),0);
+        crumbs.setPadding(inset(host)-px(10),0,inset(host)-px(10),0);
         path.addView(crumbs);
         addView(path,-1,-2);
 
@@ -93,13 +94,13 @@ final class FileBrowserView extends LinearLayout {
             return true;
         });
         LayoutParams fill=new LayoutParams(-1,0,1);
-        fill.setMargins(px(12),0,px(12),0);
+        fill.setMargins(inset(host),0,inset(host),0);
         addView(list,fill);
         jobs=column(host);
         transfers=scroll(host,jobs);
         addView(transfers,new LayoutParams(-1,0,1));
         actions=row(host);
-        actions.setPadding(px(12),px(10),px(12),px(10));
+        actions.setPadding(inset(host),px(10),inset(host),px(10));
         upload=action("上传",false);
         upload.setOnClickListener(v -> pick.run());
         download=action("下载",true);

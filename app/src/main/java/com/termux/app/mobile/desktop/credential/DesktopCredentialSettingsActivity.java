@@ -88,11 +88,7 @@ public final class DesktopCredentialSettingsActivity extends Activity {
 
     private void render(Diagnosis web, Diagnosis mac, MacAuth auth) {
         LinearLayout body = column(this);
-        View back = iconButton(this, "back", "返回");
-        back.setOnClickListener(v -> finish());
-        body.addView(back);
-        space(body, 16);
-        body.addView(text(this, "桌面密码", 28, R.color.mr_text, true));
+        body.addView(pageHeader(this, "桌面密码", this::finish));
         space(body, 6);
         body.addView(text(this, machine.getName(), 16, R.color.mr_secondary, false));
         addRow(body, web, null, "低延迟连接密码");
@@ -113,7 +109,7 @@ public final class DesktopCredentialSettingsActivity extends Activity {
             case RECOVERY_REQUIRED: status = "需要恢复"; break;
             default: status = "未保存";
         }
-        space(body, 18);
+        space(body, 16);
         LinearLayout row = card(this);
         row.setTag(type);
         body.addView(row);
@@ -121,7 +117,9 @@ public final class DesktopCredentialSettingsActivity extends Activity {
         space(row, 8);
         String method = !mac ? "低延迟连接" : missing || reset ? "屏幕共享" :
             auth == MacAuth.VNC ? "独立屏幕共享密码" : "Mac 登录密码";
-        row.addView(text(this, status + " · " + method, 15, R.color.mr_blue, true));
+        int tone = state.unavailable || reset || state.status == NEEDS_UPDATE ? R.color.mr_orange
+                : state.status == VALID ? R.color.mr_green : R.color.mr_secondary;
+        row.addView(text(this, status + " · " + method, 14, tone, true));
         String hint = missing ? "连接时可选择安全保存密码。" :
             (reset ? "请先重置，再连接并勾选安全保存。" : "连接时输入新密码。") + "验证成功后更新保存的密码。";
         if (state.unavailable) hint = "手机密钥库暂不可用，请稍后重试连接。";
@@ -163,6 +161,7 @@ public final class DesktopCredentialSettingsActivity extends Activity {
             space(row, 10);
             Button delete = button(this, "删除", false);
             delete.setTag("delete_" + type);
+            delete.setTextColor(color(this,R.color.mr_danger));
             delete.setContentDescription("删除" + label);
             delete.setOnClickListener(v -> {
                 if (busy) return;

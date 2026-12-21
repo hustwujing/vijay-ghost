@@ -42,10 +42,10 @@ public final class BackupActivity extends AppCompatActivity {
         repository=new BackupRepository(this);
         LinearLayout page=RelayUi.column(this);
         page.setBackgroundColor(RelayUi.color(this,R.color.mr_background));
-        View back=RelayUi.iconButton(this,"back","返回"); back.setOnClickListener(v->finish());
-        page.addView(back);RelayUi.space(page,16);page.addView(RelayUi.text(this,"备份与迁移",28,R.color.mr_text,true)); RelayUi.space(page,24);
+        page.addView(RelayUi.pageHeader(this,"备份与迁移",this::finish));
+        RelayUi.space(page,16);
         LinearLayout card=RelayUi.card(this);
-        card.addView(RelayUi.text(this,"加密保存配置",22,R.color.mr_text,true)); RelayUi.space(card,12);
+        card.addView(RelayUi.text(this,"加密保存配置",18,R.color.mr_text,true)); RelayUi.space(card,12);
         card.addView(RelayUi.text(this,"备份机器卡片、账号设置和终端偏好。导入时合并机器卡片；相同标识的卡片会更新。设备 SSH 私钥、运行环境、历史和日志不包含在内。",14,R.color.mr_secondary,false));
         password=RelayUi.field(this,"至少 10 个字符的备份口令","");
         password.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -53,8 +53,9 @@ public final class BackupActivity extends AppCompatActivity {
         password.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         if(Build.VERSION.SDK_INT>=26) password.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         RelayUi.label(card,"备份口令（丢失后无法恢复）",password);
-        includePassword=new CheckBox(this); includePassword.setText("包含已保存的 AD 密码（可选）"); card.addView(includePassword);
-        includeTotp=new CheckBox(this); includeTotp.setText("包含 TOTP 配置（可选）"); card.addView(includeTotp);
+        RelayUi.space(card,8);
+        includePassword=new CheckBox(this); includePassword.setText("包含已保存的 AD 密码（可选）"); RelayUi.checkbox(includePassword); card.addView(includePassword);
+        includeTotp=new CheckBox(this); includeTotp.setText("包含 TOTP 配置（可选）"); RelayUi.checkbox(includeTotp); card.addView(includeTotp);
         RelayUi.space(card,16); exportButton=RelayUi.button(this,"导出加密备份",true); card.addView(exportButton);
         RelayUi.space(card,12); importButton=RelayUi.button(this,"导入加密备份",false); card.addView(importButton);
         RelayUi.space(card,16); status=RelayUi.text(this,"所有备份内容均加密。请选择个人可信的保存位置。",14,R.color.mr_secondary,false); card.addView(status);

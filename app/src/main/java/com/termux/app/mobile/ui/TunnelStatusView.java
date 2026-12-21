@@ -32,19 +32,22 @@ public final class TunnelStatusView extends View {
         if(!pending && (awaitingRetry || retryRevision!=revision))monitor.refresh();
         retryRevision=revision;
         awaitingRetry=pending;
-        updateDescription();invalidate();postDelayed(this,1000);
+        renderSession();updateDescription();invalidate();postDelayed(this,1000);
     }};
     public TunnelStatusView(Context c){this(c,null);}
     public TunnelStatusView(Context c,AttributeSet a){super(c,a);setClickable(true);setFocusable(true);setOnClickListener(v->showDetails());updateDescription();}
     public void setCompact(boolean value){compact=value;invalidate();}
     public void start(){if(active)return;active=true;retryRevision=RelayTunnelService.retryRevision();awaitingRetry=RelayTunnelService.retryPending();monitor.start(this::setSnapshot);post(countdown);}
     public void stop(){active=false;monitor.stop();removeCallbacks(countdown);}
-    private android.widget.TextView sessionLabel;
-    public void bindSession(android.widget.TextView view){sessionLabel=view;renderSession();}
+    private android.widget.TextView sessionLabel,homeStatus;
+    public void bindSession(android.widget.TextView view,android.widget.TextView status){sessionLabel=view;homeStatus=status;renderSession();}
     private void renderSession(){
         if(sessionLabel==null)return;
-        sessionLabel.setText("手机 → Relay 会话 · "+snapshot.sessionLabel()+"\n"+
-            "连接电脑请看机器状态，上方回连只用于访问本手机。");
+        String state="手机回连 · "+label();
+        if (!state.contentEquals(homeStatus.getText())) homeStatus.setText(state);
+        homeStatus.setTextColor(tint());
+        String session="Relay 会话 · "+snapshot.sessionLabel();
+        if (!session.contentEquals(sessionLabel.getText())) sessionLabel.setText(session);
     }
     public void setSnapshot(RelayHealthProbe.Snapshot value){snapshot=value;renderSession();updateDescription();invalidate();}
     public RelayHealthProbe.State getState(){return snapshot.state;}
@@ -77,7 +80,7 @@ public final class TunnelStatusView extends View {
         canvas.save();canvas.scale(density,density);float w=getWidth()/density,h=getHeight()/density;
         int color=tint();float left=compact?12:42,right=w-left,y=compact?h/2:42;
         paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(compact?1.7f:2);paint.setStrokeCap(Paint.Cap.ROUND);
-        paint.setColor(compact?0xFF455166:RelayUi.color(getContext(),R.color.mr_border));
+        paint.setColor(compact&&homeStatus==null?0xFF455166:RelayUi.color(getContext(),R.color.mr_border));
         canvas.drawLine(left+12,y,right-12,y,paint);
         boolean flowing=snapshot.state==RelayHealthProbe.State.HEALTHY&&!RelayTunnelService.isPaused(getContext());
         boolean probing=snapshot.state==RelayHealthProbe.State.CHECKING ||
@@ -107,7 +110,7 @@ public final class TunnelStatusView extends View {
             paint.setColor(color);paint.setTextSize(13);canvas.drawText(label(),w/2,82,paint);
         }
         if(flowing){
-            paint.setColor(compact?0xFF111821:RelayUi.color(getContext(),R.color.mr_surface));paint.setStyle(Paint.Style.FILL);canvas.drawCircle(w/2,y,10,paint);
+            paint.setColor(compact&&homeStatus==null?0xFF111821:RelayUi.color(getContext(),R.color.mr_surface));paint.setStyle(Paint.Style.FILL);canvas.drawCircle(w/2,y,10,paint);
             paint.setColor(color);paint.setStyle(Paint.Style.STROKE);canvas.drawLine(w/2-4,y,w/2-1,y+3,paint);canvas.drawLine(w/2-1,y+3,w/2+5,y-4,paint);
         }
         canvas.restore();
@@ -132,7 +135,7 @@ public final class TunnelStatusView extends View {
             detail+="\n\n最近状态："+com.termux.app.mobile.diagnostics.ConnectionDiagnosis.message(reason);
         }
         if(snapshot.state!=RelayHealthProbe.State.CHECKING)detail+="\n最近检查  "+DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(snapshot.checkedAt));
-        new AlertDialog.Builder(getContext()).setTitle("Relay 连接详情").setMessage(detail)
+        RelayUi.sheet(new AlertDialog.Builder(getContext()).setTitle("Relay 连接详情").setMessage(detail)
             .setNegativeButton("关闭",null).setNeutralButton("诊断与控制",(d,w)->getContext().startActivity(new android.content.Intent(getContext(),com.termux.app.mobile.diagnostics.ConnectionDiagnosticsActivity.class)))
             .setPositiveButton(paused?"恢复回连":blocked?"查看认证诊断":healthy?"重新检查":"立即重试",(d,w)->{
                 if(paused)RelayTunnelService.setPaused(getContext(),false);
@@ -144,7 +147,7 @@ public final class TunnelStatusView extends View {
                     return;
                 }
                 monitor.refresh();
-            }).show();
+            }).create());
     }
     @Override protected void onDetachedFromWindow(){stop();super.onDetachedFromWindow();}
 }

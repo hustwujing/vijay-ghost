@@ -63,16 +63,39 @@ public final class ConnectionDiagnosticsActivity extends AppCompatActivity {
     }};
     @Override public void onCreate(Bundle state){
         super.onCreate(state);RelayUi.prepare(this);LinearLayout body=RelayUi.column(this);setContentView(RelayUi.scroll(this,body));
-        android.view.View back=RelayUi.iconButton(this,"back","返回");back.setOnClickListener(v->finish());body.addView(back);
-        RelayUi.space(body,16);body.addView(RelayUi.text(this,"连接与诊断",28,R.color.mr_text,true));
-        RelayUi.space(body,16);status=RelayUi.text(this,"",16,R.color.mr_blue,true);body.addView(status);
-        RelayUi.space(body,12);body.addView(RelayUi.text(this,"逐层检查手机与 Relay 的连接。暂停回连不会主动关闭已有的堡垒机会话。",14,R.color.mr_secondary,false));
+        body.addView(RelayUi.pageHeader(this,"连接与诊断",this::finish));
+        RelayUi.space(body,16);
+        LinearLayout overview=RelayUi.card(this);
+        body.addView(overview);
+        status=RelayUi.text(this,"正在检查连接…",16,R.color.mr_blue,true);
+        overview.addView(status);
+        RelayUi.space(overview,8);
+        overview.addView(RelayUi.text(this,"暂停手机回连不会关闭已有的堡垒机会话。",13,R.color.mr_secondary,false));
+        retry=RelayUi.button(this,"立即重试",true);
+        retry.setOnClickListener(v->{RelayTunnelService.retryNow(this);markRetry();});
+        pause=RelayUi.button(this,"暂停手机回连",false);
+        pause.setOnClickListener(v->{RelayTunnelService.setPaused(this,!RelayTunnelService.isPaused(this));handler.removeCallbacks(update);update.run();runDiagnosis();});
+        RelayUi.space(overview,12);
+        overview.addView(RelayUi.actionRow(this,retry,pause));
         RelayUi.space(body,20);
+        LinearLayout heading=RelayUi.row(this);
+        heading.addView(RelayUi.text(this,"连接检查",18,R.color.mr_text,true),new LinearLayout.LayoutParams(0,-2,1));
+        diagnose=RelayUi.button(this,"检查连接",false);
+        diagnose.setOnClickListener(v->runDiagnosis());
+        heading.addView(diagnose,new LinearLayout.LayoutParams(-2,-2));
+        body.addView(heading);
+        RelayUi.space(body,10);
         String[] icons={"network","shield","globe","terminal","phone","terminal"};String[] titles={"网络连接","VPN 检测","Relay 域名","Relay SSH 端口","手机回连","手机 → Relay 会话"};
         for(int i=0;i<checks.length;i++){checks[i]=new StatusCard(this,icons[i],titles[i]);body.addView(checks[i]);}
-        retry=add(body,"立即重试",()->{RelayTunnelService.retryNow(this);markRetry();});
-        pause=add(body,"暂停手机回连",()->{RelayTunnelService.setPaused(this,!RelayTunnelService.isPaused(this));handler.removeCallbacks(update);update.run();runDiagnosis();});
-        diagnose=add(body,"检查连接",this::runDiagnosis);
+        LinearLayout reportCard=RelayUi.card(this);
+        body.addView(reportCard);
+        reportCard.addView(RelayUi.text(this,"诊断结果",18,R.color.mr_text,true));
+        RelayUi.space(reportCard,10);
+        details=RelayUi.text(this,"点击检查连接，定位网络、认证和手机回连问题。",14,R.color.mr_text,false);
+        reportCard.addView(details);
+        RelayUi.space(reportCard,8);
+        stages=RelayUi.text(this,"",13,R.color.mr_secondary,false);
+        reportCard.addView(stages);
         RelayUi.space(body,16);
         ports=new PortSettingsCard(this,body,worker,this::markRetry);
         RelayUi.space(body,16);LinearLayout authentication=RelayUi.card(this);body.addView(authentication);
@@ -88,9 +111,7 @@ public final class ConnectionDiagnosticsActivity extends AppCompatActivity {
             .setNegativeButton("取消",null).setPositiveButton("开始验证",(d,w)->verifyLogin()).show());
         verify.setTag("verify_saved");
         add(body,"后台运行设置",()->startActivity(new Intent(this,BackgroundSettingsActivity.class)));
-        RelayUi.space(body,20);details=RelayUi.text(this,"点击检查连接，定位网络、认证和手机回连问题。",14,R.color.mr_text,false);body.addView(details);
-        RelayUi.space(body,16);stages=RelayUi.text(this,"",13,R.color.mr_secondary,false);body.addView(stages);
-        add(body,"复制脱敏诊断",()->{
+        add(reportCard,"复制脱敏诊断",()->{
             if(report.isEmpty()){Toast.makeText(this,"诊断尚未完成，请稍后复制",Toast.LENGTH_SHORT).show();runDiagnosis();return;}
             try{((ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("连接诊断",report));Toast.makeText(this,"已复制脱敏诊断",Toast.LENGTH_SHORT).show();}
             catch(RuntimeException denied){Toast.makeText(this,"复制失败，请保持应用在前台后重试",Toast.LENGTH_LONG).show();}

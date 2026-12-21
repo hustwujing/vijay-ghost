@@ -18,6 +18,7 @@ import com.termux.app.mobile.desktop.credential.DesktopCredentialController;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialStatus;
 import com.termux.app.mobile.desktop.credential.DesktopCredentialScope.MacAuth;
 import com.termux.app.mobile.shortcut.ConnectionShortcut;
+import com.termux.app.mobile.ui.RelayUi;
 
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
@@ -54,8 +55,7 @@ final class DesktopCredentialPrompt implements DesktopCredentialController.Promp
     String username() { return username; }
 
     private EditText field(String tag, String hint, boolean password) {
-        EditText field = new EditText(owner);
-        field.setHint(hint);
+        EditText field = RelayUi.field(owner,hint,"");
         field.setTag(tag);
         field.setSingleLine(true);
         field.setImeOptions((password ? EditorInfo.IME_ACTION_GO : EditorInfo.IME_ACTION_NEXT)
@@ -76,11 +76,10 @@ final class DesktopCredentialPrompt implements DesktopCredentialController.Promp
         String label = ard ? "Mac 登录密码" : auth == MacAuth.VNC ? "独立屏幕共享密码" : "桌面连接密码";
         LinearLayout box = new LinearLayout(owner);
         box.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (22 * owner.getResources().getDisplayMetrics().density);
-        box.setPadding(pad, 0, pad, 0);
         input = field("desktop_password", label, true);
         CheckBox save = new CheckBox(owner);
         save.setTag("desktop_save");
+        RelayUi.checkbox(save);
         save.setSaveEnabled(false);
         save.setText(update ? "验证成功后更新并安全保存密码" : "验证成功后安全保存" + label);
         boolean canSave = auth == null || (!switched && secureDevice());
@@ -116,14 +115,14 @@ final class DesktopCredentialPrompt implements DesktopCredentialController.Promp
             : "\n请先设置手机锁屏才能安全保存密码。本次可直接连接。";
         dialog = new AlertDialog.Builder(owner)
             .setTitle(control ? "验证密码 · 申请控制" : "验证密码 · 仅查看")
-            .setMessage(message).setView(box)
+            .setMessage(message).setView(RelayUi.formScroll(owner,box))
             .setNegativeButton("取消", null)
             .setOnCancelListener(d -> { close(); entry.submit(null, false); })
             .setPositiveButton("连接", null).create();
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
         dialog.setOnDismissListener(d -> releaseFields());
-        dialog.show();
+        RelayUi.sheet(dialog);
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> dialog.cancel());
         input.setOnEditorActionListener((view, action, event) -> action == EditorInfo.IME_ACTION_GO &&
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick());

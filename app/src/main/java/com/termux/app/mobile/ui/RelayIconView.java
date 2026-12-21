@@ -28,7 +28,17 @@ public final class RelayIconView extends View {
         else if("battery".equals(icon)){canvas.drawRoundRect(2,6,20,18,2,2,paint);line(canvas,22,10,22,14);line(canvas,6,9,6,15);line(canvas,10,9,10,15);line(canvas,14,9,14,15);}
         else if("bell".equals(icon)){Path p=new Path();p.moveTo(4,18);p.lineTo(7,14);p.lineTo(7,9);p.cubicTo(7,2,17,2,17,9);p.lineTo(17,14);p.lineTo(20,18);p.close();canvas.drawPath(p,paint);canvas.drawArc(9,18,15,23,0,180,false,paint);}
         else if("globe".equals(icon)){canvas.drawCircle(12,12,9,paint);canvas.drawOval(8,3,16,21,paint);line(canvas,3,12,21,12);}
-        else if ("plus".equals(icon)) { line(canvas,12,5,12,19); line(canvas,5,12,19,12); }
+        else if ("clock".equals(icon)) {
+            canvas.drawCircle(12,12,9,paint);line(canvas,12,7,12,12);line(canvas,12,12,16,14);
+        } else if ("backup".equals(icon)) {
+            canvas.drawRoundRect(4,8,20,21,2,2,paint);canvas.drawRoundRect(2,3,22,8,1,1,paint);line(canvas,9,12,15,12);
+        } else if ("update".equals(icon)) {
+            line(canvas,12,3,12,15);line(canvas,7,10,12,15);line(canvas,12,15,17,10);
+            line(canvas,4,16,4,20);line(canvas,4,20,20,20);line(canvas,20,20,20,16);
+        } else if ("diagnostics".equals(icon)) {
+            Path p=new Path();p.moveTo(2,12);p.lineTo(7,12);p.lineTo(10,4);p.lineTo(14,20);
+            p.lineTo(17,12);p.lineTo(22,12);canvas.drawPath(p,paint);
+        } else if ("plus".equals(icon)) { line(canvas,12,5,12,19); line(canvas,5,12,19,12); }
         else if ("back".equals(icon)) { line(canvas,14,5,7,12); line(canvas,7,12,14,19); }
         else if ("more".equals(icon)) { paint.setStyle(Paint.Style.FILL); for(int x=5;x<=19;x+=7) canvas.drawCircle(x,12,1.4f,paint); }
         else if ("settings".equals(icon)) {

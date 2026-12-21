@@ -34,8 +34,19 @@ public class MobileRelayActivityTest {
         View root=activity.getWindow().getDecorView();
         View files=root.findViewWithTag("files_first");
         android.view.ViewGroup parent=(android.view.ViewGroup)files.getParent();
-        View gap=parent.getChildAt(parent.indexOfChild(files)-1);
-        Assert.assertEquals(com.termux.app.mobile.ui.RelayUi.dp(activity,10),gap.getLayoutParams().height);
+        View desktop=root.findViewWithTag("desktop_first");
+        int width=com.termux.app.mobile.ui.RelayUi.dp(activity,340);
+        parent.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
+        parent.layout(0,0,width,parent.getMeasuredHeight());
+        int gap=com.termux.app.mobile.ui.RelayUi.dp(activity,10);
+        if (desktop.getParent()==parent && desktop.getTop()==files.getTop()) {
+            Assert.assertEquals(gap,files.getLeft()-desktop.getRight());
+            Assert.assertEquals(desktop.getHeight(),files.getHeight());
+        } else {
+            View previous=parent.getChildAt(parent.indexOfChild(files)-1);
+            Assert.assertEquals(gap,previous.getHeight());
+        }
         root.findViewWithTag("pin_second").performClick();
         View card=root.findViewWithTag("machine_second");
         Assert.assertEquals(0,((android.view.ViewGroup)card.getParent()).indexOfChild(card));

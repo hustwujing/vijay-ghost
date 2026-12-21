@@ -47,47 +47,184 @@ public final class RelayUi {
         if(bold)v.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
         v.setLineSpacing(dp(c,3),1);return v;
     }
-    public static LinearLayout card(Context c){LinearLayout v=column(c);v.setPadding(dp(c,20),dp(c,20),dp(c,20),dp(c,20));v.setBackground(surface(c,R.color.mr_surface,22,true));return v;}
-    public static ScrollView scroll(Context c,LinearLayout content){
-        ScrollView s=new ScrollView(c);s.setFillViewport(true);s.setClipToPadding(false);s.setVerticalScrollBarEnabled(false);
-        content.setPadding(dp(c,24),dp(c,20),dp(c,24),dp(c,28));s.addView(content,new ScrollView.LayoutParams(-1,-2));return s;
+    public static int inset(Context c) {
+        int width = c.getResources().getConfiguration().screenWidthDp;
+        return dp(c, width < 340 ? 12 : width < 600 ? 16 : 24);
     }
+
+    public static int cardInset(Context c) {
+        return dp(c,c.getResources().getConfiguration().screenWidthDp < 340 ? 12 : 16);
+    }
+
+    public static LinearLayout card(Context c) {
+        LinearLayout v = column(c);
+        int pad = cardInset(c);
+        v.setPadding(pad,pad,pad,pad);
+        v.setBackground(surface(c,R.color.mr_surface,18,true));
+        return v;
+    }
+
+    public static LinearLayout pageHeader(Activity a, String title, Runnable onBack) {
+        LinearLayout header = row(a);
+        header.setTag("page_header");
+        View back = iconButton(a,"back","返回");
+        back.setOnClickListener(v -> onBack.run());
+        header.addView(back);
+        TextView label = text(a,title,28,R.color.mr_text,true);
+        if (Build.VERSION.SDK_INT >= 28) label.setAccessibilityHeading(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,-2,1);
+        lp.setMarginStart(dp(a,12));
+        header.addView(label,lp);
+        return header;
+    }
+
+    public static void divider(LinearLayout parent, int start) {
+        Context c = parent.getContext();
+        View line = new View(c);
+        line.setBackgroundColor(color(c,R.color.mr_border));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1,Math.max(1,dp(c,.5f)));
+        p.setMarginStart(dp(c,start));
+        parent.addView(line,p);
+    }
+
+    public static ScrollView formScroll(Context c, LinearLayout form) {
+        ScrollView view = new ScrollView(c);
+        // Match the system AlertDialog title and message insets.
+        form.setPadding(dp(c,24),dp(c,8),dp(c,24),dp(c,8));
+        view.addView(form, new ScrollView.LayoutParams(-1,-2));
+        return view;
+    }
+
+    private static int actionWidth(TextView child) {
+        return Math.max(dp(child.getContext(),80), (int)Math.ceil(child.getPaint().measureText(
+                child.getText().toString())) + child.getPaddingLeft()+child.getPaddingRight()+dp(child.getContext(),4));
+    }
+
+    public static boolean fitsRow(Context c,TextView... buttons) {
+        int width = dp(c,c.getResources().getConfiguration().screenWidthDp);
+        int available = Math.min(dp(c,640),width-2*inset(c))-2*cardInset(c);
+        int needed = 0;
+        for(TextView b : buttons) needed = Math.max(needed,actionWidth(b));
+        return available >= needed*buttons.length+dp(c,10)*(buttons.length-1);
+    }
+
+    /** Equal touch targets and gutters. Stack instead of squeezing text. */
+    public static LinearLayout actionRow(Context c, TextView... buttons) {
+        LinearLayout actions = new LinearLayout(c) {
+            @Override protected void onMeasure(int width, int height) {
+                int available = MeasureSpec.getSize(width);
+                int wanted = 0;
+                for (int i=0;i<getChildCount();i++) {
+                    TextView child = (TextView)getChildAt(i);
+                    wanted = Math.max(wanted,actionWidth(child));
+                }
+                boolean stack = available < getChildCount()*wanted + dp(c,10)*(getChildCount()-1);
+                setOrientation(stack ? VERTICAL : HORIZONTAL);
+                for (int i=0;i<getChildCount();i++) {
+                    LayoutParams p = (LayoutParams)getChildAt(i).getLayoutParams();
+                    p.width = stack ? -1 : 0;
+                    p.weight = stack ? 0 : 1;
+                    int gap = i>0 && !stack ? dp(c,10) : 0;
+                    p.leftMargin = getLayoutDirection()==LAYOUT_DIRECTION_RTL ? 0 : gap;
+                    p.rightMargin = getLayoutDirection()==LAYOUT_DIRECTION_RTL ? gap : 0;
+                    p.topMargin = i>0 && stack ? dp(c,10) : 0;
+                }
+                super.onMeasure(width,height);
+            }
+        };
+        actions.setBaselineAligned(false);
+        for (TextView b : buttons) actions.addView(b,new LinearLayout.LayoutParams(0,-2,1));
+        return actions;
+    }
+    public static ScrollView scroll(Context c,LinearLayout content){
+        ScrollView s = new ScrollView(c) {
+            @Override protected void onMeasure(int width,int height) {
+                int horizontal = Math.max(inset(c), (MeasureSpec.getSize(width)-dp(c,640))/2);
+                int top = dp(c, c.getResources().getConfiguration().screenHeightDp < 450 ? 10 : 16);
+                if (content.getPaddingLeft()!=horizontal || content.getPaddingTop()!=top)
+                    content.setPadding(horizontal,top,horizontal,dp(c,28));
+                super.onMeasure(width,height);
+            }
+        };
+        s.setFillViewport(true);
+        s.setClipToPadding(false);
+        s.setVerticalScrollBarEnabled(false);
+        s.addView(content,new ScrollView.LayoutParams(-1,-2));
+        return s;
+    }
+
     public static Button button(Context c,String title,boolean primary){
         MaterialButton b=new MaterialButton(c);b.setText(title);b.setAllCaps(false);b.setTextSize(16);
-        b.setCornerRadius(dp(c,15));b.setInsetTop(0);b.setInsetBottom(0);b.setMinHeight(dp(c,52));
+        b.setCornerRadius(dp(c,12));b.setInsetTop(0);b.setInsetBottom(0);b.setMinHeight(dp(c,48));
+        b.setMinWidth(0);
+        b.setLetterSpacing(0);
+        b.setPaddingRelative(dp(c,10),dp(c,10),dp(c,10),dp(c,10));
+        b.setGravity(Gravity.CENTER);
         b.setBackgroundTintList(ColorStateList.valueOf(color(c,primary?R.color.mr_blue:R.color.mr_blue_soft)));
         boolean night=(c.getResources().getConfiguration().uiMode&48)==32;
         b.setTextColor(primary?(night?Color.rgb(16,32,68):Color.WHITE):color(c,R.color.mr_blue));
         b.setElevation(0);b.setStateListAnimator(null);
-        b.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(c,52)));
+        b.setLayoutParams(new LinearLayout.LayoutParams(-1,-2));
         return b;
     }
     public static View iconButton(Context c,String icon,String description){
         RelayIconView v=new RelayIconView(c,icon,color(c,R.color.mr_blue));v.setPadding(dp(c,8),dp(c,8),dp(c,8),dp(c,8));
-        v.setBackground(new RippleDrawable(ColorStateList.valueOf(0x182563EB),surface(c,R.color.mr_surface,16,false),null));
+        v.setBackground(new RippleDrawable(ColorStateList.valueOf(0x182563EB),surface(c,R.color.mr_surface,14,false),null));
         v.setContentDescription(description);v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);v.setFocusable(true);v.setClickable(true);
         v.setLayoutParams(new LinearLayout.LayoutParams(dp(c,48),dp(c,48)));return v;
     }
     public static LinearLayout heading(Context c,String title,View... actions){
         LinearLayout row=row(c);TextView t=text(c,title,32,R.color.mr_text,true);
-        row.addView(t,new LinearLayout.LayoutParams(0,-2,1));for(View v:actions)row.addView(v);return row;
+        row.addView(t,new LinearLayout.LayoutParams(0,-2,1));
+        for(View v:actions){
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(c,48),dp(c,48));
+            params.setMarginStart(dp(c,8));
+            row.addView(v,params);
+        }
+        return row;
     }
     public static EditText field(Context c,String hint,String value){
         EditText e=new EditText(c);e.setSingleLine(true);e.setTextSize(16);e.setTextColor(color(c,R.color.mr_text));e.setHintTextColor(color(c,R.color.mr_secondary));
         e.setHint(hint);e.setText(value);e.setPadding(dp(c,16),dp(c,14),dp(c,16),dp(c,14));
-        e.setBackground(surface(c,R.color.mr_background,14,true));
+        android.graphics.drawable.StateListDrawable states=new android.graphics.drawable.StateListDrawable();
+        GradientDrawable focus=surface(c,R.color.mr_surface,12,false);
+        focus.setStroke(dp(c,2),color(c,R.color.mr_blue));
+        states.addState(new int[]{android.R.attr.state_focused},focus);
+        states.addState(new int[0],surface(c,R.color.mr_background,12,true));
+        e.setBackground(states);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(c,8);e.setLayoutParams(lp);e.setMinHeight(dp(c,54));return e;
     }
     public static void label(LinearLayout form,String label,View input){
-        space(form,16);form.addView(text(form.getContext(),label,13,R.color.mr_secondary,true));form.addView(input);
+        if (form.getChildCount()>0) space(form,14);
+        form.addView(text(form.getContext(),label,13,R.color.mr_secondary,true));
+        form.addView(input);
     }
+    public static void checkbox(android.widget.CompoundButton v) {
+        Context c=v.getContext();
+        v.setTextSize(14);
+        v.setTextColor(color(c,R.color.mr_text));
+        v.setMinHeight(dp(c,48));
+        v.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        v.setPaddingRelative(dp(c,6),dp(c,6),0,dp(c,6));
+    }
+
     public static void sheet(AlertDialog dialog){
         dialog.show();Window w=dialog.getWindow();if(w==null)return;
         Context c=dialog.getContext();w.setBackgroundDrawable(surface(c,R.color.mr_surface,26,false));
-        w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
-        w.setGravity(Gravity.BOTTOM);w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        for(int id:new int[]{AlertDialog.BUTTON_POSITIVE,AlertDialog.BUTTON_NEGATIVE}){
-            Button b=dialog.getButton(id);if(b!=null){b.setTextColor(color(c,R.color.mr_blue));b.setAllCaps(false);b.setMinHeight(dp(c,48));}
+        w.setLayout(Math.min(c.getResources().getDisplayMetrics().widthPixels,dp(c,600)),ViewGroup.LayoutParams.WRAP_CONTENT);
+        w.setGravity(Gravity.BOTTOM);
+        int mode = w.getAttributes().softInputMode & ~android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST;
+        w.setSoftInputMode(mode | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        for(int id:new int[]{AlertDialog.BUTTON_POSITIVE,AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_NEUTRAL}){
+            Button b=dialog.getButton(id);
+            if(b==null)continue;
+            b.setTextColor(color(c,R.color.mr_blue));
+            b.setAllCaps(false);
+            b.setSingleLine(false);
+            b.setMaxLines(2);
+            b.setTextSize(15);
+            b.setLetterSpacing(0);
+            b.setMinHeight(dp(c,48));
         }
     }
 }

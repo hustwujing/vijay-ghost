@@ -13,30 +13,34 @@ import com.termux.app.mobile.ui.StatusCard;
 import java.util.*;
 
 public final class BackgroundSettingsActivity extends AppCompatActivity {
-    private TextView observed,feedback;
+    private TextView feedback;
     private StatusCard notifications,battery,power;
     private final String family=BackgroundGuidance.family(Build.MANUFACTURER,Build.BRAND);
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);RelayUi.prepare(this);
         LinearLayout body=RelayUi.column(this);setContentView(RelayUi.scroll(this,body));
-        android.view.View back=RelayUi.iconButton(this,"back","返回设置");back.setOnClickListener(v->finish());body.addView(back);
-        RelayUi.space(body,16);body.addView(RelayUi.text(this,"保持后台连接",28,R.color.mr_text,true));
+        body.addView(RelayUi.pageHeader(this,"保持后台连接",this::finish));
         RelayUi.space(body,12);body.addView(RelayUi.text(this,Build.MANUFACTURER+" · Android "+Build.VERSION.RELEASE,14,R.color.mr_secondary,false));
-        RelayUi.space(body,20);observed=RelayUi.text(this,"根据此手机自动匹配设置指引",13,R.color.mr_secondary,false);body.addView(observed);RelayUi.space(body,14);
+        RelayUi.space(body,16);
         notifications=new StatusCard(this,"bell","通知权限");body.addView(notifications);
         battery=new StatusCard(this,"battery","系统电池优化");body.addView(battery);
         power=new StatusCard(this,"shield","省电模式");body.addView(power);
         RelayUi.space(body,12);LinearLayout guide=RelayUi.card(this);guide.addView(RelayUi.text(this,"适合这台手机的设置",18,R.color.mr_text,true));RelayUi.space(guide,10);guide.addView(RelayUi.text(this,BackgroundGuidance.instructions(family),14,R.color.mr_secondary,false));body.addView(guide);
-        button(body,"打开启动 / 后台管理",()->openFirst(oemIntents()));
+        RelayUi.space(guide,14);
+        Button startup=RelayUi.button(this,"打开启动 / 后台管理",true);
+        startup.setOnClickListener(v->openFirst(oemIntents()));
+        guide.addView(startup);
+        RelayUi.space(body,18);
+        body.addView(RelayUi.text(this,"系统设置",14,R.color.mr_secondary,true));
         button(body,"通知设置",()->openFirst(Arrays.asList(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,getPackageName()))));
         button(body,"电池优化设置",()->openFirst(Arrays.asList(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))));
         button(body,"应用详情",()->openFirst(Collections.singletonList(details())));
         RelayUi.space(body,20);feedback=RelayUi.text(this,"厂商的自启动开关无法由 App 准确读取，请按上方说明检查。设置页面名称可能随系统版本变化。",13,R.color.mr_secondary,false);body.addView(feedback);
         RelayUi.space(body,16);body.addView(RelayUi.text(this,"保持公司 VPN 开启。系统强制停止应用后无法自行唤醒；重新打开 App 才能恢复维护。后台持续连接会增加少量耗电。",13,R.color.mr_secondary,false));
     }
-    private void button(LinearLayout body,String title,Runnable action) { RelayUi.space(body,14);Button b=RelayUi.button(this,title,false);b.setOnClickListener(v->action.run());body.addView(b); }
+    private void button(LinearLayout body,String title,Runnable action) { RelayUi.space(body,10);Button b=RelayUi.button(this,title,false);b.setOnClickListener(v->action.run());body.addView(b); }
     @Override protected void onResume() {
-        super.onResume();if(observed==null)return;
+        super.onResume();if(notifications==null)return;
         PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
         boolean enabled=NotificationManagerCompat.from(this).areNotificationsEnabled();
         notifications.setStatus(enabled?"已允许显示连接状态":"建议开启，以便查看后台连接状态",enabled?StatusCard.Tone.PASS:StatusCard.Tone.WARNING);

@@ -20,15 +20,11 @@ public final class DesktopSheet {
         body.addView(heading);
         body.addView(text(host,machine,14,R.color.mr_secondary,false));
         space(body,20);
-        LinearLayout actions=row(host);
         Button view=button(host,"仅查看",false);
         Button control=button(host,"控制桌面",true);
         view.setTag("desktop_view");
         control.setTag("desktop_control");
-        actions.addView(view,new LinearLayout.LayoutParams(0,-2,1));
-        actions.addView(new Space(host),dp(host,12),1);
-        actions.addView(control,new LinearLayout.LayoutParams(0,-2,1));
-        body.addView(actions);
+        body.addView(actionRow(host,view,control));
         space(body,12);
         Button credentials=button(host,"管理桌面密码",false);
         credentials.setTag("desktop_credentials");
