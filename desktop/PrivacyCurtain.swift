@@ -44,12 +44,26 @@ struct CurtainState {
         return true
     }
 
-    mutating func checkSpace(shadeVisible: Bool, controlsVisible: Bool) {
-        if visible && !(shadeVisible && controlsVisible) { end() }
+    private var coverageDeadline: ContinuousClock.Instant?
+    var checkingCoverage: Bool { coverageDeadline != nil }
+    var status: String { visible && !checkingCoverage ? "on" : active ? "pending" : "off" }
+
+    // AppKit may briefly report panels as occluded during a full-screen Space
+    // animation. Keep the panels ordered in, but stop claiming verified coverage.
+    mutating func checkSpace(shadeVisible: Bool, controlsVisible: Bool,
+                             now: ContinuousClock.Instant = .now) {
+        guard visible else { return }
+        if shadeVisible && controlsVisible { coverageDeadline = nil; return }
+        if let deadline = coverageDeadline {
+            if now >= deadline { end() }
+        } else {
+            coverageDeadline = now + .milliseconds(1500)
+        }
     }
 
     mutating func check(valid: Bool) { if !valid { end() } }
     mutating func end() {
+        coverageDeadline = nil
         token = nil
         phase = .idle
     }
@@ -137,7 +151,22 @@ private final class CurtainPanel: NSPanel {
     private var busy = false
     private(set) var failed = false
     var active: Bool { state.active }
-    var status: String { state.visible ? "on" : active ? "pending" : "off" }
+    var status: String { state.status }
+    private var coverageTask: Task<Void, Never>?
+
+    // Ignore changes to visibleFrame (Dock/menu bar) and enumeration order.
+    struct Display: Equatable {
+        let id: CGDirectDisplayID
+        let frame: CGRect
+        let scale: CGFloat
+    }
+    private var layout = [Display]()
+    private static func displays() -> [Display] {
+        NSScreen.screens.map { screen in
+            let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+            return Display(id:number?.uint32Value ?? 0, frame:screen.frame, scale:screen.backingScaleFactor)
+        }.sorted { $0.id < $1.id }
+    }
     var changed: ((String) -> Void)?
     var releaseInput: (() -> Void)?
     var paused: Bool { context != nil }
@@ -182,16 +211,23 @@ private final class CurtainPanel: NSPanel {
 
     @objc private func spaceChanged(_ notification: Notification) {
         guard let attempt = state.token else { return }
+        check()
         Task {
             // Recheck after WindowServer has updated the active Space and occlusion.
             try? await Task.sleep(for: .milliseconds(300))
             guard state.token == attempt else { return }
-            check(requireCoverage: true)
+            check()
         }
     }
 
     @objc private func reset(_ notification: Notification) {
-        end(notification.name == NSApplication.didChangeScreenParametersNotification ? "display" : "lost")
+        if notification.name == NSApplication.didChangeScreenParametersNotification {
+            guard active else { return }
+            if layout != Self.displays() { end("display"); return }
+            spaceChanged(notification)
+        } else {
+            end("lost")
+        }
     }
     static var localClick: Bool {
         guard let event = NSApp.currentEvent, event.type == .leftMouseUp else { return false }
@@ -220,6 +256,9 @@ private final class CurtainPanel: NSPanel {
     @objc private func stop() { stopSharing?(); end() }
 
     func end(_ reason: String = "lost") {
+        coverageTask?.cancel()
+        coverageTask = nil
+        layout.removeAll()
         let notify = changed
         changed = nil
         releaseInput = nil
@@ -251,16 +290,36 @@ private final class CurtainPanel: NSPanel {
             }
     }
 
-    func check(requireCoverage: Bool = false) {
-        guard active else { return }
+    func check() {
+        guard let attempt = state.token else { return }
+        guard layout == Self.displays() else { end("display"); return }
         state.check(valid: valid?() == true)
-        if state.visible {
-            // A local authentication sheet can temporarily obscure the panels.
-            let authenticating = paused && !requireCoverage
-            state.checkSpace(shadeVisible: coversScreens(authenticating:authenticating),
-                             controlsVisible: authenticating ? controls.isVisible : visibleHere(controls))
+        guard active else { end(); return }
+        guard state.visible else { return }
+        guard pointerGuard?.enabled == true else { end(); return }
+        // Authentication can obscure the controls. Never order panels over its sheet.
+        let wasChecking = state.checkingCoverage
+        state.checkSpace(shadeVisible: coversScreens(authenticating:paused),
+                         controlsVisible: paused ? controls.isVisible : visibleHere(controls))
+        guard active else { end(); return }
+        if wasChecking != state.checkingCoverage { changed?("status") }
+        guard state.checkingCoverage else {
+            coverageTask?.cancel()
+            coverageTask = nil
+            return
         }
-        if !active { end() }
+        if !paused {
+            for panel in otherShades { panel.orderFrontRegardless() }
+            shade.orderFrontRegardless()
+            controls.orderFrontRegardless()
+        }
+        guard coverageTask == nil else { return }
+        coverageTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled, let self, self.state.token == attempt else { return }
+            self.coverageTask = nil
+            self.check()
+        }
     }
 
     func begin(screen: NSScreen, id: CGDirectDisplayID, stream: SCStream, phone: String, remote: Bool,
@@ -269,6 +328,7 @@ private final class CurtainPanel: NSPanel {
         let auth = LAContext()
         guard available, remote || auth.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil),
               let attempt = state.begin(eligible: valid()) else { end(); return }
+        layout = Self.displays()
         failed = false
         context = remote ? nil : auth
         self.valid = valid

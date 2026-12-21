@@ -83,6 +83,14 @@ with sync_playwright() as pw:
     assert not page.evaluate("document.querySelector('#curtainBadge').dataset.state==='on'")
     page.evaluate("channel.onmessage({data:'curtain:on:phone'})")
     assert page.evaluate("document.querySelector('#curtainBadge').dataset.state")== 'on'
+    # Full-screen Space transitions recheck coverage without reporting a removal.
+    page.evaluate("channel.onmessage({data:'curtain:pending:status'})")
+    assert page.locator('#curtainBadge').get_attribute('data-state')=='pending'
+    assert page.locator('#curtainToggle').is_disabled()
+    page.evaluate("channel.onmessage({data:'curtain:on:status'})")
+    assert page.locator('#curtainBadge').get_attribute('data-state')=='on'
+    assert page.evaluate("vibrations===0 && !paused && !ended")
+    page.evaluate("channel.onmessage({data:'curtain:pending:status'})")
     page.evaluate("channel.onmessage({data:'curtain:off:local'});channel.onmessage({data:'curtain:off:status'})")
     assert page.evaluate("vibrations===1 && !paused && !ended")
     assert '本机' in page.locator('#curtainNotice').inner_text()

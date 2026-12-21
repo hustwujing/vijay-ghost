@@ -33,8 +33,21 @@ import AppKit
             precondition(state.show(token, excluded: true))
             state.checkSpace(shadeVisible: true, controlsVisible: true)
             precondition(state.visible && state.token == token)
-            state.checkSpace(shadeVisible: !missingShade, controlsVisible: missingShade)
-            precondition(!state.active)
+            let start = ContinuousClock.now
+            state.checkSpace(shadeVisible: !missingShade, controlsVisible: missingShade, now: start)
+            precondition(state.active && state.checkingCoverage && state.status == "pending")
+            state.checkSpace(shadeVisible: true, controlsVisible: true, now: start + .milliseconds(450))
+            precondition(state.token == token && state.status == "on")
+            state.checkSpace(shadeVisible: false, controlsVisible: false, now: start + .seconds(1))
+            state.checkSpace(shadeVisible: false, controlsVisible: false, now: start + .seconds(2))
+            precondition(state.active && state.status == "pending")
+            state.checkSpace(shadeVisible: false, controlsVisible: false, now: start + .seconds(3))
+            precondition(!state.active && state.status == "off")
+            let next = state.begin(eligible: true)!
+            precondition(state.authorize(next, approved: true) && state.show(next, excluded: true))
+            state.checkSpace(shadeVisible: false, controlsVisible: true)
+            state.check(valid: false)
+            precondition(!state.active && !state.checkingCoverage)
         }
         print("Privacy curtain lifecycle passed")
         _ = NSApplication.shared
