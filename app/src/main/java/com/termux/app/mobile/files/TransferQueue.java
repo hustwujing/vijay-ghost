@@ -160,7 +160,26 @@ final class TransferQueue {
         return all;
     }
 
+    // Only idle downloads can be removed outside the serial transfer worker.
+    // Serialize their record removal with Activity recreation and grant scans.
+    private static final Object DOWNLOAD_RECORDS = new Object();
+
+    void discardPausedDownload(Job job) throws IOException {
+        if (job.upload() || !job.stopped || job.data.has("done") || !owner.equals(job.value("owner")))
+            throw new IOException();
+        synchronized (DOWNLOAD_RECORDS) {
+            deleteFiles(job);
+            if (record(job).getBaseFile().exists()) throw new IOException();
+        }
+    }
+
     List<Job> restore() throws IOException {
+        synchronized (DOWNLOAD_RECORDS) {
+            return restoreRecords();
+        }
+    }
+
+    private List<Job> restoreRecords() throws IOException {
         partialRecovery = false;
         List<Job> jobs = new ArrayList<>();
         for (Job j : records(false)) {
@@ -234,7 +253,9 @@ final class TransferQueue {
             JSONObject owned = ownedGrants();
             if (owned.length() == 0) return;
             Set<String> used = new HashSet<>();
-            for (Job j : records(true))
+            List<Job> snapshot;
+            synchronized (DOWNLOAD_RECORDS) { snapshot = records(true); }
+            for (Job j : snapshot)
                 if (j.upload()
                         && !expired(j)
                         && !j.data.has("done")

@@ -22,6 +22,7 @@ import java.util.concurrent.*;
 
 public final class RemoteFilesActivity extends Activity {
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
+    private static final ExecutorService DOWNLOAD_REMOVAL = Executors.newSingleThreadExecutor();
     private static final ExecutorService BROWSE = Executors.newSingleThreadExecutor();
     private volatile SftpClient browsing;
     private ConnectionShortcut machine;
@@ -35,7 +36,7 @@ public final class RemoteFilesActivity extends Activity {
     private volatile boolean foreground;
     private volatile SftpClient current;
     private final Map<String, Job> tasks = new LinkedHashMap<>();
-    private final Set<Job> running = new HashSet<>();
+    private final Map<Job, Transfer> running = new HashMap<>();
     private volatile int generation;
 
     private TextView text(LinearLayout parent, String label) {
@@ -345,6 +346,10 @@ public final class RemoteFilesActivity extends Activity {
             jobs.addView(card,lp);
             text(card, (j.upload() ? "上传  " : "下载  ") + j.data.optString("published", j.value("name")));
             text(card, "~/" + j.value("folder")).setTextColor(RelayUi.color(this,R.color.mr_secondary));
+            if (removing.contains(j)) {
+                text(card, done ? "正在移除…" : "正在取消…");
+                continue;
+            }
             if (done) {
                 text(card, "已完成 · " + android.text.format.Formatter.formatShortFileSize(this,j.data.optLong("size")));
             } else {
@@ -392,13 +397,8 @@ public final class RemoteFilesActivity extends Activity {
                 } else {
                     bar.addAction("移除记录", () -> cancel(j));
                 }
-            } else if (running.contains(j)) {
-                bar.addAction("暂停", () -> {
-                    j.stopped = true;
-                    status.put(j,"正在暂停…");
-                    estimates.remove(j);
-                    showProgress(j);
-                });
+            } else if (running.containsKey(j)) {
+                if (!j.stopped) bar.addAction("暂停", () -> pause(j));
                 bar.addAction("取消", () -> cancel(j));
             } else {
                 if (!queue.expired(j) && !j.data.optBoolean("cancelled")) {
@@ -428,10 +428,25 @@ public final class RemoteFilesActivity extends Activity {
 
     private final Set<Job> removing = new HashSet<>();
 
-    private void cancel(Job j) {
-        if (!removing.add(j)) return;
+    private void pause(Job j) {
+        Transfer t = running.get(j);
+        if (t == null || removing.contains(j) || j.stopped) return;
         j.stopped = true;
-        WORK.execute(
+        if (t.withdraw()) running.remove(j);
+        status.put(j, running.containsKey(j) ? "正在暂停…" : "已暂停");
+        estimates.remove(j);
+        render();
+    }
+
+    private void cancel(Job j) {
+        if (tasks.get(j.value("id")) != j || saving.contains(j) || !removing.add(j)) return;
+        j.stopped = true;
+        Transfer t = running.get(j);
+        if (t != null && t.withdraw()) running.remove(j);
+        boolean pausedDownload = !j.upload() && !j.data.has("done") && !running.containsKey(j);
+        status.put(j, "正在取消…");
+        render();
+        (pausedDownload ? DOWNLOAD_REMOVAL : WORK).execute(
                 () -> {
                     try {
                         if (j.upload() && !j.data.has("done") && j.data.optBoolean("owned")) {
@@ -442,7 +457,8 @@ public final class RemoteFilesActivity extends Activity {
                             } finally {
                                 queue.releaseUnused();
                             }
-                        } else queue.discard(j);
+                        } else if (pausedDownload) queue.discardPausedDownload(j);
+                        else queue.discard(j);
                         runOnUiThread(
                                 () -> {
                                     tasks.remove(j.value("id"));
@@ -453,15 +469,16 @@ public final class RemoteFilesActivity extends Activity {
                                     deniedJobs.remove(j);
                                     removing.remove(j);
                                     render();
-                                    if (foreground && !j.upload() && j.data.has("done"))
-                                        message("已删除应用内副本和传输记录");
+                                    if (foreground && !j.upload())
+                                        message(j.data.has("done") ? "已删除应用内副本和传输记录" : "已取消下载");
                                 });
                     } catch (Exception e) {
                         runOnUiThread(
                                 () -> {
                                     removing.remove(j);
-                                    if (!j.upload() && j.data.has("done")) {
-                                        if (foreground) message("未能完成删除，请刷新后重试");
+                                    if (!j.upload()) {
+                                        status.put(j, "取消失败，请重试");
+                                        if (foreground) message("未能移除本地任务，请重试");
                                     } else {
                                         status.put(j, "无法确认远端临时文件归属，未删除。请核对 " + j.temp());
                                     }
@@ -472,9 +489,15 @@ public final class RemoteFilesActivity extends Activity {
     }
 
     private void start(Job j) {
-        if (removing.contains(j) || running.contains(j)) return;
+        if (tasks.get(j.value("id")) != j || removing.contains(j) || running.containsKey(j)) return;
+        if (queue.expired(j)) {
+            message("任务已过期，请重新选择文件");
+            render();
+            return;
+        }
         List<Transfer> batch = new ArrayList<>();
         prepare(batch, j, null, null);
+        if (!batch.isEmpty() && foreground) message("已加入续传队列");
         submit(batch);
     }
 
@@ -490,13 +513,14 @@ public final class RemoteFilesActivity extends Activity {
             message("无法启动后台传输，请返回文件页面重试");
             return;
         }
+        Transfer attempt = new Transfer(this, lease, job, name, uri);
         if (job != null) {
-            queued(job);
+            queued(job, attempt);
             long size = job.data.optLong("size",-1);
             if (size > 0) lease.progress(TransferMeter.percent(
                     Math.max(job.data.optLong("bytes",0),transferred.getOrDefault(job,0L)),size));
         }
-        batch.add(new Transfer(this, lease, job, name, uri));
+        batch.add(attempt);
     }
 
     private static void submit(List<Transfer> batch) {
@@ -509,9 +533,9 @@ public final class RemoteFilesActivity extends Activity {
                 });
     }
 
-    private void queued(Job j) {
+    private void queued(Job j, Transfer attempt) {
         tasks.put(j.value("id"), j);
-        running.add(j);
+        running.put(j,attempt);
         deniedJobs.remove(j);
         j.stopped = false;
         estimates.remove(j);
@@ -530,6 +554,7 @@ public final class RemoteFilesActivity extends Activity {
         private final String path, name;
         private final Uri uri;
         private Job job;
+        private final boolean retrying;
         private long last;
         private String previousPhase;
         private TransferMeter sampler = new TransferMeter();
@@ -541,6 +566,7 @@ public final class RemoteFilesActivity extends Activity {
             this.name = name == null ? null : FileTree.leaf(name);
             this.uri = uri;
             this.job = job;
+            retrying = job != null;
             screen = new WeakReference<>(a);
             queue = a.queue;
             machine = a.machine;
@@ -569,11 +595,29 @@ public final class RemoteFilesActivity extends Activity {
             main.post(
                     () -> {
                         RemoteFilesActivity a = activity();
-                        if (a != null) a.queued(job);
+                        if (a != null) a.queued(job,this);
                     });
         }
 
+        // Exactly one side may claim this attempt. A cancelled queued attempt
+        // must not run later, even if the same job has already been resumed.
+        private final java.util.concurrent.atomic.AtomicBoolean claimed =
+                new java.util.concurrent.atomic.AtomicBoolean();
+
+        boolean withdraw() {
+            if (!claimed.compareAndSet(false,true)) return false;
+            lease.close();
+            return true;
+        }
+
         void run(Job j) {
+            if (!claimed.compareAndSet(false,true)) return;
+            main.post(() -> {
+                RemoteFilesActivity a = activity();
+                if (a == null || a.running.get(j) != this || j.stopped) return;
+                a.status.put(j, "正在连接…");
+                a.showProgress(j);
+            });
             try {
                 queue.active(j);
                 try (SftpClient c = SftpClient.connect(queue.context, machine, identity)) {
@@ -614,7 +658,7 @@ public final class RemoteFilesActivity extends Activity {
                         ? headline + " · 预计还需 " + TransferMeter.duration(eta) : headline;
                 lease.progress(checking ? 100 : percent,notice,checking);
                 RemoteFilesActivity a = activity();
-                if (a == null || !a.running.contains(job)) return;
+                if (a == null || a.running.get(job) != this || a.removing.contains(job)) return;
                 a.transferred.put(job,bytes);
                 a.status.put(job,job.stopped ? "正在暂停…" : headline);
                 if (checking) a.verification.put(job,percent);
@@ -632,14 +676,18 @@ public final class RemoteFilesActivity extends Activity {
         private void finish(Job j, Exception error) {
             lease.close();
             RemoteFilesActivity a = activity();
-            if (a == null) return;
+            if (a == null || a.running.get(j) != this) return;
             a.running.remove(j);
+            if (a.removing.contains(j)) return;
             a.estimates.remove(j);
             a.verification.remove(j);
             if (error == null) a.transferred.remove(j);
             if (!j.stopped && accessDenied(error)) a.deniedJobs.add(j);
-            if (error != null) a.status.put(j, j.stopped ? "已暂停" : a.reason(error));
-            else if (a.foreground) {
+            if (error != null) {
+                String result = j.stopped ? "已暂停" : a.reason(error);
+                a.status.put(j, result);
+                if (retrying && !j.stopped && a.foreground) a.message("续传失败，" + result);
+            } else if (a.foreground) {
                 if (j.upload()) a.browse(j.value("folder"));
                 else a.message("已下载到应用内 · 文件 → 传输");
             }

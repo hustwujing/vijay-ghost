@@ -1,6 +1,8 @@
 package com.termux.app.mobile.files;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.RippleDrawable;
 import android.util.TypedValue;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -45,7 +47,8 @@ final class TransferActions extends LinearLayout {
         button.setText(label);
         button.setTextSize(14);
         button.setTextColor(color(c, R.color.mr_blue));
-        button.setBackground(surface(c, R.color.mr_blue_soft, 12, false));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x332563eb),
+                surface(c, R.color.mr_blue_soft, 12, false), null));
         button.setPadding(0, 0, 0, 0);
         button.setMinWidth(dp(c, 48));
         button.setMinHeight(dp(c, 48));
