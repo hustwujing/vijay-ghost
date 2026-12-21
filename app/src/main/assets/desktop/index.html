@@ -433,6 +433,19 @@ function installCurtainUI(){
   badge.id='curtainBadge';
   notice.id='curtainNotice';
   toggle.id='curtainToggle';
+  const access=document.createElement('dialog');
+  access.id='curtainAccess';
+  access.setAttribute('aria-labelledby','curtainAccessTitle');
+  access.style.cssText='width:min(342px,92vw);max-height:86dvh;overflow:auto;border:1px solid #364558;background:#111c2c;color:#edf5ff;border-radius:20px;padding:20px;font:15px/1.6 system-ui';
+  access.innerHTML='<strong id="curtainAccessTitle">在 Mac 上允许手机开关遮罩</strong>'+
+    '<div style="margin:12px 0;padding:10px;background:#1e2c40;border-radius:12px;color:#80e5c3"></div>'+
+    '在 Mac 菜单栏打开 Vijay Ghost → 已信任手机，找到标有「正在控制」的手机。'+
+    '<br><br>用 Mac 本机鼠标或触摸板，把「允许手机开关」设为「打开」，完成系统身份验证。请确保只有这一台手机连接。'+
+    '<button style="display:block;width:100%;margin-top:16px;min-height:46px;background:#80e5c3;color:#102922">知道了</button>';
+  access.querySelector('div').textContent=config.pairingCode?'本机配对码  '+config.pairingCode:'请核对当前控制手机';
+  access.querySelector('button').onclick=()=>access.close();
+  document.body.append(access);
+  let needsGrant=false;
   badge.style.cssText='position:fixed;top:max(6px,env(safe-area-inset-top));right:8px;z-index:4;pointer-events:none;background:#101924e8;border-radius:16px;padding:5px 10px';
   notice.style.cssText='position:fixed;top:max(42px,calc(env(safe-area-inset-top) + 42px));left:50%;transform:translateX(-50%);padding:10px 14px;border-radius:12px;background:#412325f5;color:white;z-index:6;pointer-events:none;width:max-content;max-width:92vw';
   notice.setAttribute('role','status');
@@ -451,10 +464,12 @@ function installCurtainUI(){
     badge.dataset.state=state;
     badge.textContent='● '+labels[state];
     badge.style.color=({on:'#62deb1',off:'#ffaba7',pending:'#ffda80',unknown:'#c1cddd'})[state];
-    toggle.disabled=blocked||state==='pending'||state==='unknown';
+    needsGrant=blocked;
+    if(!blocked&&access.open)access.close();
+    toggle.disabled=!blocked&&(state==='pending'||state==='unknown');
     toolbar?.curtainState(state,blocked);
     toggle.textContent='隐私遮罩';
-    toggle.dataset.value=blocked?'请先在 Mac 授权':labels[state];
+    toggle.dataset.value=blocked?'查看授权说明':labels[state];
     toggle.setAttribute('aria-label','隐私遮罩 · '+toggle.dataset.value);
     toggle.setAttribute('aria-pressed',state==='on'?'true':'false');
   }
@@ -484,6 +499,7 @@ function installCurtainUI(){
   function available(){return displayEnabled()&&!document.hidden}
   toggle.onclick=()=>{
     if(!available()||toggle.disabled)return;
+    if(needsGrant){if(!access.open)access.showModal();return}
     channel.send(confirmed?'curtain:off':'curtain:on');
     render('pending');
     watchdog();

@@ -228,6 +228,36 @@ class Screen(VideoStreamTrack):
         self.next_display = self.fresh_display = self.before_switch = None
         self.seen_token = None
         self.started = self.last_sent = None
+        self.active_until = 0.0
+        self.sent_sample = None
+
+    def interact(self):
+        # Cursor movement and typing can change only a few pixels.
+        self.active_until = time.monotonic() + .75
+
+    @staticmethod
+    def sample(raw):
+        # An odd, frame-dependent stride avoids repeatedly sampling the same columns.
+        stride = max(1, len(raw) // (4 * 4096)) | 1
+        return tuple(raw[c::4*stride] for c in range(3))
+
+    def motion(self, raw):
+        if self.sent_sample is None or time.monotonic() < self.active_until:
+            return True
+        if len(raw) < 256 * 144 * 4:
+            return True
+        # Compare against the last transmitted frame so gradual motion accumulates.
+        # Small changes still appear on the next idle refresh.
+        for before, after in zip(self.sent_sample, self.sample(raw)):
+            if before == after:
+                continue
+            threshold = max(2, len(after) // 400)
+            for a, b in zip(before, after):
+                if abs(a - b) >= 6:
+                    threshold -= 1
+                    if threshold == 0:
+                        return True
+        return False
 
     def configure(self, width, height):
         self.width, self.height = width, height
@@ -294,7 +324,9 @@ class Screen(VideoStreamTrack):
                 self.configure(width, height)
             elif not self.next_display and not self.fresh_display and raw == self.latest:
                 # Some displays deliver identical buffers even on an idle desktop.
-                # recv() still sends refresh frames and wakes on the first changed pixel.
+                continue
+            elif not self.next_display and not self.fresh_display and not self.motion(raw):
+                self.latest = raw
                 continue
             self.latest = raw
             if self.next_display:
@@ -311,7 +343,8 @@ class Screen(VideoStreamTrack):
             await asyncio.sleep(max(0, self.last_sent + 1 / self.quality.limits[1] - loop.time()))
             if not self.ready.is_set():
                 try:
-                    await asyncio.wait_for(self.ready.wait(), timeout=0.45)
+                    wait = max(0, self.last_sent + .5 - loop.time())
+                    await asyncio.wait_for(self.ready.wait(), timeout=wait)
                 except asyncio.TimeoutError:
                     pass  # Two refresh frames/s when ScreenCaptureKit stops delivering.
         self.last_sent = loop.time()
@@ -329,6 +362,7 @@ class Screen(VideoStreamTrack):
                 self.display(f"frame:{self.seen_token}:{timestamp}")
                 self.fresh_display = self.before_switch = None
         raw = self.latest
+        self.sent_sample = self.sample(raw)
         pts = round((self.last_sent - self.started) * 90000)
         return await asyncio.to_thread(self.convert, raw, pts, self.width, self.height, self.size, self.scaler)
 
@@ -706,6 +740,8 @@ async def main(args):
                     if isinstance(event, dict) and event.get("kind") in (
                             "click", "right", "double", "move", "down", "drag", "up",
                             "text", "key", "shortcut", "scroll"):
+                        if isinstance(track, Screen):
+                            track.interact()
                         capture.write((json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8", "replace"))
                 else:
                     # Dropping a button-up could leave a drag active.

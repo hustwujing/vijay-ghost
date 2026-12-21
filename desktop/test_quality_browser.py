@@ -54,6 +54,14 @@ with sync_playwright() as browser_api:
     assert page.evaluate("events.includes('saved:text') && events.includes('quality:text')")
     assert "低延迟" in page.locator("#linkMeter").inner_text()
     page.locator("#linkMeter").click()
+    # Closing the menu reparents the launcher behind the statistics panel in DOM order.
+    assert page.evaluate("""()=>{
+        const ball=document.querySelector('#launcher'), panel=document.querySelector('#linkPanel');
+        document.body.append(ball);ball.hidden=false;
+        const box=panel.getBoundingClientRect();
+        ball.style.left=(box.right-46)+'px';ball.style.top=(box.top+30)+'px';
+        return panel.contains(document.elementFromPoint(box.right-24,box.top+54));
+    }"""), 'launcher covered statistics'
     assert page.locator("#value-rate").inner_text()=="8389 kbps"
     assert page.locator("#value-loss").inner_text()=="5.0%"
     assert page.locator("#value-fps").inner_text()=="15 fps"

@@ -28,6 +28,8 @@ with sync_playwright() as pw:
         for mode in ['direct','trackpad']:
             page.evaluate("mode=>desktopControls.setMode(mode)",mode)
             page.wait_for_timeout(70)
+            for key in ['#fit','#magnify','#pad-k' if mode=='trackpad' else '#keyboard']:
+                assert page.locator('#controlZone '+key).is_visible(),(mode,key,w,h)
             for key in ['#directLeft','#directRight']:
                 assert page.locator(key).is_visible()==(mode=='direct'),(mode,key,w,h)
             failed=page.evaluate("""()=>{
@@ -82,7 +84,9 @@ with sync_playwright() as pw:
     page.wait_for_timeout(310)
     assert page.evaluate('kinds()')==['click','right'],page.evaluate('kinds()')
     page.locator('#pad-s').tap();page.locator('#pad-o').tap()
-    assert page.evaluate("sent.slice(-2).map(x=>JSON.parse(x).value)")==['Cmd+Tab','Ctrl+Up']
+    assert page.evaluate("sent.slice(-2).map(x=>JSON.parse(x).value)")==['Cmd+Tab','MissionControl']
+    # Refresh the synthetic heartbeat after the layout sweep, as the live host would.
+    page.evaluate("channel.onmessage({data:'curtain:off:status'})")
     page.locator('#pad-p').tap()
     assert page.evaluate("sent.at(-1)")=='curtain:on'
     page.evaluate("channel.onmessage({data:'curtain:on:phone'})")

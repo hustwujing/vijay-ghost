@@ -25,6 +25,39 @@ async def test():
 
 asyncio.run(test())
 
+async def test_quiet_detail():
+    reader = asyncio.StreamReader()
+    track = Screen(reader, wire=io.StringIO())
+    task = asyncio.create_task(track.read())
+    header = b"[640,360]\n"
+    raw = bytearray(640*360*4)
+    try:
+        reader.feed_data(header + raw)
+        first = await track.recv()
+        # A blinking caret or small menu icon must not keep the encoder at full rate.
+        for y in range(20):
+            raw[y*640*4:y*640*4+16] = bytes([255])*16
+        reader.feed_data(header + raw)
+        await asyncio.sleep(.04)
+        assert not track.ready.is_set(), "tiny idle changes woke the encoder"
+        idle = await track.recv()
+        assert .46 <= idle.time - first.time < .7
+        assert bytes(idle.planes[0])[0] > 200, "idle refresh lost latest pixels"
+        raw[0:640*20*4] = bytes([128])*(640*20*4)
+        reader.feed_data(header + raw)
+        await asyncio.wait_for(track.ready.wait(),.2)
+        await track.recv()
+        track.interact()
+        raw[0:4] = bytes([255])*4
+        reader.feed_data(header + raw)
+        await asyncio.wait_for(track.ready.wait(),.2)
+        print("Idle detail, latest pixels, motion and interactive wake passed")
+    finally:
+        task.cancel()
+        await asyncio.gather(task,return_exceptions=True)
+
+asyncio.run(test_quiet_detail())
+
 
 async def test_wire_frames():
     # Frame bytes can contain control-looking text, even at the start of a frame.

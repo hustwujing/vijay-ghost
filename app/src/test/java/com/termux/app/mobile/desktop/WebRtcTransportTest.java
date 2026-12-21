@@ -464,6 +464,20 @@ public class WebRtcTransportTest {
         return new JSONObject().put("control",control).put("offer",new JSONObject()
             .put("type","offer").put("sdp","</script><script>unexpected()</script>")).toString();
     }
+    @Test public void pairingHintOnlyUsesLocalControlIdentity() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+            WebRtcTransport viewer = transport(owner.get());
+            ReflectionHelpers.setField(viewer, "pairingCode", "A123-BCD4");
+            for (boolean control : new boolean[]{true, false}) {
+                String page = viewer.buildPage(offer(control), control);
+                String payload = page.split("atob\\('", 2)[1].split("'", 2)[0];
+                JSONObject config = new JSONObject(new String(
+                        android.util.Base64.decode(payload, android.util.Base64.NO_WRAP), "UTF-8"));
+                assertEquals(control ? "A123-BCD4" : "", config.optString("pairingCode"));
+            }
+        }
+    }
+
     @Test public void pageKeepsRemoteDataOutOfExecutableMarkup() throws Exception {
         try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
             String page = transport(owner.get()).buildPage(offer(false),false);

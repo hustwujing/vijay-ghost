@@ -24,7 +24,7 @@ with sync_playwright() as pw:
         const stopSound=()=>{};
         let switching=null,desktopControls={reset(){}},releasePointer=()=>{},
             video={requestVideoFrameCallback(fn){window.verify=fn}};
-        let pc={},channel,config={embedded:true,control:true},reported=true,ended=false,paused=false,
+        let pc={},channel,config={embedded:true,control:true,pairingCode:'A123-BCD4'},reported=true,ended=false,paused=false,
             iceFailed=false,reportPlaying=()=>{},events=[],post=x=>events.push(x);
     """ + channel + """
         };
@@ -70,8 +70,13 @@ with sync_playwright() as pw:
         navigator.vibrate=()=>{vibrations++;return true};
         channel.onmessage({data:'curtain:off:unauthorized'});
     }""")
-    assert page.evaluate("document.querySelector('#curtainToggle')?.disabled")
+    before=page.evaluate("events.length")
+    page.locator('#curtainToggle').click()
+    assert page.locator('#curtainAccess').is_visible()
+    assert 'A123-BCD4' in page.locator('#curtainAccess').inner_text()
+    assert page.evaluate("events.length")==before
     page.evaluate("channel.onmessage({data:'curtain:off:status'})")
+    assert page.locator('#curtainAccess').is_hidden()
     page.evaluate("document.querySelector('#curtainToggle').click()")
     assert page.evaluate("events.at(-1)")=="curtain:on"
     assert page.locator('#tools').is_visible()

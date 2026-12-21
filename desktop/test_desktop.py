@@ -121,11 +121,9 @@ with sync_playwright() as pw:
         assert len(events)==1 and events[0]["kind"]=="click"
         assert abs(events[0]["x"]-(75-original["x"])/original["width"]) < .005
         assert abs(events[0]["y"]-(84-original["y"])/original["height"]) < .005
-        page.locator("#launcher").click()
         page.locator("#fit").click()
         assert page.evaluate("fit")
-        assert page.locator("#tools").is_visible()
-        page.locator("#launcher").click()
+        assert page.locator("#tools").is_hidden()
         box = page.locator("video").bounding_box()
         x,y = box['x']+box['width']/2,box['y']+box['height']/2
         assert page.evaluate("desktopInput('resume-input')") is True
@@ -150,7 +148,8 @@ with sync_playwright() as pw:
         page.locator("#launcher").click()
         if os.environ.get('VG_TOOLBAR_SCREENSHOTS'):
             page.screenshot(path=root/'.build/toolbar.png')
-        page.locator("#keyboard").click()
+        page.locator("#launcher").click()
+        page.locator("#keyboard:visible,#pad-k:visible").click()
         if os.environ.get('VG_TOOLBAR_SCREENSHOTS'):
             page.screenshot(path=root/'.build/keys.png')
         page.locator("form input").fill("你好 Mac")
@@ -170,8 +169,7 @@ with sync_playwright() as pw:
         page.evaluate("desktopInput('pause-input');desktopInput('resume-input')")
         page.mouse.up()
         assert page.evaluate("messages.splice(0).map(m=>m.kind)")==['move','down','drag','up']
-        page.locator('#launcher').click()
-        page.locator('#keyboard').click()
+        page.locator('#keyboard:visible,#pad-k:visible').click()
         page.set_viewport_size(dict(width=320,height=568))
         assert page.evaluate('''document.documentElement.scrollWidth===320 &&
           [...document.querySelectorAll('#keyDock button')].every(b=>b.offsetWidth>=48&&b.offsetHeight>=48)''')

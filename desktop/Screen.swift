@@ -221,10 +221,15 @@ enum DesktopTextFocus {
 @MainActor final class DesktopInput {
     let windows = DesktopWindows()
     private let post: (CGEvent) -> Void
+    private let overview: () -> Bool
     private var held: CGPoint?
 
-    init(post: @escaping (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }) {
+    init(post: @escaping (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) },
+         overview: @escaping () -> Bool = {
+             NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Mission Control.app"))
+         }) {
         self.post = post
+        self.overview = overview
     }
 
     private func mouse(_ type: CGEventType, _ point: CGPoint, clicks: Int64 = 1) {
@@ -281,6 +286,11 @@ enum DesktopTextFocus {
             if let event = CGEvent(scrollWheelEvent2Source:nil, units:.pixel, wheelCount:2,
                                    wheel1:pixels(y), wheel2:pixels(x), wheel3:0) { event.flags = []; post(event) }
         case "shortcut":
+            // Use the system launcher even if the user reassigned Control–Up.
+            if value == "MissionControl" {
+                if !overview() { type(126, [], .maskControl) }
+                return
+            }
             guard let value, value.utf8.count <= 32, value.utf8.allSatisfy({ $0 < 128 }) else { return }
             var parts = value.split(separator:"+", omittingEmptySubsequences:false)
             guard let name = parts.popLast(), let key = Self.keys[String(name)] else { return }

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import ServiceManagement
 import LocalAuthentication
 import CoreServices
@@ -34,6 +35,8 @@ import UserNotifications
     private var checkingSetup = false
     private var watchUntil = Date.distantPast
     private var forgetItem = NSMenuItem()
+    private let manager = DeviceManagerModel()
+    private var managementWindow: NSWindow?
     private let keychain = DesktopKeychainAccess()
     private var trustItem = NSMenuItem()
     private var trusted: [TrustedPhone] { keychain.trusted }
@@ -180,8 +183,8 @@ import UserNotifications
         controlItem = add("允许手机申请控制", "cursorarrow.click", #selector(toggleControl))
         cancelControlItem = add("关闭控制请求", "xmark.circle", #selector(cancelControl))
         trustItem = add("授权读取已信任手机…","lock",#selector(authorizeTrust))
-        forgetItem = add("已信任手机","iphone",#selector(refreshLists))
-        historyItem = add("连接记录","clock",#selector(refreshLists))
+        forgetItem = add("已信任手机…","iphone",#selector(showPhones))
+        historyItem = add("连接记录…","clock",#selector(showHistory))
         if !checking {
             _ = try? keychain.openTrust()
             hasPassword = (try? keychain.loadPassword()) != nil
@@ -579,6 +582,7 @@ import UserNotifications
         trustItem.isEnabled = !installingUpdate && !active && !editingPassword
         forgetItem.title = keychain.trustAction == nil ? "已信任手机 · " + String(self.trusted.count) : "已信任手机 · 需要授权"
         historyItem.title = "连接记录 · " + String(history.count)
+        if managementWindow?.isVisible == true { updateManagement() }
         if !active {
             status.stringValue = summary.title
             status.textColor = summary.title == "远程连接已就绪" ? .labelColor : .systemOrange
@@ -863,54 +867,112 @@ import UserNotifications
 
     @objc private func refreshLists() {
         refreshLive()
-        let saved = NSMenu()
-        if trusted.isEmpty { row(saved,"暂无信任设备") }
-        for record in keychain.records {
-            let phone = record.phone
-            row(saved,phone.code + (phone.control ? " · 查看和控制" : " · 仅查看"))
-            row(saved,"首次信任 " + record.firstSeen.formatted() + " · 最近连接 " + record.lastSeen.formatted())
-            if phone.control {
-                for auto in [false, true] {
-                    let enabled = auto ? record.automatic : record.curtainAllowed
-                    let title = auto ? "连接时自动开启" : "允许手机开关"
-                    row(saved, (enabled ? "关闭" : "启用") + "隐私遮罩 · " + title + " · " + phone.code,
-                        curtain?.active == true ? nil : #selector(configureCurtain(_:)), (record, auto))
-                }
-            }
-            row(saved,"撤销信任 · " + phone.code,#selector(forgetPhone(_:)),phone.fingerprint)
-        }
-        forgetItem.submenu = saved
-        let records = NSMenu()
-        if history.isEmpty { row(records,"暂无记录") }
-        else {
-            row(records,"清空本机记录",#selector(clearHistory))
-            records.addItem(.separator())
-            for line in history { row(records,line) }
-        }
-        historyItem.submenu = records
+        if managementWindow?.isVisible == true { updateManagement() }
     }
 
-    @objc private func configureCurtain(_ sender: NSMenuItem) {
-        guard PrivacyCurtain.localClick, !grantingCurtain, curtain?.active != true,
-              let (record, auto) = sender.representedObject as? (TrustedPhoneRecord, Bool) else { return }
-        let enable = !(auto ? record.automatic : record.curtainAllowed)
+    @objc private func showPhones() { openManagement(.phones) }
+    @objc private func showHistory() { openManagement(.history) }
+
+    private func updateManagement() {
+        let peers = sessions.all.values.filter { $0.connected && !$0.stopping }
+        let controller = peers.first(where: { sessions.acceptsInput($0) })?.phone?.fingerprint
+        let restriction: String?
+        if grantingCurtain { restriction = "正在等待本机身份验证…" }
+        else if curtain?.active == true { restriction = "请先解除隐私遮罩，再调整手机授权。" }
+        else if let action = keychain.trustAction { restriction = "请先在菜单栏选择「\(action)」。" }
+        else if passwordOnly { restriction = "仅密码验证模式下无法使用按设备授权的隐私遮罩。" }
+        else if installingUpdate { restriction = "更新期间暂时无法更改授权。" }
+        else { restriction = nil }
+        manager.update(records:keychain.records, live:Set(peers.compactMap { $0.phone?.fingerprint }),
+                       controller:controller, history:history, restriction:restriction)
+    }
+
+    private func openManagement(_ page: DeviceManagerModel.Page) {
+        if managementWindow == nil {
+            manager.configure = { [weak self] record, auto, enable, local in
+                self?.configureCurtain(record,auto:auto,enable:enable,local:local)
+            }
+            manager.revoke = { [weak self] phone in self?.forgetPhone(phone.fingerprint) }
+            manager.disconnect = { [weak self] phone in
+                guard let self else { return }
+                let peers = self.sessions.all.values.filter { $0.phone?.fingerprint == phone.fingerprint }
+                guard !peers.isEmpty, self.alert("断开 \(phone.code) 的连接？",
+                    "将结束这台手机的当前连接，保留信任和授权。",confirm:"断开") else { return }
+                for peer in peers { peer.stop() }
+                self.refresh()
+            }
+            manager.clear = { [weak self] in self?.clearHistory() }
+            manager.delete = { [weak self] index, line in
+                guard let self, self.alert("删除这条连接记录？",line + "\n不会断开连接或撤销信任。",confirm:"删除") else { return }
+                var records = self.history
+                guard records.indices.contains(index), records[index] == line else {
+                    self.manager.feedback = "连接记录已更新，请重新选择。"
+                    return
+                }
+                records.remove(at:index)
+                self.history = records
+                self.manager.feedback = "已删除一条记录"
+                self.refresh()
+            }
+            let window = NSWindow(contentViewController:NSHostingController(rootView:DeviceManagerView(model:manager)))
+            window.title = "设备与连接管理"
+            window.styleMask = [.titled,.closable,.miniaturizable,.resizable]
+            window.isReleasedWhenClosed = false
+            window.setContentSize(NSSize(width:680,height:540))
+            window.center()
+            manager.close = { [weak window] in window?.close() }
+            managementWindow = window
+        }
+        manager.page = page
+        manager.feedback = ""
+        manager.query = ""
+        manager.filter = .all
+        updateManagement()
+        NSApp.activate(ignoringOtherApps:true)
+        managementWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    private func configureCurtain(_ record:TrustedPhoneRecord, auto:Bool, enable:Bool, local:Bool) {
+        guard local else {
+            manager.feedback = "未识别到 Mac 本机点击。请在 Mac 上用鼠标或触摸板操作。"
+            return
+        }
+        updateManagement()
+        guard manager.restriction == nil, record.phone.control, keychain.records.contains(record),
+              (auto ? record.automatic : record.curtainAllowed) != enable else { return }
+        let operation = auto ? "连接时自动开启" : "允许手机开关"
+        let code = record.phone.code
         grantingCurtain = true
+        manager.feedback = enable ? "请完成 \(code) 的本机身份验证" : "正在保存…"
+        updateManagement()
         for peer in sessions.all.values { peer.inputDevice.release() }
         Task {
             defer {
                 grantingCurtain = false
-                refreshLists()
+                refresh()
+                updateManagement()
                 if let peer = curtainPeer { reportCurtain(peer, "status") }
             }
             if enable {
-                let operation = auto ? "每次连接时自动开启" : "远程开关"
                 let auth = LAContext()
-                guard (try? await auth.evaluatePolicy(.deviceOwnerAuthentication,
-                    localizedReason: "允许控制手机 \(record.phone.code) \(operation)本机隐私遮罩。共享时本机仍显示停止按钮。")) == true else { return }
+                do {
+                    guard try await auth.evaluatePolicy(.deviceOwnerAuthentication,
+                        localizedReason:"为手机 \(code) 打开「\(operation)」隐私遮罩权限。") else {
+                        manager.feedback = "身份验证未通过，权限未更改。"
+                        return
+                    }
+                } catch {
+                    manager.feedback = "未完成本机身份验证，权限未更改。请重新选择「打开」。"
+                    return
+                }
             }
-            if !keychain.setCurtain(record, enabled: enable, auto: auto) {
-                _ = alert("无法保存遮罩设置","请重新检查已信任手机和登录钥匙串。")
+            guard !installingUpdate, !passwordOnly, curtain?.active != true,
+                  keychain.setCurtain(record, enabled:enable, auto:auto) else {
+                manager.feedback = "未能保存授权。请核对设备状态和登录钥匙串后再试。"
+                return
             }
+            manager.feedback = "\(code) · \(operation)已\(enable ? "打开" : "关闭")" +
+                (auto && enable ? "，下次控制连接时生效。" : "。")
         }
     }
 
@@ -920,18 +982,19 @@ import UserNotifications
     @objc private func clearHistory() {
         if alert("清空连接记录？","仅删除本机最近的连接记录，不影响设备信任。",confirm:"清空") {
             history = []
+            manager.feedback = "已清空连接记录"
             refresh()
         }
     }
-    @objc private func forgetPhone(_ sender:NSMenuItem) {
-        guard let fingerprint = sender.representedObject as? Data,
-              let phone = trusted.first(where: { $0.fingerprint == fingerprint }),
+    private func forgetPhone(_ fingerprint:Data) {
+        guard !grantingCurtain, !installingUpdate, let phone = trusted.first(where: { $0.fingerprint == fingerprint }),
               alert("撤销 " + phone.code + " 的信任？","此手机的连接会断开。其他手机不受影响。",confirm:"撤销") else { return }
         guard keychain.remove(fingerprint: fingerprint) else {
             _ = alert("撤销失败","请检查登录钥匙串是否可用。")
             return
         }
         sessions.revoke(fingerprint)
+        manager.feedback = "已撤销该手机的信任"
         refresh()
     }
 

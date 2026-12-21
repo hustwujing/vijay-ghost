@@ -3,7 +3,8 @@ import AppKit
 @main struct TestDesktopInput {
     @MainActor static func main() {
         var events = [CGEvent]()
-        let device = DesktopInput { events.append($0) }
+        var overviewRequests = 0
+        let device = DesktopInput(post: { events.append($0) }, overview: { overviewRequests += 1; return true })
         let field = CGRect(x:-80,y:32,width:80,height:30)
         func focus(_ role:String, _ editable:Bool?, _ writable:Bool, _ secure:Bool=false,
                    _ point:CGPoint=CGPoint(x:-44,y:48)) -> String {
@@ -42,6 +43,10 @@ import AppKit
         send("shortcut", value:"Cmd+Cmd+Z")
         send("shortcut", value:"Cmd+Unknown")
         precondition(events.isEmpty)
+        send("shortcut", value:"MissionControl")
+        precondition(overviewRequests == 1 && events.isEmpty)
+        send("shortcut", value:"Cmd+MissionControl")
+        precondition(overviewRequests == 1 && events.isEmpty)
         send("move")
         send("down")
         send("drag",0,1)

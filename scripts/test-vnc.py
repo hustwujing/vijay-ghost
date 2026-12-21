@@ -404,14 +404,18 @@ def connected(browser,mode,apple=False):
         assert page.locator('.windowBox').count() == 0
         assert page.locator('#trackpad').count() == 0
     else:
-        assert page.locator('#windowMin').is_visible()
-        assert page.locator('#windowMax').is_disabled()
+        assert page.locator('#windowMin').is_hidden()
     page.locator('#details').click()
     wait(page,"rx.includes('details')")
     assert page.locator('#tools').is_visible()
     page.locator('#launcher').click()
     send(page,'resume-input:1')
     wait(page,"rfb.viewOnly" if mode=="view" else "!rfb.viewOnly")
+    if mode=='control':
+        page.locator('#launcher').click(delay=600)
+        assert page.locator('#windowMin').is_visible()
+        assert page.locator('#windowMax').is_disabled()
+        page.locator('#launcher').click()
     page.locator('#linkMeter').click()
     assert '兼容连接' in page.locator('#linkMode').inner_text()
     assert page.locator('#value-size').inner_text() == '96×60'
@@ -467,8 +471,7 @@ def connected(browser,mode,apple=False):
         page.set_viewport_size(dict(width=390,height=844))
         assert not page.evaluate("rx.slice(beforeLens).some(v=>v.startsWith('input:'))")
         page.evaluate("document.querySelector('#magnify').click();desktopControls.restore(initialView)")
-        page.locator('#launcher').click()
-        page.locator('#keyboard').click()
+        page.locator('#keyboard:visible,#pad-k:visible').click()
         field=page.locator('#input')
         field.press_sequentially('abc')
         assert field.input_value()=='abc' and field.get_attribute('type')=='password'
@@ -521,8 +524,7 @@ def connected(browser,mode,apple=False):
         send(page,'resume-input:3')
         wait(page,'!rfb.viewOnly')
         page.locator('canvas').first.click()
-        page.locator('#launcher').click()
-        page.locator('#keyboard').click()
+        page.locator('#keyboard:visible,#pad-k:visible').click()
         field.evaluate("""el=>el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',repeat:true}))""")
         page.locator('button[data-key="0xff0d"]').click()
         wait(page,"rx.some(x=>x.startsWith('input:') && atob(x.split(':')[2]).charCodeAt(0)==4)")
@@ -533,8 +535,7 @@ def connected(browser,mode,apple=False):
         assert [(v[1],int.from_bytes(v[4:8],'big')) for v in frames]==[(1,0xffeb),(1,99),(0,99),(0,0xffeb)]
         page.locator('#hideKeys').click()
         assert field.input_value()==''
-        assert page.locator('#tools').is_visible()
-        page.locator('#launcher').click()
+        assert page.locator('#tools').is_hidden()
     else:
         assert not page.locator('#keyboard').is_visible()
     events=[base64.b64decode(s.split(':')[2])[0] for s in page.evaluate("rx") if s.startswith('input:')]

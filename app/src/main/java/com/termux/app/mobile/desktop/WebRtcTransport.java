@@ -451,6 +451,7 @@ final class WebRtcTransport implements RemoteDesktopTransport {
             throw new IOException();
         JSONObject config = new JSONObject().put("embedded", true).put("control",control)
             .put("offer", new JSONObject().put("type","offer").put("sdp", offer.getString("sdp")));
+        if (control && pairingCode != null) config.put("pairingCode",pairingCode);
         String payload = Base64.encodeToString(config.toString().getBytes(StandardCharsets.UTF_8),Base64.NO_WRAP);
         return asset("desktop/index.html").replace("/*__CONTROLS__*/", asset("vnc/controls.js"))
             .replace("__CONFIG__",

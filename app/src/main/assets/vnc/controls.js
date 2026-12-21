@@ -648,6 +648,30 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
       #controlZone #trackpad svg{display:none}
       #controlZone:not(.direct):has(.windowBox[hidden]){grid-template-columns:1fr 0}
     }
+    #controlZone #padShortcuts button,#controlZone #directMouse button{
+      flex-direction:column;font-size:12px;gap:3px;min-height:50px;white-space:nowrap}
+    #controlZone #fit{font-size:11px}
+    #padShortcuts,#directMouse{gap:5px}
+    @media(orientation:portrait) and (max-width:339px),(orientation:landscape) and (max-width:1060px){
+      #controlZone #padShortcuts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+      #controlZone #padShortcuts button{min-height:44px;flex-direction:row;gap:3px}
+    }
+    @media(orientation:landscape) and (max-width:820px){
+      #controlZone #padShortcuts button{flex-direction:column;font-size:11px;padding:1px}
+    }
+    @media(orientation:landscape) and (max-height:450px){
+      #controlZone.direct{flex-direction:row;width:auto;align-items:center}
+      #controlZone #directMouse{display:grid;grid-template-columns:repeat(2,56px)}
+      #controlZone #directMouse button,#controlZone.direct .windowRow button{
+        min-height:46px;width:56px;padding:1px;font-size:11px}
+      #controlZone #directMouse #fit{grid-column:1/3;width:auto;flex-direction:row}
+    }
+    @media(orientation:landscape) and (min-height:451px){
+      #controlZone.direct .windowRow button{min-height:50px}
+    }
+    @media(orientation:portrait) and (max-width:300px){
+      #controlZone #directMouse button{font-size:11px;padding-inline:0}
+    }
   `;
   document.head.append(style);
   const create=(parent,tag,id,text)=>{
@@ -670,14 +694,17 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
     };
     key.oncontextmenu=e=>e.preventDefault();
   }
+  const lens=document.getElementById('magnify'),fit=document.getElementById('fit');
+  mouse.append(keyboard);
   const windows=installWindowTools(mouse,windowAction,shortcut,()=>allowed()&&!windows.box.hidden,true);
   const keys='ksop',names={k:'键盘',s:'切换',o:'总览',p:'遮罩'};
   const icons={k:'keyboard',s:'switchApp',o:'overview',p:'curtain'};
-  const actions={k:()=>keyboard.click(),s:()=>shortcut(['Cmd'],'Tab'),o:()=>shortcut(['Ctrl'],'Up'),
+  const actions={k:()=>keyboard.click(),s:()=>shortcut(['Cmd'],'Tab'),o:()=>windowAction?shortcut([],'MissionControl'):shortcut(['Ctrl'],'Up'),
     p:()=>document.getElementById('curtainToggle')?.click()};
   const buttons={};
   for(const id of keys){
     const b=buttons[id]=decorate(create(bar,'button','pad-'+id,names[id]),icons[id]);
+    if(id==='o')b.setAttribute('aria-label','窗口总览 · 打开 Mac 调度中心');
     b.onclick=()=>{
       if(!allowed())return;
       controls.reset();actions[id]();
@@ -698,9 +725,12 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
   const local=[null,null];
   function sync(){
     const track=controls.mode==='trackpad';
-    const hasActions=[...order].some(id=>!buttons[id].hidden);
+    // Reuse the same controls so pressed state and scale labels survive mode changes.
+    const tools=track?bar:mouse;
+    if(fit.parentNode!==tools || tools.lastChild!==fit)tools.append(lens,fit);
     const compact=!document.getElementById('keyDock').hidden;
-    bar.hidden=!track||!groups[0]||!hasActions||compact;
+    bar.hidden=!track||compact||!groups[0];
+    for(const id of keys)buttons[id].hidden=!visible[keys.indexOf(id)]||(!windowAction&&id==='p');
     mouse.hidden=controls.mode!=='direct'||compact;
     windows.box.hidden=!groups[1]||compact;
     zone.classList.toggle('direct',!track);
@@ -711,10 +741,7 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
     local[+landscape.matches]=value;prefs?.saveTray?.(landscape.matches,value);
   }
   function apply(){
-    for(const id of order){
-      const b=buttons[id];bar.append(b);
-      b.hidden=!visible[keys.indexOf(id)]||(!windowAction&&id==='p');
-    }
+    for(const id of order)bar.append(buttons[id]);
     sync();
   }
   function check(parent,text,list,index){
@@ -764,10 +791,10 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
   }
   function curtain(state,blocked){
     const b=buttons.p;
-    b.disabled=blocked||state==='unknown'||state==='pending';
+    b.disabled=!blocked&&(state==='unknown'||state==='pending');
     b.setAttribute('aria-pressed',String(state==='on'));
-    b.textContent=state==='on'?'已遮挡':state==='pending'?'确认中':'遮罩';
-    b.setAttribute('aria-label',blocked?'遮罩需在 Mac 授权':'隐私遮罩 · '+b.textContent);
+    b.textContent=blocked?'授权':state==='on'?'已遮挡':state==='pending'?'确认中':'遮罩';
+    b.setAttribute('aria-label',blocked?'隐私遮罩 · 查看授权说明':'隐私遮罩 · '+b.textContent);
   }
   curtain('unknown',true);load();
   landscape.addEventListener('change',()=>{controls.reset();windows.cancel();load()});
@@ -880,6 +907,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     #windowClose.holding:after,#windowMax.holding:after{content:'';position:absolute;left:4px;bottom:0;height:3px;background:var(--dot);
       width:calc(100% - 8px);transform-origin:left;animation:windowHold .75s linear}
     @keyframes windowHold{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+    #tools:not(.windowsOnly) .windowBox,#tools .quick:empty{display:none}
     #tools.windowsOnly .quick,#tools.windowsOnly .gestures,#tools.windowsOnly .toolList,
     #tools.windowsOnly .toolFoot,#tools.windowsOnly small,#tools.windowsOnly .toolHead span{display:none}
     #tools.windowsOnly{width:min(350px,96vw);border-radius:20px;bottom:8px;padding:0 12px}
@@ -921,7 +949,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   launcher.textContent='☰';
   launcher.setAttribute('aria-label','桌面工具');
   guide.innerHTML='<b>远程桌面手势</b>'+(control?
-    '触摸板上单指移动鼠标，双指滚动。<br>在画面上捏合缩放，放大后单指平移。<br>直接触摸模式请用双指平移。<br>点按小地图跳转，拖动方框调整视口。':
+    '触摸板上单指移动鼠标，双指滚动。<br>在画面上捏合缩放，放大后单指平移。<br>直接触摸模式请用双指平移。<br>点按小地图跳转，拖动方框调整视口。<br>「切换」返回上个应用，「总览」展开窗口供选择。':
     '当前仅查看。单指平移，双指捏合缩放。放大后可点按小地图跳转或拖动方框。')+
     '<button id="dismiss">知道了</button>';
   get('dismiss').onclick=()=>{seen=1;save();guide.hidden=true};
@@ -972,7 +1000,11 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   }
   function showMenu(open,windowsOnly=false){
     if(menu.hidden===!open)return;
-    if(open)tray?.cancel();
+    if(open){
+      tray?.cancel();
+      const stats=get('linkPanel');
+      if(stats)stats.hidden=true;
+    }
     menu.classList.toggle('windowsOnly',open&&windowsOnly);
     head.querySelector('strong').textContent=windowsOnly?'当前窗口':'桌面控制';
     menu.hidden=shade.hidden=!open;
@@ -980,7 +1012,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     launcher.setAttribute('aria-label',open?'关闭控制面板':'桌面工具');
     launcher.textContent=open?'×':'☰';
     (open?head:document.body).append(launcher);
-    if(open){body.scrollTop=0;place();if(windowTools)windowTools.refresh()}
+    if(open){body.scrollTop=0;place();if(windowsOnly)windowTools?.refresh()}
     else {windowTools?.cancel();controls.showMap?.()}
   }
   function collapse(){showMenu(false);guide.hidden=true}
@@ -1015,7 +1047,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   let tray;
   if(control){
     windowTools=installWindowTools(quick,windowAction,shortcut,
-      ()=>enabled()&&!menu.hidden&&!menu.classList.contains('editing')&&!document.hidden);
+      ()=>enabled()&&!menu.hidden&&menu.classList.contains('windowsOnly')&&!document.hidden);
     input.addEventListener('focus',()=>{if(enabled())controls.typing?.(true)});
     input.addEventListener('blur',()=>controls.typing?.(false));
     quick.append(decorate(keyboard,'keyboard'));
@@ -1038,9 +1070,6 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
       pad.setAttribute('aria-pressed',String(!direct&&controls.mode!=='pan'));
       touch.setAttribute('aria-pressed',String(!!direct));
     };
-    const secondary=decorate(button(quick,'右键',()=>controls.click('right')),'mouse');
-    const showSecondary=()=>secondary.hidden=controls.mode==='trackpad';
-    window.addEventListener('desktopchange',showSecondary);showSecondary();
     if(restored)direct=Number(controls.mode==='direct');
     else controls.setMode(direct?'direct':'trackpad');
     controls.setSensitivity(speed/10);
@@ -1197,7 +1226,7 @@ window.installConnectionMeter=function(compatible){
       box-shadow:0 1px 5px #0004;font-variant-numeric:tabular-nums}
     #linkMeter{border-radius:20px;padding:7px 12px;touch-action:none;user-select:none;max-width:96vw;overflow:hidden}
     #linkMeter:before{content:'●';color:var(--tone);margin-right:7px}
-    #linkPanel{z-index:5;top:50%;left:50%;transform:translate(-50%,-50%);padding:18px;border-radius:17px;
+    #linkPanel{z-index:6;top:50%;left:50%;transform:translate(-50%,-50%);padding:18px;border-radius:17px;
       width:min(330px,94vw);max-height:90dvh;overflow:auto;background:#111e31}
     #linkPanel h2{margin:0 0 10px;font-size:17px}
     #linkPanel dl{display:grid;grid-template-columns:auto 1fr;margin:0;gap:6px 14px}
