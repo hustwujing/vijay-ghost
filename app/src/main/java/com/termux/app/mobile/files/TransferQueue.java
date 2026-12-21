@@ -351,6 +351,8 @@ final class TransferQueue {
 
     interface Progress {
         void update(long bytes, long total);
+        default void resuming(long bytes, long total) {}
+        default void verifying(long checked, long total) {}
     }
 
     void active(Job j) throws IOException {
@@ -363,6 +365,11 @@ final class TransferQueue {
 
     // Read back remote bytes independently, including after close to catch delayed write failures.
     String digest(Job j, SftpClient s, String path, long length) throws Exception {
+        return digest(j, s, path, length, null);
+    }
+
+    private String digest(Job j, SftpClient s, String path, long length, Progress progress) throws Exception {
+        if (progress != null) progress.verifying(0, length);
         byte[] h = s.open(path, false);
         MessageDigest sha = MessageDigest.getInstance("SHA-256");
         for (long pos = 0; pos < length; ) {
@@ -370,6 +377,7 @@ final class TransferQueue {
             byte[] b = s.read(h, pos, (int) Math.min(BLOCK, length - pos));
             sha.update(b);
             pos += b.length;
+            if (progress != null) progress.verifying(pos, length);
         }
         s.closeHandle(h);
         return hex(sha.digest());
@@ -441,6 +449,7 @@ final class TransferQueue {
                         || remotePart.size < d.optLong("bytes")) throw new Changed();
                 long offset = remotePart.size;
                 if (offset < 0 || offset > size) throw new Changed();
+                if (offset > 0) progress.resuming(offset, size);
                 byte[] reader = s.open(temp, false);
                 for (long pos = 0; pos < offset; ) {
                     active(j);
@@ -474,7 +483,7 @@ final class TransferQueue {
                 if (in.read() != -1) throw new Changed();
             }
             String hash = j.value("prefix");
-            if (s.stat(temp).size != size || !digest(j, s, temp, size).equals(hash))
+            if (s.stat(temp).size != size || !digest(j, s, temp, size, progress).equals(hash))
                 throw new Changed();
             source(j, uri);
             for (int i = 0; ; i++) {
@@ -503,28 +512,58 @@ final class TransferQueue {
             byte[] h = s.open(path, false);
             try (RandomAccessFile out = new RandomAccessFile(part(j), "rw")) {
                 long offset = out.length();
-                if (offset > e.size) throw new Changed();
-                for (long pos = 0; pos < e.size; ) {
-                    active(j);
-                    byte[] remote =
-                            s.read(
-                                    h,
-                                    pos,
-                                    (int) Math.min(BLOCK, (pos < offset ? offset : e.size) - pos));
-                    if (pos < offset) {
-                        byte[] local = new byte[remote.length];
-                        out.readFully(local);
-                        compare(remote, local);
-                    } else out.write(remote);
-                    sha.update(remote);
-                    pos += remote.length;
-                    progress.update(pos, e.size);
+                if (offset > e.size || offset < d.optLong("bytes", 0)) throw new Changed();
+                // A clean pause stores the flushed length and digest in the encrypted job.
+                // Rebuild the running hash locally; the first SFTP read requests the missing suffix.
+                if (offset > 0) {
+                    progress.resuming(offset, e.size);
+                    long checkpoint = d.optLong("bytes", 0);
+                    MessageDigest prefix = MessageDigest.getInstance("SHA-256");
+                    byte[] block = new byte[BLOCK];
+                    for (long pos = 0; pos < offset; ) {
+                        active(j);
+                        int len = (int) Math.min(BLOCK, (pos < checkpoint ? checkpoint : offset) - pos);
+                        out.readFully(block, 0, len);
+                        sha.update(block, 0, len);
+                        if (pos < checkpoint) {
+                            prefix.update(block, 0, len);
+                            if (pos + len == checkpoint && !hex(prefix.digest()).equals(j.value("prefix")))
+                                throw new Changed();
+                        } else {
+                            // Uncheckpointed tail after a crash: verify only this range.
+                            for (int done = 0; done < len; ) {
+                                active(j);
+                                byte[] remote = s.read(h, pos + done, len - done);
+                                compare(remote, Arrays.copyOfRange(block, done, done + remote.length));
+                                done += remote.length;
+                            }
+                        }
+                        pos += len;
+                    }
                 }
-                out.getFD().sync();
+                long pos = offset;
+                try {
+                    while (pos < e.size) {
+                        active(j);
+                        byte[] remote = s.read(h, pos, (int) Math.min(BLOCK, e.size - pos));
+                        out.write(remote);
+                        sha.update(remote);
+                        pos += remote.length;
+                        progress.update(pos, e.size);
+                    }
+                } finally {
+                    if (pos > offset) {
+                        out.getFD().sync();
+                        d.put("bytes", pos).put("prefix", hex(sha.digest()));
+                        save(j);
+                    }
+                }
             }
             s.closeHandle(h);
-            String hash = hex(sha.digest());
-            if (!digest(j, s, path, e.size).equals(hash)) throw new Changed();
+            active(j);
+            String hash = d.has("prefix") && d.optLong("bytes") == e.size
+                    ? j.value("prefix") : hex(sha.digest());
+            if (!digest(j, s, path, e.size, progress).equals(hash)) throw new Changed();
             e = s.stat(path);
             verify(d, j.value("name"), e.size, e.mtime);
             File dest = result(j);

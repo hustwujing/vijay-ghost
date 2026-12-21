@@ -145,6 +145,93 @@ public class TransferTest {
                 new ProcessBuilder(server.getPath()).directory(tmp.getRoot()).start());
     }
 
+    // Observe only SSH_FXP_READ offsets on the isolated SFTP test server.
+    private SftpClient tracingServer(List<Long> offsets) throws Exception {
+        File binary = new File("/usr/libexec/sftp-server");
+        if (!binary.exists()) binary = new File("/usr/lib/openssh/sftp-server");
+        Assume.assumeTrue(binary.canExecute());
+        Process child = new ProcessBuilder(binary.getPath()).directory(tmp.getRoot()).start();
+        return new SftpClient(new Process() {
+            public OutputStream getOutputStream() {
+                return new ByteArrayOutputStream() {
+                    @Override public void flush() throws IOException {
+                        DataInputStream packet = new DataInputStream(new ByteArrayInputStream(buf, 0, count));
+                        packet.readInt();
+                        if (packet.readUnsignedByte() == 5) {
+                            packet.readInt();
+                            packet.skipBytes(packet.readInt());
+                            offsets.add(packet.readLong());
+                        }
+                        writeTo(child.getOutputStream());
+                        child.getOutputStream().flush();
+                        reset();
+                    }
+                };
+            }
+            public InputStream getInputStream() { return child.getInputStream(); }
+            public InputStream getErrorStream() { return child.getErrorStream(); }
+            public int waitFor() throws InterruptedException { return child.waitFor(); }
+            public int exitValue() { return child.exitValue(); }
+            public void destroy() { child.destroy(); }
+        });
+    }
+
+    @Test public void repeatedPauseResumesAtSavedRemoteOffset() throws Exception {
+        byte[] data = new byte[TransferQueue.BLOCK * 9 + 57];
+        new Random(904).nextBytes(data);
+        Files.write(tmp.newFile("resume.bin").toPath(), data);
+        TransferQueue q = queue("resume");
+        Job job = q.add("", "resume.bin", null);
+        for (int block : new int[]{3, 7, 10}) {
+            List<Long> offsets = new ArrayList<>();
+            List<Long> shown = new ArrayList<>();
+            long start = q.part(job).length();
+            final Job current = job;
+            try (SftpClient s = tracingServer(offsets)) {
+                q.run(current, s, (pos,total) -> {
+                    shown.add(pos);
+                    if (pos >= block * TransferQueue.BLOCK) current.stopped = true;
+                });
+                assertEquals(10, block);
+            } catch (InterruptedIOException expected) {
+                assertNotEquals(10, block);
+            }
+            assertEquals(start, (long) offsets.get(0));
+            assertFalse(shown.isEmpty());
+            assertTrue(shown.get(0) >= start);
+            if (block != 10) {
+                job = q.restore().get(0);
+                assertEquals(block * TransferQueue.BLOCK, q.part(job).length());
+            }
+        }
+        assertArrayEquals(data, qBytes(q.result(job)));
+    }
+
+    @Test public void corruptedSavedBlockStopsBeforeNetworkRead() throws Exception {
+        byte[] data = new byte[TransferQueue.BLOCK * 3];
+        Files.write(tmp.newFile("corrupt.bin").toPath(),data);
+        TransferQueue q = queue("corrupt");
+        Job job = q.add("", "corrupt.bin", null);
+        try (SftpClient s = server()) {
+            try {
+                q.run(job, s, (pos,total) -> job.stopped = true);
+                fail();
+            } catch (InterruptedIOException expected) { }
+        }
+        try (RandomAccessFile file = new RandomAccessFile(q.part(job),"rw")) {
+            file.write(1);
+        }
+        List<Long> offsets = new ArrayList<>();
+        try (SftpClient s = tracingServer(offsets)) {
+            try {
+                q.run(q.restore().get(0), s, (pos,total) -> fail());
+                fail();
+            } catch (TransferQueue.Changed expected) { }
+        }
+        assertTrue(offsets.isEmpty());
+        assertFalse(q.result(job).exists());
+    }
+
     @Test
     public void processDeathChangedSourceAndCancel() throws Exception {
         File src = tmp.newFile("app.apk");

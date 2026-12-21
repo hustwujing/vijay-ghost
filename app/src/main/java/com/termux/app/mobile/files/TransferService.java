@@ -15,15 +15,22 @@ public final class TransferService extends Service {
     private int startId;
 
     static final class Lease implements AutoCloseable {
-        private final String title;
+        private String title;
         private int percent = -1;
+        private boolean verifying;
 
         private Lease(String title) {
             this.title = title;
         }
 
         void progress(int value) {
-            if (percent == value || !active.contains(this)) return;
+            progress(value, title, false);
+        }
+
+        void progress(int value, String label, boolean checking) {
+            if (!active.contains(this) || (percent == value && title.equals(label))) return;
+            verifying = checking;
+            title = label;
             percent = value;
             if (service != null) service.refresh();
         }
@@ -86,7 +93,7 @@ public final class TransferService extends Service {
                                 "传输任务 "
                                         + active.size()
                                         + " 项"
-                                        + (progress < 0 ? "" : " · " + progress + "%"))
+                                        + (progress < 0 || first.verifying ? "" : " · " + progress + "%"))
                         .setProgress(100, Math.max(0, progress), progress < 0)
                         .setOnlyAlertOnce(true)
                         .setOngoing(true)

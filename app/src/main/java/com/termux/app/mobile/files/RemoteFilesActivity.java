@@ -92,9 +92,17 @@ public final class RemoteFilesActivity extends Activity {
                     try {
                         TransferQueue restoredQueue = new TransferQueue(getApplicationContext(), owner());
                         List<Job> restored = restoredQueue.restore();
+                        // A process can exit after writing a block but before saving the checkpoint.
+                        // Display the partial file length; only the worker may validate and resume it.
+                        Map<Job,Long> partial = new HashMap<>();
+                        for (Job j : restored) {
+                            if (!j.upload() && !j.data.has("done") && j.data.has("size"))
+                                partial.put(j,restoredQueue.part(j).length());
+                        }
                         runOnUiThread(
                                 () -> {
                                     queue = restoredQueue;
+                                    transferred.putAll(partial);
                                     if (queue.partialRecovery) message("部分传输记录无法恢复，其余任务仍可继续");
                                     for (Job j : restored) {
                                         tasks.put(j.value("id"), j);
@@ -310,13 +318,25 @@ public final class RemoteFilesActivity extends Activity {
     private final Set<Job> saving = new HashSet<>();
     private final Set<Job> deniedJobs = new HashSet<>();
     private final Map<Job, String> status = new HashMap<>();
-    private final Map<Job, TextView> labels = new HashMap<>();
+    private final Map<Job, TransferProgressView> meters = new HashMap<>();
+    private final Map<Job, Long> transferred = new HashMap<>();
+    private final Map<Job, Integer> verification = new HashMap<>();
+    private final Map<Job, String> estimates = new HashMap<>();
+
+    private void showProgress(Job j) {
+        TransferProgressView meter = meters.get(j);
+        if (meter == null) return;
+        long total = j.data.optLong("size",-1);
+        long bytes = Math.max(transferred.getOrDefault(j,0L), j.data.optLong("bytes",0));
+        meter.show(status.getOrDefault(j,"已暂停"),bytes,total,
+                estimates.getOrDefault(j,""), verification.getOrDefault(j,-1));
+    }
 
     private void render() {
         browser.setCount(tasks.size());
         jobs.removeAllViews();
         text(jobs, tasks.isEmpty() ? "暂无传输任务" : "应用内副本保留 24 小时。保存到手机的文件可长期保留。");
-        labels.clear();
+        meters.clear();
         for (Job j : tasks.values()) {
             boolean done = j.data.has("done");
             LinearLayout card = RelayUi.card(this);
@@ -325,13 +345,14 @@ public final class RemoteFilesActivity extends Activity {
             jobs.addView(card,lp);
             text(card, (j.upload() ? "上传  " : "下载  ") + j.data.optString("published", j.value("name")));
             text(card, "~/" + j.value("folder")).setTextColor(RelayUi.color(this,R.color.mr_secondary));
-            labels.put(
-                    j,
-                    text(
-                            card,
-                            done
-                                    ? "已完成 · " + android.text.format.Formatter.formatShortFileSize(this,j.data.optLong("size"))
-                                    : status.getOrDefault(j, "已暂停")));
+            if (done) {
+                text(card, "已完成 · " + android.text.format.Formatter.formatShortFileSize(this,j.data.optLong("size")));
+            } else {
+                TransferProgressView meter = new TransferProgressView(this);
+                card.addView(meter,-1,-2);
+                meters.put(j,meter);
+                showProgress(j);
+            }
             if (deniedJobs.contains(j) && !done && !queue.expired(j) && !j.data.optBoolean("cancelled")) {
                 TextView help = text(card,"查看文件权限说明 ›");
                 help.setTextColor(RelayUi.color(this,R.color.mr_blue));
@@ -372,7 +393,12 @@ public final class RemoteFilesActivity extends Activity {
                     bar.addAction("移除记录", () -> cancel(j));
                 }
             } else if (running.contains(j)) {
-                bar.addAction("暂停", () -> j.stopped = true);
+                bar.addAction("暂停", () -> {
+                    j.stopped = true;
+                    status.put(j,"正在暂停…");
+                    estimates.remove(j);
+                    showProgress(j);
+                });
                 bar.addAction("取消", () -> cancel(j));
             } else {
                 if (!queue.expired(j) && !j.data.optBoolean("cancelled")) {
@@ -421,6 +447,9 @@ public final class RemoteFilesActivity extends Activity {
                                 () -> {
                                     tasks.remove(j.value("id"));
                                     status.remove(j);
+                                    transferred.remove(j);
+                                    estimates.remove(j);
+                                    verification.remove(j);
                                     deniedJobs.remove(j);
                                     removing.remove(j);
                                     render();
@@ -461,7 +490,12 @@ public final class RemoteFilesActivity extends Activity {
             message("无法启动后台传输，请返回文件页面重试");
             return;
         }
-        if (job != null) queued(job);
+        if (job != null) {
+            queued(job);
+            long size = job.data.optLong("size",-1);
+            if (size > 0) lease.progress(TransferMeter.percent(
+                    Math.max(job.data.optLong("bytes",0),transferred.getOrDefault(job,0L)),size));
+        }
         batch.add(new Transfer(this, lease, job, name, uri));
     }
 
@@ -480,11 +514,13 @@ public final class RemoteFilesActivity extends Activity {
         running.add(j);
         deniedJobs.remove(j);
         j.stopped = false;
-        status.put(j, "排队中");
+        estimates.remove(j);
+        verification.remove(j);
+        status.put(j, j.data.has("size") ? "等待续传" : "排队中");
         render();
     }
 
-    private static final class Transfer {
+    private static final class Transfer implements TransferQueue.Progress {
         private final Handler main = new Handler(Looper.getMainLooper());
         private final WeakReference<RemoteFilesActivity> screen;
         private final TransferQueue queue;
@@ -495,6 +531,8 @@ public final class RemoteFilesActivity extends Activity {
         private final Uri uri;
         private Job job;
         private long last;
+        private String previousPhase;
+        private TransferMeter sampler = new TransferMeter();
 
         Transfer(
                 RemoteFilesActivity a, TransferService.Lease lease, Job job, String name, Uri uri) {
@@ -539,7 +577,7 @@ public final class RemoteFilesActivity extends Activity {
             try {
                 queue.active(j);
                 try (SftpClient c = SftpClient.connect(queue.context, machine, identity)) {
-                    queue.run(j, c, (pos, total) -> progress(j, pos, total));
+                    queue.run(j, c, this);
                 }
                 main.post(() -> finish(j, null));
             } catch (Exception e) {
@@ -547,20 +585,48 @@ public final class RemoteFilesActivity extends Activity {
             }
         }
 
-        private void progress(Job j, long pos, long total) {
+        @Override public void resuming(long bytes, long total) {
+            publish("检查断点", bytes, total, false, true);
+        }
+
+        @Override public void update(long bytes, long total) {
+            publish(job.upload() ? "上传中" : "下载中", bytes, total, false, false);
+        }
+
+        @Override public void verifying(long checked, long total) {
+            publish("校验中", checked, total, true, false);
+        }
+
+        private void publish(String phase, long pos, long total, boolean checking, boolean resume) {
             long now = SystemClock.elapsedRealtime();
-            if (pos != total && now - last < 250) return;
+            boolean first = !phase.equals(previousPhase);
+            if (!first && pos != total && now - last < 250) return;
+            if (first) sampler = new TransferMeter();
+            previousPhase = phase;
             last = now;
-            main.post(
-                    () -> {
-                        lease.progress((int) (100.0 * pos / total));
-                        RemoteFilesActivity a = activity();
-                        if (a == null) return;
-                        String progress = pos + " / " + total + " B";
-                        a.status.put(j, progress);
-                        TextView label = a.labels.get(j);
-                        if (label != null) label.setText(progress);
-                    });
+            long speed = sampler.sample(pos,now);
+            long eta = TransferMeter.seconds(pos,total,speed,checking);
+            int percent = TransferMeter.percent(pos,total);
+            long bytes = checking ? total : pos;
+            main.post(() -> {
+                String headline = checking ? "校验中 · " + percent + "%" : phase;
+                String notice = eta > 0 && eta < 86400
+                        ? headline + " · 预计还需 " + TransferMeter.duration(eta) : headline;
+                lease.progress(checking ? 100 : percent,notice,checking);
+                RemoteFilesActivity a = activity();
+                if (a == null || !a.running.contains(job)) return;
+                a.transferred.put(job,bytes);
+                a.status.put(job,job.stopped ? "正在暂停…" : headline);
+                if (checking) a.verification.put(job,percent);
+                String detail = resume ? "" : "正在估算剩余时间…";
+                if (speed > 0) {
+                    detail = android.text.format.Formatter.formatShortFileSize(a,speed) + "/秒";
+                    if (eta > 0) detail += " · 预计还需 " + TransferMeter.duration(eta);
+                }
+                if (eta == 0) detail = "正在完成…";
+                a.estimates.put(job,job.stopped ? "" : detail);
+                a.showProgress(job);
+            });
         }
 
         private void finish(Job j, Exception error) {
@@ -568,6 +634,9 @@ public final class RemoteFilesActivity extends Activity {
             RemoteFilesActivity a = activity();
             if (a == null) return;
             a.running.remove(j);
+            a.estimates.remove(j);
+            a.verification.remove(j);
+            if (error == null) a.transferred.remove(j);
             if (!j.stopped && accessDenied(error)) a.deniedJobs.add(j);
             if (error != null) a.status.put(j, j.stopped ? "已暂停" : a.reason(error));
             else if (a.foreground) {
