@@ -32,6 +32,8 @@ with sync_playwright() as pw:
                 assert page.locator('#controlZone '+key).is_visible(),(mode,key,w,h)
             for key in ['#directLeft','#directRight']:
                 assert page.locator(key).is_visible()==(mode=='direct'),(mode,key,w,h)
+            page.evaluate("channel.onmessage({data:'window:fullscreen'})")
+            assert page.locator('#barMax').inner_text()=='退出全屏'
             failed=page.evaluate("""()=>{
                 const bad=[];
                 const areas=[...document.querySelectorAll('main,#trackpad,#controlZone button')].filter(el=>el.offsetWidth);
@@ -113,11 +115,18 @@ with sync_playwright() as pw:
     assert page.evaluate("sent.slice(-2).map(x=>JSON.parse(x).value)")==['Cmd+Tab','MissionControl']
     # Refresh the synthetic heartbeat after the layout sweep, as the live host would.
     page.evaluate("channel.onmessage({data:'curtain:off:status'})")
+    assert page.locator('#pad-p').inner_text()=='开遮罩'
     page.locator('#pad-p').tap()
     assert page.evaluate("sent.at(-1)")=='curtain:on'
     page.evaluate("channel.onmessage({data:'curtain:on:phone'})")
     assert page.locator('#pad-p').get_attribute('aria-pressed')=='true'
+    assert page.locator('#pad-p').inner_text()=='关遮罩'
+    page.locator('#magnify').tap()
+    assert page.locator('#magnify').inner_text()=='关放大镜'
+    page.locator('#magnify').tap()
+    assert page.locator('#magnify').inner_text()=='放大镜'
     page.locator('#pad-k').tap()
+    assert page.locator('#pad-k').inner_text()=='收起键盘'
     assert page.locator('#keyDock').is_visible()
     page.locator('#hideKeys').tap()
     page.locator('#launcher').tap()
@@ -134,7 +143,7 @@ with sync_playwright() as pw:
     page.set_viewport_size(dict(width=372,height=798))
     page.wait_for_timeout(150)
     assert page.locator('#barMin').is_hidden()
-    assert page.locator('#padShortcuts button').first.inner_text()=='切换'
+    assert page.locator('#padShortcuts button').first.inner_text()=='上个应用'
     assert not errors,errors
     browser.close()
     print('18 layouts, touch isolation, long press drag, tap buttons, cancellation, actions and tray preferences passed')

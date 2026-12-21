@@ -20,7 +20,7 @@ with sync_playwright() as pw:
         video.hidden=statusText.hidden=true;
         window.sent=[];
         pc.ondatachannel({channel:{readyState:'open',bufferedAmount:0,send:m=>sent.push(m)}});
-        reported=true;paused=false;toolbar.live();
+        reported=true;paused=false;toolbar.live();clearInterval(timer);
         toolbar.attach(soundButton,'audio');
         soundButton.dataset.value='等待 Mac 授权 · 取消';
         channel.onmessage({data:'curtain:off:unauthorized'});
@@ -70,7 +70,9 @@ with sync_playwright() as pw:
     page.wait_for_timeout(800)
     assert page.evaluate("sent.filter(m=>m.startsWith('window:'))")==['window:armFull']
     page.evaluate("channel.onmessage({data:'window:fullscreen'})")
-    assert page.locator('#windowMax').inner_text()=='还原'
+    assert page.locator('#windowMax').inner_text()=='退出全屏'
+    assert page.locator('#barMax').text_content()=='退出全屏'
+    assert '退出全屏' in page.locator('#windowMin').get_attribute('aria-label')
     page.locator('#windowMax').click()
     assert '正在退出全屏' in page.locator('#tools .windowCaption').inner_text()
     page.evaluate("channel.onmessage({data:'window:restored'})")
@@ -85,6 +87,10 @@ with sync_playwright() as pw:
     page.locator('#windowMin').click()
     assert page.evaluate("sent.includes('window:minimize')")
     page.evaluate("channel.onmessage({data:'window:minimized'})")
+    assert page.locator('#windowMax').inner_text()=='确认中'
+    page.wait_for_timeout(360)
+    assert page.evaluate("sent.at(-1)")=='window:status'
+    page.evaluate("channel.onmessage({data:'window:normal'})")
     page.locator('#windowClose').click()
     page.wait_for_timeout(810)
     assert not page.evaluate("sent.includes('window:close')")
@@ -94,6 +100,7 @@ with sync_playwright() as pw:
     page.locator('#launcher').click()
     page.locator('#launcher').click(delay=600)
     assert page.locator('#windowMin').is_visible()
+    page.evaluate("channel.onmessage({data:'window:normal'})")
     page.locator('#launcher').click()
     page.locator('#magnify').click()
     assert page.locator('#tools').is_hidden()
@@ -128,8 +135,24 @@ with sync_playwright() as pw:
     page.locator('#barMax').click(delay=850)
     assert page.evaluate("sent.filter(m=>m.startsWith('window:'))")==['window:armFull','window:fullscreen']
     page.evaluate("channel.onmessage({data:'window:fullscreen'})")
-    assert page.locator('#barMax').inner_text()=='还原'
+    assert page.locator('#barMax').inner_text()=='退出全屏'
+    assert page.locator('#windowMax').text_content()=='退出全屏'
     page.locator('#barMax').click()
     assert page.evaluate("sent.filter(m=>m.startsWith('window:')).at(-1)")=='window:maximize'
+    page.evaluate("channel.onmessage({data:'window:maximized'})")
+    assert page.locator('#barMax').inner_text()=='还原'
+    page.evaluate("sent.length=0;toolbar.pollWindows()")
+    assert page.evaluate("sent.includes('window:status')")
+    page.evaluate("channel.onmessage({data:'window:unavailable'})")
+    for key in ['#barClose','#barMin','#barMax']:
+        assert page.locator(key).is_disabled()
+    page.evaluate("channel.onmessage({data:'window:normal'})")
+    assert page.locator('#barMax').inner_text()=='最大化'
+    assert page.locator('#barMin').is_enabled()
+    page.locator('#barMax').hover()
+    page.mouse.down()
+    page.evaluate("sent.length=0;toolbar.pollWindows()")
+    assert not page.evaluate("sent.includes('window:status')")
+    page.mouse.up()
     assert not errors,errors
     browser.close()

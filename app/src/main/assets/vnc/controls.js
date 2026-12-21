@@ -479,7 +479,13 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
   };
 };
 
-// Both embedded transports keep their own IME editor and packet encoding.
+// Both the tray and menu derive the green key from the focused Mac window.
+const windowActions={
+  normal:['最大化','+'],restored:['最大化','+'],maximized:['还原','↙'],
+  fullscreen:['退出全屏','↘'],fullscreenUnsupported:['无法退出','–'],
+  unavailable:['无窗口','–'],checking:['确认中','…']
+};
+
 function installWindowTools(quick,sendWindow,shortcut,enabled,pinned=false){
   if(!sendWindow&&!shortcut)return null;
   const box=document.createElement('div');
@@ -497,48 +503,68 @@ function installWindowTools(quick,sendWindow,shortcut,enabled,pinned=false){
   const max=action('windowMax','最大化','+','#78e3ab');
   let press,timeout,waiting=false;
   const explain={
-    normal:'当前窗口',maximized:'已最大化',restored:'已还原',closed:'已请求关闭窗口',minimized:'已最小化',
+    checking:'正在确认前台窗口',normal:'当前窗口',maximized:'已最大化',restored:'已还原',closed:'已请求关闭窗口',minimized:'已最小化',
     fullscreen:'当前窗口 · 全屏',fullscreenUnsupported:'此窗口无法自动退出全屏，请先在 Mac 退出全屏',
-    busy:'正在退出全屏，请稍候',unavailable:'当前屏幕没有可操作的前台窗口',
+    busy:'窗口正在切换，请稍候',unavailable:'当前屏幕没有可操作的前台窗口',
     unsupported:'当前窗口不支持此操作',cancelled:'窗口已变化或未就绪，已取消操作'
   };
+  function present(value){
+    if(!Object.hasOwn(windowActions,value))return;
+    const [title,symbol]=windowActions[value];
+    const full=value==='fullscreen'||value==='fullscreenUnsupported';
+    const disabled=['unavailable','checking','fullscreenUnsupported'].includes(value);
+    if(disabled)cancelPress();
+    max.dataset.fullscreen=String(full);
+    max.dataset.symbol=symbol;
+    if(max.textContent!==title)max.textContent=title;
+    max.setAttribute('aria-label',disabled?explain[value]:full?title:title+'，长按进入全屏');
+    mini.setAttribute('aria-label',full?'退出全屏后最小化':'最小化');
+    close.setAttribute('aria-label',full?'长按退出全屏并关闭窗口':'长按关闭窗口');
+    close.disabled=mini.disabled=max.disabled=disabled;
+  }
   function cancelPress(){
     clearTimeout(press?.timer);press=null;close.classList.remove('holding');max.classList.remove('holding');
   }
   function cancel(){
-    cancelPress();clearTimeout(timeout);waiting=false;
+    cancelPress();clearTimeout(timeout);timeout=null;waiting=false;
   }
   function request(kind){
-    if(!enabled()||waiting)return;
+    if(!enabled()||waiting||press||(kind!=='status'&&sendWindow&&max.disabled))return;
     if(!sendWindow){
       if(kind==='close'||kind==='minimize')shortcut(['Cmd'],kind==='close'?'W':'M');
       return;
     }
-    clearTimeout(timeout);
+    clearTimeout(timeout);timeout=null;
     if(!sendWindow(kind)){caption.textContent='连接忙，请稍后重试';return}
     waiting=kind!=='status';
-    if(waiting&&max.dataset.fullscreen==='true')caption.textContent='正在退出全屏…';
-    else if(kind==='fullscreen')caption.textContent='正在进入全屏…';
+    if(waiting&&max.dataset.fullscreen==='true'){
+      caption.textContent='正在退出全屏…';max.textContent='退出中';
+    }else if(kind==='fullscreen'){
+      caption.textContent='正在进入全屏…';max.textContent='进入中';
+    }
     timeout=setTimeout(()=>{
-      waiting=false;
+      timeout=null;waiting=false;
+      present('checking');
       caption.textContent='Mac 未响应，请检查桌面端版本';
     },3500);
   }
   function result(value){
-    if(!enabled()||value==='armed'||!Object.hasOwn(explain,value))return;
-    if(value==='busy'){caption.textContent=explain.busy;return}
-    clearTimeout(timeout);
+    if(!sendWindow||value==='armed'||!Object.hasOwn(explain,value))return;
+    // After a window disappears its successor may have different capabilities.
+    const changed=['minimized','closed','cancelled','busy','unsupported'].includes(value);
+    present(changed?'checking':value);
+    clearTimeout(timeout);timeout=null;
     waiting=false;
+    if(!enabled())return;
     caption.textContent=explain[value];
-    if(['cancelled','unsupported'].includes(value))return;
-    const fullscreen=value==='fullscreen'||value==='fullscreenUnsupported';
-    const restore=fullscreen||value==='maximized';
-    max.dataset.fullscreen=String(fullscreen);
-    max.textContent=restore?'还原':'最大化';
-    max.dataset.symbol=restore?'↙':'+';
-    max.setAttribute('aria-label',max.textContent+'，长按'+(fullscreen?'退出':'进入')+'全屏');
-    if(!pinned&&['normal','restored','maximized','fullscreen'].includes(value))
-      caption.textContent+=' · 长按绿键'+(fullscreen?'退出':'进入')+'全屏';
+    if(changed)setTimeout(poll,300);
+    if(value==='fullscreen')caption.textContent+=' · 关闭或最小化前会先退出全屏';
+    else if(['normal','restored','maximized'].includes(value))caption.textContent+=' · 长按绿键进入全屏';
+  }
+  // A status request disarms a pending long press on the Mac. Poll only
+  // the visible controls, and never interrupt a hold or an in-flight action.
+  function poll(){
+    if(sendWindow && enabled() && !document.hidden && !press && !waiting && !timeout)request('status');
   }
   function bindHold(button,arm,kind){
     button.oncontextmenu=e=>e.preventDefault();
@@ -573,7 +599,13 @@ function installWindowTools(quick,sendWindow,shortcut,enabled,pinned=false){
   // Pointer releases are handled above. Only non-pointer activation uses click.
   max.onclick=e=>{if(e.detail===0&&!e.pointerType)request('maximize')};
   max.disabled=!sendWindow;
-  if(!sendWindow&&pinned)close.textContent='长按 ⌘W';
+  if(!sendWindow){
+    close.textContent='长按 ⌘W';
+    close.setAttribute('aria-label','长按发送 ⌘W，可能关闭标签页');
+    max.textContent='需低延迟';
+    max.dataset.symbol='–';
+    max.setAttribute('aria-label','最大化需要低延迟连接');
+  }else present('checking');
   function refresh(){
     cancel();
     if(!sendWindow){
@@ -583,7 +615,7 @@ function installWindowTools(quick,sendWindow,shortcut,enabled,pinned=false){
     caption.textContent='当前窗口';
     request('status');
   }
-  return {refresh,cancel,result,box};
+  return {refresh,poll,cancel,result,box};
 }
 
 // The touch surface and the buttons are siblings. A drag never changes its event target.
@@ -650,7 +682,7 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
     }
     #controlZone #padShortcuts button,#controlZone #directMouse button{
       flex-direction:column;font-size:12px;gap:3px;min-height:50px;white-space:nowrap}
-    #controlZone #fit{font-size:11px}
+    #controlZone :is(#fit,#pad-s,#magnify,#pad-k,#keyboard){font-size:11px}
     #padShortcuts,#directMouse{gap:5px}
     @media(orientation:portrait) and (max-width:339px),(orientation:landscape) and (max-width:1060px){
       #controlZone #padShortcuts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
@@ -725,9 +757,9 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
   const lens=document.getElementById('magnify'),fit=document.getElementById('fit');
   mouse.append(keyboard);
   const windows=installWindowTools(mouse,windowAction,shortcut,()=>allowed()&&!windows.box.hidden,true);
-  const keys='ksop',names={k:'键盘',s:'切换',o:'总览',p:'遮罩'};
+  const keys='ksop',names={k:'键盘',s:'上个应用',o:'总览',p:'遮罩'};
   const icons={k:'keyboard',s:'switchApp',o:'overview',p:'curtain'};
-  const actions={k:()=>document.getElementById('keyDock').hidden?keyboard.click():document.getElementById('hideKeys').click(),s:()=>shortcut(['Cmd'],'Tab'),o:()=>windowAction?shortcut([],'MissionControl'):shortcut(['Ctrl'],'Up'),
+  const actions={k:()=>keyboard.click(),s:()=>shortcut(['Cmd'],'Tab'),o:()=>windowAction?shortcut([],'MissionControl'):shortcut(['Ctrl'],'Up'),
     p:()=>document.getElementById('curtainToggle')?.click()};
   const buttons={};
   for(const id of keys){
@@ -776,7 +808,10 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
     const tools=track?bar:mouse;
     if(fit.parentNode!==tools || tools.lastChild!==fit)tools.append(lens,fit);
     const editing=!document.getElementById('keyDock').hidden;
-    buttons.k.setAttribute('aria-pressed',String(editing));
+    for(const key of [buttons.k,keyboard]){
+      key.setAttribute('aria-pressed',String(editing));
+      key.textContent=editing?'收起键盘':'键盘';
+    }
     bar.hidden=!track||!groups[0];
     for(const id of keys)buttons[id].hidden=!visible[keys.indexOf(id)]||(!windowAction&&id==='p');
     mouse.hidden=controls.mode!=='direct';
@@ -841,7 +876,7 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
     const b=buttons.p;
     b.disabled=!blocked&&(state==='unknown'||state==='pending');
     b.setAttribute('aria-pressed',String(state==='on'));
-    b.textContent=blocked?'授权':state==='on'?'已遮挡':state==='pending'?'确认中':'遮罩';
+    b.textContent=blocked?'授权':({on:'关遮罩',off:'开遮罩',pending:'确认中',unknown:'待确认'})[state];
     b.setAttribute('aria-label',blocked?'隐私遮罩 · 查看授权说明':'隐私遮罩 · '+b.textContent);
   }
   curtain('unknown',true);load();
@@ -857,7 +892,7 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
     stop(){live=false;windows.cancel();sync()},
     cancel:()=>{windows.cancel();controls.reset()},
     curtain,
-    result:windows.result,
+    result:windows.result,poll:windows.poll,
     refresh(){if(allowed()&&!windows.box.hidden)windows.refresh()}
   };
 }
@@ -1001,7 +1036,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   launcher.textContent='☰';
   launcher.setAttribute('aria-label','桌面工具');
   guide.innerHTML='<b>远程桌面手势</b>'+(control?
-    '触摸板上单指移动鼠标，双指滚动。<br>在画面上捏合缩放，放大后单指平移。<br>直接触摸模式请用双指平移。<br>点按小地图跳转，拖动方框调整视口。<br>「切换」返回上个应用，「总览」展开窗口供选择。':
+    '触摸板上单指移动鼠标，双指滚动。<br>在画面上捏合缩放，放大后单指平移。<br>直接触摸模式请用双指平移。<br>点按小地图跳转，拖动方框调整视口。<br>「上个应用」切回最近使用的应用，「总览」展开窗口供选择。':
     '当前仅查看。单指平移，双指捏合缩放。放大后可点按小地图跳转或拖动方框。')+
     '<button id="dismiss">知道了</button>';
   get('dismiss').onclick=()=>{seen=1;save();guide.hidden=true};
@@ -1109,6 +1144,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     quick.append(decorate(keyboard,'keyboard'));
     keyboard.onclick=()=>{
       if(!enabled())return;
+      if(!dock.hidden){hideKeys();return}
       savedScroll=body.scrollTop;
       menu.classList.add('editing');
       shade.hidden=true;
@@ -1133,6 +1169,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     window.addEventListener('desktopchange',refresh);refresh();
     const toggle=button(quick,'放大镜',()=>{
       const active=controls.toggleLens();
+      toggle.textContent=active?'关放大镜':'放大镜';
       toggle.setAttribute('aria-label',active?'关闭放大镜':'打开放大镜');
       toggle.setAttribute('aria-pressed',String(active));
     });
@@ -1240,6 +1277,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     windowResult(value){windowTools?.result(value);tray?.result(value)},
     curtainState(state,blocked){tray?.curtain(state,blocked)},
     refreshWindows(){tray?.refresh()},
+    pollWindows(){windowTools?.poll();tray?.poll()},
     displaySelected(index){
       if(displayButton)displayButton.dataset.value='显示器 '+index;
     },

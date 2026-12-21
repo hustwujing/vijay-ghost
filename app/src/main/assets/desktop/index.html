@@ -679,6 +679,7 @@ pc.ondatachannel=e=>{
     if(channel.readyState!=='open')return;
     curtainUI?.poll();
     if(config.embedded&&!paused&&!ended){
+      if(displayEnabled()&&!document.hidden)toolbar?.pollWindows();
       if(!sentMode || (mode==='network' && performance.now()>=nextNetworkCheck)){
         nextNetworkCheck=performance.now()+5000;
         applyMode();
