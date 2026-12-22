@@ -15,8 +15,30 @@ final class DesktopWebView extends WebView {
     private volatile boolean acceptingInput;
     private boolean imeVisible;
 
+    // A decor view using adjustResize may consume IME insets before they reach
+    // the WebView. Observe the window itself after layout, including IME gestures.
+    private final android.view.ViewTreeObserver.OnGlobalLayoutListener keyboardLayout =
+        () -> observeRootInsets(getRootWindowInsets());
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        getViewTreeObserver().addOnGlobalLayoutListener(keyboardLayout);
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        getViewTreeObserver().removeOnGlobalLayoutListener(keyboardLayout);
+        imeVisible = false;
+        super.onDetachedFromWindow();
+    }
+
+    void observeRootInsets(android.view.WindowInsets root) {
+        if (root != null && Build.VERSION.SDK_INT >= 30)
+            updateKeyboardVisibility(root.isVisible(android.view.WindowInsets.Type.ime()));
+    }
+
     @Override public android.view.WindowInsets onApplyWindowInsets(android.view.WindowInsets insets) {
-        updateKeyboardVisibility(androidx.core.view.WindowInsetsCompat.toWindowInsetsCompat(insets, this)
+        if (Build.VERSION.SDK_INT >= 30) observeRootInsets(getRootWindowInsets());
+        else updateKeyboardVisibility(androidx.core.view.WindowInsetsCompat.toWindowInsetsCompat(insets, this)
             .isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()));
         return super.onApplyWindowInsets(insets);
     }
