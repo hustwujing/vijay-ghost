@@ -1326,7 +1326,8 @@ public class RemoteDesktopActivityTest {
             assertEquals(1, next.closes);
             assertTrue(owner.get().routeReason().contains("媒体"));
             String report = details(owner.get());
-            assertTrue(report, report.contains("HANDOFF_MEDIA_FAILED"));
+            assertTrue(report, report.contains("上次低延迟连接错误  HANDOFF_MEDIA_FAILED"));
+            assertFalse(report, report.contains("错误码  HANDOFF_MEDIA_FAILED"));
             assertTrue(report, report.contains("兼容连接仍可使用"));
             assertFalse(report, report.contains("密码不正确"));
         }

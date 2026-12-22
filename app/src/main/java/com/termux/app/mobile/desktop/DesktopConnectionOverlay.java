@@ -139,7 +139,9 @@ final class DesktopConnectionOverlay extends FrameLayout {
         String report = "连接方式  " + method + "\n预检  " + (probe == null ? "—" : probe.name())
             + (timings == null ? "" : "\n" + timings)
             + "\n阶段  " + (stage == null ? "SELECTING" : stage.name())
-            + "\n错误码  " + (code == null ? "—" : code);
+            + (route == Route.VNC && stage == Event.LIVE && code != null
+                ? "\n上次低延迟连接错误  " + code
+                : "\n错误码  " + (code == null ? "—" : code));
         if(getContext() instanceof RemoteDesktopActivity)
             report+="\n\n"+((RemoteDesktopActivity)getContext()).healthReport();
         String advice = reason(probe);
@@ -152,7 +154,7 @@ final class DesktopConnectionOverlay extends FrameLayout {
         }
         if ("INPUT_TRANSFER_TIMEOUT".equals(code)) advice="输入交接超时，已恢复兼容连接。";
         if (route == Route.VNC && stage == Event.LIVE &&
-                ("HANDOFF_MEDIA_FAILED".equals(code) || "ICE_DIRECT_FAILED".equals(code)))
+                ("HANDOFF_MEDIA_FAILED".equals(code) || "MEDIA".equals(code) || "ICE_DIRECT_FAILED".equals(code)))
             advice = "兼容连接仍可使用。低延迟媒体连接未建立，请检查手机与 Mac 所在网络是否允许两端直接通信。";
         if ("DEVICE_PROOF_REJECTED".equals(code)) advice="设备验证未完成，请检查设备授权和连接记录。";
         if (route == Route.VNC && stage == Event.LIVE &&

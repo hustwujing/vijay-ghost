@@ -1135,6 +1135,7 @@ public final class RemoteDesktopActivity extends Activity {
                         if (current != this || !resumed || isFinishing() || isDestroyed()
                                 || recovering || fallbackPending || planner.spent()) return;
                         planner = new DesktopRoutePlanner(true);
+                        error = "MEDIA";
                         log.record(Level.INFO, Component.ROUTER, DesktopLogEvent.Event.FALLBACK, b -> {});
                         restart(Route.VNC, control);
                     });

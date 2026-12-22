@@ -565,6 +565,7 @@ public class WebRtcTransportTest {
             assertNotNull(action);
             action.performClick();
             CredentialFixture.awaitVault();
+            assertEquals("MEDIA", (String) ReflectionHelpers.getField(activity, "error"));
             Object next = ReflectionHelpers.getField(activity, "transport");
             assertTrue(next instanceof VncTransport);
             assertFalse((boolean) ReflectionHelpers.getField(next, "control"));
