@@ -1127,6 +1127,17 @@ public final class RemoteDesktopActivity extends Activity {
                 overlay.hide(false);
                 if (failure != null) progress.failure(RemoteDesktopActivity.this, failure);
                 else progress.failure(RemoteDesktopActivity.this, error, "连接已结束，请重新连接。");
+                if (failure == null && localFailure == null && problem == null && authenticated
+                        && !firstFrame && !planner.spent() && progress.current == DesktopProgress.Step.MEDIA
+                        && !getIntent().getBooleanExtra("updateCredential", false)) {
+                    progress.offerCompatible(() -> {
+                        if (current != this || !resumed || isFinishing() || isDestroyed()
+                                || recovering || fallbackPending || planner.spent()) return;
+                        planner = new DesktopRoutePlanner(true);
+                        log.record(Level.INFO, Component.ROUTER, DesktopLogEvent.Event.FALLBACK, b -> {});
+                        restart(Route.VNC, control);
+                    });
+                }
             }
         }
 

@@ -539,6 +539,7 @@ public class WebRtcTransportTest {
             shadowOf(Looper.getMainLooper()).idle();
             assertTrue((boolean) ReflectionHelpers.getField(rtc, "closed"));
             assertSame(rtc, transport(activity));
+            assertFalse(labels(activity).contains("改用兼容连接"));
             assertFalse(labels(activity).stream().anyMatch(text -> text.contains("WebRTC")));
         }
     }
@@ -546,6 +547,30 @@ public class WebRtcTransportTest {
     private static boolean pageSignal(WebRtcTransport current, String signal) {
         return ReflectionHelpers.callInstanceMethod(current, "handleMessage",
             ReflectionHelpers.ClassParameter.from(String.class, signal));
+    }
+
+    @Test public void authenticatedMediaStopOffersExplicitVncOnly() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner = openDesktop(false)) {
+            RemoteDesktopActivity activity = owner.get();
+            WebRtcTransport rtc = transport(activity);
+            afterProof(activity, false);
+            macLine(activity, resultLine(false));
+            macLine(activity, "VG1 " + offer(false));
+            assertTrue(pageSignal(rtc, "{\"type\":\"answer\",\"sdp\":\"synthetic\"}"));
+            awaitWrite(activity);
+            assertTrue(pageSignal(rtc, "{\"type\":\"stop\",\"failed\":true}"));
+            shadowOf(Looper.getMainLooper()).idle();
+            assertSame(rtc, transport(activity));
+            android.view.View action = activity.getWindow().getDecorView().findViewWithTag("desktop_manual_vnc");
+            assertNotNull(action);
+            action.performClick();
+            CredentialFixture.awaitVault();
+            Object next = ReflectionHelpers.getField(activity, "transport");
+            assertTrue(next instanceof VncTransport);
+            assertFalse((boolean) ReflectionHelpers.getField(next, "control"));
+            action.performClick();
+            assertSame(next, ReflectionHelpers.getField(activity, "transport"));
+        }
     }
 
     @Test public void onlyCurrentAuthenticatedAnsweredIceFailureCanStartFallback() throws Exception {

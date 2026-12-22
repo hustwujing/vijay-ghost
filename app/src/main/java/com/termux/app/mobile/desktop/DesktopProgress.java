@@ -22,7 +22,7 @@ import java.util.function.Consumer;
 /** Only confirmed milestones become green. Never include SSH output or SDP in a report. */
 final class DesktopProgress extends ScrollView {
     enum Step {
-        SSH("连接 Mac","正在通过 Relay 连接 Mac。"),
+        SSH("连接 Mac","正在建立到 Mac 的 SSH 连接。"),
         AUTH("验证密码与设备","Mac 正在准备验证请求…"),
         WAKE("唤醒桌面","Mac 正在唤醒桌面。"),
         CAPTURE("启动屏幕采集","Mac 正在启动屏幕采集。"),
@@ -121,6 +121,21 @@ final class DesktopProgress extends ScrollView {
     }
 
     void hint(String value){ detail.setText(value); }
+
+    void offerCompatible(Runnable connect) {
+        if (report == null || current != Step.MEDIA) return;
+        LinearLayout column = (LinearLayout)getChildAt(0);
+        Button button = new Button(getContext());
+        button.setTag("desktop_manual_vnc");
+        button.setText("改用兼容连接");
+        button.setTextColor(WHITE);
+        button.setBackground(fill(0xff23344a,12));
+        button.setMinHeight(dp(48));
+        button.setOnClickListener(v -> connect.run());
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1,-2);
+        params.topMargin = dp(10);
+        column.addView(button,params);
+    }
 
     void showStage(Stage stage) {
         switch (stage) {
