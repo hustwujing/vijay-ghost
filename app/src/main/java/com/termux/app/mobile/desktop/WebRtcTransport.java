@@ -136,7 +136,7 @@ final class WebRtcTransport implements RemoteDesktopTransport {
                 if (closed) return;
                 OnboardingState state = new OnboardingStateRepository(host.getApplicationContext()).load();
                 if (!state.isComplete()) throw new IOException();
-                identity = state.getAccount()+"|"+machine.getUser()+"@"+machine.getHost();
+                identity = state.getAccount()+"|"+machine.getUser()+"@"+machine.endpoint();
                 new RuntimeProvisioner(host.getApplicationContext()).configureConnection(state.getAccount(), machine);
                 if (!new RelayAuthenticator(host.getApplicationContext()).isConnected()) {
                     ui.post(() -> fail("RELAY","手机 Relay 暂未连接，请回到首页检查通道状态。"));
@@ -148,7 +148,7 @@ final class WebRtcTransport implements RemoteDesktopTransport {
             }
             File config = new File(TermuxConstants.TERMUX_HOME_DIR,
                 ".local/config/mobile-relay/targets/" + machine.getId() + ".conf");
-            // OpenSSH reuses a live target master, otherwise the target config routes via relay-proxy.
+            // OpenSSH reuses a live target master, otherwise the machine config selects Relay or direct SSH.
             ProcessBuilder builder = new ProcessBuilder(new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH,"ssh").getPath(),
                 "-T", "-F", config.getPath(), "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", "-o", "IdentitiesOnly=yes",
                 "-o", "StrictHostKeyChecking=yes", "-o", "ControlMaster=no", "target",

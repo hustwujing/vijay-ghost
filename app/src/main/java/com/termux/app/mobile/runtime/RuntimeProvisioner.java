@@ -93,7 +93,7 @@ public final class RuntimeProvisioner {
         configureRelay(relayAccount);
         if (shortcut.getType() == ConnectionShortcut.Type.BASTION) return;
         String connectionIdentity = relayAccount + "\n" + shortcut.getId() + "\n" +
-            shortcut.getHost() + "\n" + shortcut.getUser();
+            shortcut.endpoint() + "\n" + shortcut.getUser();
         String socketId = sha256(connectionIdentity.getBytes(StandardCharsets.UTF_8)).substring(0, 32);
         String targetConfiguration = "Include ~/.local/config/mobile-relay/ssh_config\n\n" +
             "Host target\n" +
@@ -103,8 +103,9 @@ public final class RuntimeProvisioner {
             "  ControlMaster auto\n" +
             "  ControlPersist 10m\n" +
             "  ControlPath ~/.ssh/sockets/t-" + socketId + "\n" +
-            "  ProxyCommand ~/.local/bin/relay-proxy %h %p\n" +
-            "  StrictHostKeyChecking accept-new\n";
+            (shortcut.isDirect()
+                ? "  HostKeyAlias vg-lan-" + shortcut.getHost() + "\n  StrictHostKeyChecking ask\n"
+                : "  ProxyCommand ~/.local/bin/relay-proxy %h %p\n  StrictHostKeyChecking accept-new\n");
         String targetPath = targetConfigPath(shortcut);
         files.writeAtomic(targetPath, targetConfiguration.getBytes(StandardCharsets.UTF_8));
         files.setExecutable(targetPath, false);

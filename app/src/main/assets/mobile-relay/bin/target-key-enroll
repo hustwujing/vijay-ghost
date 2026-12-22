@@ -95,6 +95,10 @@ fi
 if ! master_ready; then
   echo "正在建立目标 SSH 连接，需要认证时会提示输入账号密码。"
   if ! start_master || ! master_ready; then
+    if grep -q '^  HostKeyAlias vg-lan-' "$ssh_config"; then
+      echo "mobile-relay: 局域网直连失败，请检查主机指纹、热点地址和目标 SSH 端口。" >&2
+      exit 67
+    fi
     echo "mobile-relay: 目标 SSH 连接未建立，请查看上方 SSH 具体错误；检查 Relay 到目标地址的 22 端口是否可达、目标是否开启远程登录，以及 SSH 转发策略。" >&2
     MOBILE_RELAY_ROOT="$runtime_root" "$script_dir/target-connection-check" "$ssh_config" || true
     exit 67

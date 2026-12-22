@@ -18,6 +18,21 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=28)
 public class BackupRepositoryTest {
+    @Test public void directAndRelayRoutesSurviveEncryptedBackup() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        ConnectionShortcutRepository cards = new ConnectionShortcutRepository(context);
+        ConnectionShortcut direct = new ConnectionShortcut("lan", "LAN", ConnectionShortcut.Type.SSH,
+            "172.16.0.2", "alice", true);
+        ConnectionShortcut relay = new ConnectionShortcut("relay", "Relay", direct.getHost(), "alice");
+        cards.save(direct);
+        cards.save(relay);
+        BackupRepository repository = new BackupRepository(context);
+        char[] pass = "synthetic backup password".toCharArray();
+        BackupPayload payload = repository.decrypt(repository.exportEncrypted(false, false, pass), pass);
+        assertEquals(direct, payload.machines.get(0));
+        assertEquals(relay, payload.machines.get(1));
+    }
+
     @Test public void encryptedRestorePreservesUnrelatedMachinesAndRequiresLocalReadiness() throws Exception {
         Context context=RuntimeEnvironment.getApplication();
         OnboardingStateRepository states=new OnboardingStateRepository(context);

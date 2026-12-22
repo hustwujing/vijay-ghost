@@ -210,6 +210,13 @@ grep -q 'Relay.*22' "$state/connect-output"
 test "$(cat "$state/diagnostic-config")" = "$config"
 
 reset_case
+printf '%s\n' '  HostKeyAlias vg-lan-192.168.43.17' >>"$config"
+if FAKE_AUTH_FAIL=1 bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key" </dev/null >"$state/connect-output" 2>&1; then exit 1; else test "$?" = 67; fi
+grep -q '局域网直连失败' "$state/connect-output"
+test ! -e "$state/diagnostic-config" && test ! -e "$private_key"
+printf '%s\n' 'Include base' 'Host target' >"$config"
+
+reset_case
 touch "$state/master"
 printf 'n\n' | bash "$script_dir/target-key-enroll" gpu-1 "$config" "$public_key"
 test "$(grep -c '^master$' "$state/events" 2>/dev/null || true)" = 0

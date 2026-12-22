@@ -42,7 +42,7 @@ public final class ConnectionShortcutRepository {
                 ConnectionShortcut.Type type = ConnectionShortcut.Type.valueOf(
                     item.optString("type", ConnectionShortcut.Type.SSH.name()));
                 result.add(new ConnectionShortcut(item.getString("id"), item.getString("name"), type,
-                    item.getString("host"), item.optString("user", "")));
+                    item.getString("host"), item.optString("user", ""), item.optBoolean("direct", false)));
             }
             return Collections.unmodifiableList(result);
         } catch (Exception invalid) {
@@ -96,6 +96,7 @@ public final class ConnectionShortcutRepository {
                 item.put("name", shortcut.getName());
                 item.put("type", shortcut.getType().name());
                 item.put("host", shortcut.getHost());
+                if (shortcut.isDirect()) item.put("direct", true);
                 item.put("user", shortcut.getUser());
             } catch (Exception impossible) {
                 throw new IllegalStateException("Unable to encode shortcut", impossible);

@@ -330,6 +330,31 @@ public class MobileRelayActivityTest {
         Assert.assertEquals("mac",next.getStringExtra("shortcut"));
     }
 
+    @Test public void editorKeepsDirectRouteAndSeparatesCredentials() {
+        MobileRelayActivity activity = home();
+        View card = activity.getWindow().getDecorView().findViewWithTag("machine_mac");
+        ((android.view.ViewGroup)((android.view.ViewGroup)card).getChildAt(0)).getChildAt(2).performClick();
+        AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+        View root = dialog.getWindow().getDecorView();
+        android.widget.Spinner type = root.findViewWithTag("shortcut_type");
+        Assert.assertEquals(1, type.getSelectedItemPosition());
+        type.setSelection(2);
+        ((EditText)root.findViewWithTag("shortcut_host")).setText("192.168.43.17");
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        awaitEdit();
+        ConnectionShortcut direct = new ConnectionShortcutRepository(activity).selected();
+        Assert.assertTrue(direct.isDirect());
+        ConnectionShortcut relay = new ConnectionShortcut("mac", "Office", direct.getHost(), "user");
+        Assert.assertNotEquals(DesktopCredentialScope.from(direct, DesktopCredentialType.WEBRTC, null).id(),
+            DesktopCredentialScope.from(relay, DesktopCredentialType.WEBRTC, null).id());
+        card = activity.getWindow().getDecorView().findViewWithTag("machine_mac");
+        ((android.view.ViewGroup)((android.view.ViewGroup)card).getChildAt(0)).getChildAt(2).performClick();
+        AlertDialog reopened = ShadowAlertDialog.getLatestAlertDialog();
+        type = reopened.getWindow().getDecorView().findViewWithTag("shortcut_type");
+        Assert.assertEquals(2, type.getSelectedItemPosition());
+        reopened.dismiss();
+    }
+
     private AlertDialog submitEditor(MobileRelayActivity activity,String name,String host,String user) {
         AlertDialog form = startEdit(activity,name,host,user);
         awaitEdit();

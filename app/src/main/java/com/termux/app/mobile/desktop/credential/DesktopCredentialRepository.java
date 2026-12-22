@@ -432,7 +432,7 @@ public final class DesktopCredentialRepository {
             List<Diagnosis> protectedSlots = new ArrayList<>();
             if (old == null || old.getType() != ConnectionShortcut.Type.SSH) return protectedSlots;
             boolean both = updated == null || updated.getType() != old.getType() ||
-                !old.getId().equals(updated.getId()) || !old.getHost().equals(updated.getHost());
+                !old.getId().equals(updated.getId()) || !old.endpoint().equals(updated.endpoint());
             if (!both && old.getUser().equals(updated.getUser())) return protectedSlots;
             for (DesktopCredentialType type : DesktopCredentialType.values()) {
                 if (!both && type == WEBRTC) continue;
@@ -466,7 +466,7 @@ public final class DesktopCredentialRepository {
                                      MacAuth oldAuth, MacAuth updatedAuth) {
         if (old.getType() != ConnectionShortcut.Type.SSH) return true;
         if (updated == null || updated.getType() != old.getType() ||
-            !old.getId().equals(updated.getId()) || !old.getHost().equals(updated.getHost())) {
+            !old.getId().equals(updated.getId()) || !old.endpoint().equals(updated.endpoint())) {
             return onShortcutDeleted(old);
         }
         if (oldAuth != updatedAuth) {

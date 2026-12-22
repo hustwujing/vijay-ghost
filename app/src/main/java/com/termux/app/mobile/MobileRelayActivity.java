@@ -356,7 +356,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
             info.addView(name);
             RelayUi.space(info,4);
             String address = shortcut.getType() == ConnectionShortcut.Type.SSH
-                    ? shortcut.getUser()+"@"+shortcut.getHost() : shortcut.getHost();
+                    ? shortcut.getUser()+"@"+shortcut.getHost()+(shortcut.isDirect() ? " · 直连" : "") : shortcut.getHost();
             TextView host = RelayUi.text(this, address, 13, R.color.mr_secondary, false);
             host.setMaxLines(2);
             host.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -464,9 +464,10 @@ public final class MobileRelayActivity extends AppCompatActivity {
         EditText name = shortcutField(R.string.mobile_relay_shortcut_name,
             existing == null ? "" : existing.getName());
         Spinner type = new Spinner(this);
+        type.setTag("shortcut_type");
         type.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
             new String[]{getString(R.string.mobile_relay_shortcut_type_bastion),
-                getString(R.string.mobile_relay_shortcut_type_ssh)}));
+                getString(R.string.mobile_relay_shortcut_type_ssh), "局域网直连（SSH）"}));
         EditText host = shortcutField(R.string.mobile_relay_shortcut_host,
             existing == null ? "" : existing.getHost());
         EditText user = shortcutField(R.string.mobile_relay_shortcut_user,
@@ -480,6 +481,9 @@ public final class MobileRelayActivity extends AppCompatActivity {
         TextView bastionHint = RelayUi.text(this, "堡垒机仅支持终端连接，不支持远程桌面。", 13, R.color.mr_secondary, false);
         bastionHint.setVisibility(existing == null || existing.getType() == ConnectionShortcut.Type.BASTION ? View.VISIBLE : View.GONE);
         form.addView(bastionHint);
+        TextView directHint = RelayUi.text(this, "填写电脑的局域网 IPv4 地址。手机直接访问电脑的 SSH 端口，手机回连仍使用 Relay。首次请从终端核对主机指纹。", 13, R.color.mr_secondary, false);
+        directHint.setVisibility(View.GONE);
+        form.addView(directHint);
         RelayUi.label(form, "地址", host);
         TextView userLabel = RelayUi.text(this, "登录账号", 13, R.color.mr_secondary, true);
         RelayUi.space(form, 16);form.addView(userLabel);form.addView(user);
@@ -502,12 +506,15 @@ public final class MobileRelayActivity extends AppCompatActivity {
             @Override public void afterTextChanged(android.text.Editable s) {}
         };
         for (EditText input : new EditText[]{name, host, user}) input.addTextChangedListener(changed);
+        int initialType = existing == null || existing.getType() == ConnectionShortcut.Type.BASTION
+            ? 0 : existing.isDirect() ? 2 : 1;
         type.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            private int previous = existing != null && existing.getType() == ConnectionShortcut.Type.SSH ? 1 : 0;
+            private int previous = initialType;
             @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
                 if (position != previous) formChanged.run();
                 previous = position;
                 boolean bastion = position == 0;
+                directHint.setVisibility(position == 2 ? View.VISIBLE : View.GONE);
                 bastionHint.setVisibility(bastion ? View.VISIBLE : View.GONE);
                 host.setHint(bastion ? R.string.mobile_relay_shortcut_bastion :
                     R.string.mobile_relay_shortcut_host);
@@ -517,7 +524,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
             }
             @Override public void onNothingSelected(AdapterView<?> parent) { }
         });
-        type.setSelection(existing != null && existing.getType() == ConnectionShortcut.Type.SSH ? 1 : 0);
+        type.setSelection(initialType);
         RelayUi.sheet(dialog);
         dialog.setOnDismissListener(ignored -> formChanged.run());
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
@@ -526,13 +533,15 @@ public final class MobileRelayActivity extends AppCompatActivity {
                     ConnectionShortcut.Type shortcutType = type.getSelectedItemPosition() == 0 ?
                         ConnectionShortcut.Type.BASTION : ConnectionShortcut.Type.SSH;
                     ConnectionShortcut shortcut = new ConnectionShortcut(id, name.getText().toString(),
-                        shortcutType, host.getText().toString(), user.getText().toString());
+                        shortcutType, host.getText().toString(), user.getText().toString(), type.getSelectedItemPosition() == 2);
                     cancelEdit();
                     pendingEdit = new DesktopCredentialEdit(this, editGate, desktopVault, shortcutRepository,
                         dialog, this::renderShortcuts);
                     pendingEdit.save(existing, shortcut);
                 } catch (IllegalArgumentException invalid) {
-                    host.setError("请检查名称、地址和登录账号");
+                    host.setError(type.getSelectedItemPosition() == 2
+                        ? "请检查名称、登录账号和局域网 IPv4 地址（10.x、172.16–31.x 或 192.168.x）"
+                        : "请检查名称、地址和登录账号");
                 }
             });
     }

@@ -46,7 +46,7 @@ public final class UpdateController {
     }
 
     static String identity(String account, ConnectionShortcut m) {
-        String key = account + "\n" + m.getId() + "\n" + m.getHost() + "\n" + m.getUser();
+        String key = account + "\n" + m.getId() + "\n" + m.endpoint() + "\n" + m.getUser();
         try {
             return AppUpdate.hex(
                     MessageDigest.getInstance("SHA-256")

@@ -275,6 +275,8 @@ public final class RemoteDesktopActivity extends Activity {
         String suggestion="";
         if(networks.getActiveNetwork()==null)suggestion="联网后会自动重试。";
         else if(recovering)suggestion="正在恢复连接，请保持当前网络。";
+        else if(sshFailed && machine != null && machine.isDirect())
+            suggestion="请确认手机能直连电脑的局域网地址，检查热点分配的 IP 和 Mac 远程登录。";
         else if(sshFailed)
             suggestion="未能连接 Mac。请核对主机地址、VPN 和远程登录，再从终端检查 SSH 连接。";
         else if(live && route==Route.VNC && (probeResult==ProbeResult.TIMEOUT||probeResult==ProbeResult.UNAVAILABLE))
@@ -285,7 +287,7 @@ public final class RemoteDesktopActivity extends Activity {
         String mode=route==Route.VNC?"兼容连接":route==Route.WEBRTC?"低延迟连接":"等待选择";
         String back=com.termux.app.mobile.runtime.RelayTunnelService.isPaused(this)?"已暂停":
             relay==null?"待确认":relay.running()?"正在检查":relay.state==com.termux.app.mobile.runtime.RelayMaintenance.State.CONNECTED?"已验证":"未验证";
-        return (suggestion.isEmpty()?"":suggestion+"\n")+"网络 · "+network+"\n手机回连 · "+back+"\nSSH · "+ssh+"\n桌面 · "+mode+"\n"+(insights==null?"":insights.report());
+        return (suggestion.isEmpty()?"":suggestion+"\n")+"网络 · "+network+"\n手机回连 · "+back+"\nSSH · "+(machine != null && machine.isDirect() ? "局域网直连 · " : "")+ssh+"\n桌面 · "+mode+"\n"+(insights==null?"":insights.report());
     }
     private static final int EXPORT_SESSION = 842, EXPORT_DAY = 843;
 

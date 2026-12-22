@@ -44,7 +44,7 @@ public final class DesktopCredentialScope {
         if (shortcut.getType() != ConnectionShortcut.Type.SSH) {
             throw new IllegalArgumentException("Desktop credentials require an SSH target");
         }
-        return new DesktopCredentialScope(shortcut.getId(), shortcut.getHost(), shortcut.getUser(), type, auth);
+        return new DesktopCredentialScope(shortcut.getId(), shortcut.endpoint(), shortcut.getUser(), type, auth);
     }
 
     public DesktopCredentialType type() { return type; }

@@ -9,6 +9,29 @@ import java.util.Map;
 
 public class ConnectionShortcutRepositoryTest {
 
+    @Test public void directRouteIsExplicitAndSurvivesReload() {
+        MemoryStorage storage = new MemoryStorage();
+        ConnectionShortcutRepository repo = new ConnectionShortcutRepository(storage);
+        ConnectionShortcut normal = new ConnectionShortcut("relay", "Mac", "10.1.2.3", "alice");
+        ConnectionShortcut direct = new ConnectionShortcut("lan", "Mac", ConnectionShortcut.Type.SSH,
+            normal.getHost(), normal.getUser(), true);
+        repo.save(normal);
+        repo.save(direct);
+        List<ConnectionShortcut> cards = new ConnectionShortcutRepository(storage).list();
+        Assert.assertFalse(cards.get(0).isDirect());
+        Assert.assertTrue(cards.get(1).isDirect());
+        Assert.assertNotEquals(cards.get(0).endpoint(), cards.get(1).endpoint());
+    }
+
+    @Test public void invalidLanRoutesCannotBecomeDirectTargets() {
+        for (String host : new String[]{"127.0.0.1","172.32.0.1","10.0.0.256","10.01.0.1","example.org","192.168.1"}) {
+            Assert.assertThrows(IllegalArgumentException.class, () ->
+                new ConnectionShortcut("m", "Mac", ConnectionShortcut.Type.SSH, host, "alice", true));
+        }
+        Assert.assertThrows(IllegalArgumentException.class, () ->
+            new ConnectionShortcut("b", "B", ConnectionShortcut.Type.BASTION, "10.1.2.3", "", true));
+    }
+
     @Test
     public void savesMultipleShortcutsAndSelectedShortcut() {
         MemoryStorage storage = new MemoryStorage();

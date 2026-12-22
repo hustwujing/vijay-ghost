@@ -25,7 +25,7 @@ public final class BastionSessions {
 
     public static String identity(String account, ConnectionShortcut target) {
         return account + "|" + target.getId() + "|" + target.getType() + "|" +
-                target.getHost() + "|" + target.getUser();
+                target.endpoint() + "|" + target.getUser();
     }
 
     private static String key(String identity) {

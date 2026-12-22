@@ -22,7 +22,7 @@ public final class DesktopInsights {
     private final long started=System.currentTimeMillis();
     private static String machineKey(Context context, ConnectionShortcut target){
         String account=new OnboardingStateRepository(context).load().getAccount();
-        return UUID.nameUUIDFromBytes((account+"|"+target.getId()+"|"+target.getHost()+"|"+target.getUser())
+        return UUID.nameUUIDFromBytes((account+"|"+target.getId()+"|"+target.endpoint()+"|"+target.getUser())
             .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
     }
     private static String resolve(Context context,String id){

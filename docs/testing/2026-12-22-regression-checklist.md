@@ -285,3 +285,9 @@
 
 - 华为实装包 f59c7720073b。21:25:22 手动检查后互联网、VPN、Relay 域名、Relay SSH 端口、手机回连、手机到 Relay 会话六项均通过。目标 Mac 的 SSH 需另行验证。未登录堡垒机，未改变 VPN 或 aTrust 设置。
 - I15 部分验证。近 30 天流量按机器和日期显示 12 月 22 日 17 次会话共 1.8 GB。展开列出 17 条，时间倒序，最新一条 20:51:18 为 168 MB。点击清空出现二次确认，取消并重新打开仍为 17 次、1.8 GB。保留已有数据，未验证实际清空、第二台有流量的机器和跨日统计。
+
+## 21:36 局域网直连开发与网络实测
+
+- 华为 ADY-AL00 的 com.vgtest（f59c7720073b）仍为原候选包。手机使用蜂窝与 VPN，Mac 接手机热点并使用 aTrust。高级终端使用 ssh-keyscan 获取本机热点地址的 Ed25519 主机指纹，与 Mac 本地公钥核对一致。未发送账号密码，未写入登录授权。退出临时本地终端后回到设置。此项仅证明应用进程到 Mac SSH 的网络与主机身份，未验证新卡片、SSH 登录、SFTP 或 WebRTC 媒体。
+- 新增局域网直连选项。旧 SSH 卡片、堡垒机、回连保持原路径。待同签名测试包可用后新建直连卡片，先核对终端主机指纹，再测文件、控制、R02/L056 与 I13。当前验收 44/102，余 58 项。
+- 自动化单列。Android 指定范围 686 项通过，无跳过。路由、主机确认、配置保存、凭据隔离、加密备份恢复及拒绝非法直连目标已覆盖。test-connect-target.sh 和 test-target-key-enroll.sh 通过。本机 arm64 Swift 测试 DesktopLogStore、SlideScene、DesktopEnvironment、DesktopPowerLease、PrivacyCurtain、DeviceManager、DesktopInput 通过，未将模拟输入计作手势实测。

@@ -12,6 +12,29 @@ import java.util.Map;
 
 public class RuntimeProvisionerTest {
 
+    @Test public void lanSshOnlyChangesTheSelectedTarget() {
+        MemoryFiles files = new MemoryFiles();
+        RuntimeProvisioner provisioner = new RuntimeProvisioner(path -> new byte[0], files, () -> true, new FakeRunner());
+        ConnectionShortcut normal = new ConnectionShortcut("mac", "Mac", "192.168.43.17", "alice");
+        ConnectionShortcut direct = new ConnectionShortcut("mac", "Mac", ConnectionShortcut.Type.SSH,
+            normal.getHost(), normal.getUser(), true);
+        String path = "config/mobile-relay/targets/mac.conf";
+        provisioner.configureConnection("account", normal);
+        String original = text(files, path);
+        String relay = text(files, "config/mobile-relay/ssh_config");
+        Assert.assertTrue(original.contains("ProxyCommand ~/.local/bin/relay-proxy %h %p"));
+        provisioner.configureConnection("account", direct);
+        String local = text(files, path);
+        Assert.assertTrue(local.contains("HostName 192.168.43.17"));
+        Assert.assertFalse(local.contains("ProxyCommand"));
+        Assert.assertTrue(local.contains("HostKeyAlias vg-lan-192.168.43.17"));
+        Assert.assertTrue(local.contains("StrictHostKeyChecking ask"));
+        Assert.assertNotEquals(socketPath(original), socketPath(local));
+        Assert.assertEquals(relay, text(files, "config/mobile-relay/ssh_config"));
+        provisioner.configureConnection("account", normal);
+        Assert.assertEquals(original, text(files, path));
+    }
+
     @Test public void editedTargetAndAccountNeverReuseTheOldControlSocket() {
         MemoryFiles files = new MemoryFiles();
         RuntimeProvisioner provisioner = new RuntimeProvisioner(path -> new byte[0], files, () -> true, new FakeRunner());

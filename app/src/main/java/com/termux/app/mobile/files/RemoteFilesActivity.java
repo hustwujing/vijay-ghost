@@ -73,7 +73,7 @@ public final class RemoteFilesActivity extends Activity {
         String account=new OnboardingStateRepository(app).load().getAccount();
         Map<String,ConnectionShortcut> byOwner=new HashMap<>();
         for(ConnectionShortcut m:machines)if(m.getType()==ConnectionShortcut.Type.SSH)
-            byOwner.put(m.getId()+"\0"+m.getHost()+"\0"+m.getUser()+"\0"+account,m);
+            byOwner.put(m.getId()+"\0"+m.endpoint()+"\0"+m.getUser()+"\0"+account,m);
         if(byOwner.isEmpty()||!new File(app.getNoBackupFilesDir(),"transfers").isDirectory())return;
         WORK.execute(()->{
             try{
@@ -93,7 +93,7 @@ public final class RemoteFilesActivity extends Activity {
     private String owner() {
         return machine.getId()
                 + "\0"
-                + machine.getHost()
+                + machine.endpoint()
                 + "\0"
                 + machine.getUser()
                 + "\0"
@@ -1125,7 +1125,7 @@ public final class RemoteFilesActivity extends Activity {
                 .setMessage(
                         machine.getUser()
                                 + "@"
-                                + machine.getHost()
+                                + machine.endpoint()
                                 + "\n~/"
                                 + j.value("folder")
                                 + j.value("name")

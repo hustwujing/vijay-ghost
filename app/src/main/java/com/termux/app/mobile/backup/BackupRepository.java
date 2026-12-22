@@ -36,6 +36,7 @@ public final class BackupRepository {
         JSONArray cards=new JSONArray();
         for(ConnectionShortcut card:machines.list()) {
             JSONObject value=new JSONObject(); value.put("id",card.getId()); value.put("name",card.getName());
+            if (card.isDirect()) value.put("direct", true);
             value.put("type",card.getType().name()); value.put("host",card.getHost()); value.put("user",card.getUser()); value.put("preferences",PortablePreferences.capture(context,card)); cards.put(value);
         }
         data.put("machines",cards); data.put("terminal",terminal.exportSettings());
