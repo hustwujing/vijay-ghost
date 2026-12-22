@@ -303,3 +303,8 @@
 - 华为 0.5.2 (16)，Apple Silicon 构建 33，局域网直连。手机详情显示 SSH 265 ms、预检 READY 1470 ms。Mac 21:48:17、21:50:12 两次拒绝桌面密码验证，21:51:05 记录验证通过、采集首帧及 WebRTC READY，手机出现控制触摸板。21:51:38 会话结束。直连首次实测成功，不含 R02/L056。
 - Intel Mac mini 构建 33，Relay 路径。手机独立导出本次连接日志，ZIP 包含 manifest.json 与 events.jsonl。21:51:46 预检超时，VNC 于 21:52:05 收到首帧并进入 LIVE。自动重检成功，21:52:25 收到 WebRTC offer 并发送 answer，21:52:40 在 MEDIA_CONNECTING 阶段断开。Mac 同期验证通过并已采到首帧。手机仍显示 VNC LIVE、1920×1080、31 MB，HANDOFF_FAILED。未证实网络哪一段阻断媒体，不能归为密码错误。L119 部分验证，未清空日志。
 - 手机诊断改动。切换中媒体阶段未收到细分错误就断开时显示 HANDOFF_MEDIA_FAILED，明确兼容连接仍可用，提示检查双方网络互通。无新重试，不改变授权策略。新增回归先失败后通过，Android 指定范围 687 项通过。手机仍为版本码 16，提示修复待实装。
+
+## 22:09 Mac mini 并行安装
+
+- Intel Mac mini 原构建 33 已备份并保留。原签名密钥需要系统授权，未重置钥匙串或更换原应用签名。经本人同意，另装 Vijay Ghost QA 0.5.2 (34)，应用标识 com.vghost.qa，独立的钥匙串服务、日志、会话文件类型和 SSH 启动器。Intel 媒体程序在 Mac mini 编译，使用 Apple Silicon 构建机本地开发签名。仅限本机验收，未经公证。
+- 安装后应用签名验证、运行时、启动器、远程登录和系统屏幕共享检查通过。独立启动器 ~/.local/bin/vijay-desktop-qa --probe-control 从 LOCKED 转为 PERMISSION_UNAVAILABLE。初装时未授权录屏、辅助功能，未设置连接密码，控制开关关闭。手机默认入口仍指向原版，未把原版连接计为 QA 版验收。
