@@ -555,6 +555,33 @@ public class TransferTest {
         }
     }
 
+    @Test public void expiryOnlyRemovesTheExpiredAppCopyAndItsRecord() throws Exception {
+        TransferQueue q=queue("expiry");
+        byte[] bytes={1,2,3,4};
+        File source=tmp.newFile("same.txt");
+        Files.write(source.toPath(),bytes);
+        Job old=q.add("","same.txt",null), recent=q.add("","same.txt",null);
+        try (SftpClient client=server()) {
+            q.run(old,client,(pos,total)->{});
+            q.run(recent,client,(pos,total)->{});
+        }
+        File saved=new File(tmp.newFolder(),"same.txt");
+        Files.copy(q.result(old).toPath(),saved.toPath());
+        old.data.put("downloadUri",Uri.fromFile(saved).toString());
+        old.data.put("start",System.currentTimeMillis()-TransferQueue.TTL+60000L);
+        q.save(old);
+        assertEquals(2,q.restore().size());
+        assertTrue(q.result(old).exists());
+        old.data.put("start",System.currentTimeMillis()-TransferQueue.TTL);
+        q.save(old);
+        assertFalse(q.restore().isEmpty());
+        assertFalse(q.result(old).exists());
+        List<Job> remaining=q.restore();
+        assertEquals(1,remaining.size());
+        assertEquals(recent.value("id"),remaining.get(0).value("id"));
+        for (File f:new File[]{source,saved,q.result(recent)}) assertArrayEquals(bytes,qBytes(f));
+    }
+
     @Test
     public void expiredLocalPartRemoved() throws Exception {
         TransferQueue q = queue("one");
