@@ -1,10 +1,12 @@
 package com.termux.app.mobile.terminal;
 
 import com.termux.app.mobile.ui.RelaySheet;
+import com.termux.app.mobile.ui.RelayUi;
 
 import android.app.AlertDialog;
 import android.content.Intent;
 import com.termux.R;
+import android.view.View;
 import android.widget.*;
 import com.termux.app.MobileRelaySessions;
 import com.termux.terminal.TerminalSession;
@@ -75,11 +77,20 @@ public final class TerminalProductivity {
         LinearLayout form=new LinearLayout(activity);form.setOrientation(LinearLayout.VERTICAL);
         while(m.find()){
             if(fields.containsKey(m.group(1)))continue;
-            EditText input=new EditText(activity);input.setSingleLine();input.setSaveEnabled(false);
-            input.setHint(m.group(1));fields.put(m.group(1),input);form.addView(input);
+            if(!fields.isEmpty())RelayUi.space(form,12);
+            String name=m.group(1);
+            TextView label=RelayUi.text(activity,name,13,R.color.mr_secondary,true);
+            EditText input=RelayUi.field(activity,"输入参数值","");
+            input.setId(View.generateViewId());
+            input.setSaveEnabled(false);
+            label.setLabelFor(input.getId());
+            form.addView(label);
+            RelayUi.space(form,6);
+            fields.put(name,input);
+            form.addView(input,-1,-2);
         }
         if(fields.isEmpty()){session.getEmulator().paste(value);activity.getTerminalView().requestFocus();return;}
-        ScrollView scroll=new ScrollView(activity);scroll.addView(form);
+        ScrollView scroll=RelayUi.formScroll(activity,form);
         AlertDialog dialog=new RelaySheet(activity).setTitle("填写参数").setMessage(value)
             .setView(scroll).setNegativeButton("取消",null).setPositiveButton("仅填入",null).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
@@ -106,11 +117,13 @@ public final class TerminalProductivity {
         String snapshot=emulator.getScreen().getSelectedText(0,-emulator.getScreen().getActiveTranscriptRows(),
             emulator.mColumns,emulator.mRows-1,false);
         LinearLayout box=new LinearLayout(activity);box.setOrientation(LinearLayout.VERTICAL);
-        EditText query=new EditText(activity);query.setSingleLine();query.setSaveEnabled(false);
-        query.setHint("搜索当前终端历史");box.addView(query);
-        TextView hit=new TextView(activity);hit.setTextIsSelectable(true);hit.setMaxLines(9);
-        hit.setPadding(24,18,24,18);box.addView(hit);
-        AlertDialog dialog=new RelaySheet(activity).setTitle("搜索输出").setView(com.termux.app.mobile.ui.RelayUi.formScroll(activity,box))
+        EditText query=RelayUi.field(activity,"搜索当前终端历史","");
+        query.setSaveEnabled(false);
+        box.addView(query,-1,-2);
+        TextView hit=RelayUi.text(activity,"",14,R.color.mr_text,false);
+        hit.setTextIsSelectable(true);hit.setMaxLines(9);
+        RelayUi.space(box,10);box.addView(hit);
+        AlertDialog dialog=new RelaySheet(activity).setTitle("搜索输出").setView(RelayUi.formScroll(activity,box))
             .setNeutralButton("上一个",null).setPositiveButton("下一个",null).setNegativeButton("关闭",null).show();
         int[] start={-1};
         java.util.function.Consumer<Boolean> step=forward->{
