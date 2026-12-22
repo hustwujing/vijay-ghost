@@ -643,6 +643,10 @@ final class WebRtcTransport implements RemoteDesktopTransport {
             viewer.evaluateJavascript("desktopClipboard(" + JSONObject.quote(value) + ")", null);
     }
 
+    @Override public void restoreKeyboard() {
+        if(viewer!=null && !closed)viewer.restoreKeyboard();
+    }
+
     @Override public void setInputEnabled(boolean enabled) {
         if (viewer == null || closed) return;
         viewer.acceptInput(enabled);

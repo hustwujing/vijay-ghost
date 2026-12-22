@@ -130,7 +130,7 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
   nav.onpointermove=moveMap;
   nav.onpointerup=nav.onpointercancel=nav.onlostpointercapture=e=>{
     if(navDrag?.id!==e.pointerId)return;
-    navDrag=null;showMap();
+    navDrag=null;showMap();changed();
   };
 
   const changed=()=>window.dispatchEvent(new Event('desktopchange'));
@@ -245,13 +245,30 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
   let surface=null;
   const navigating=()=>!control||mode==='pan'||(mode==='trackpad'&&surface===root);
   let state,origin,last,timer,tapTimer,pending=false,started;
+  let acceleration=1,glide,velocity,swipe;
+  function stopGlide(){cancelAnimationFrame(glide);glide=null;velocity=null}
+  function coast(){
+    if(!velocity||velocity.count<3||performance.now()-velocity.at>75||Math.hypot(velocity.x,velocity.y)<.35)return;
+    const start=performance.now();
+    let previous=start;
+    function step(now){
+      if(!velocity||document.hidden||!enabled()||now-start>390||fingers.size)return stopGlide();
+      const multiplier=Math.min(24,now-previous)*Math.exp(-(now-start)/115);
+      previous=now;
+      const dx=Math.round(velocity.x*multiplier),dy=Math.round(velocity.y*multiplier);
+      if(!dx&&!dy)return stopGlide();
+      send({kind:'scroll',x:dx,y:dy});
+      glide=requestAnimationFrame(step);
+    }
+    glide=requestAnimationFrame(step);
+  }
   function flushTap(){
     clearTimeout(tapTimer);
     if(pending)emit('click');
     pending=false;
   }
   function reset(){
-    hideMap();surface=null;
+    stopGlide();swipe=null;hideMap();surface=null;
     pad?.classList.remove('active');
     if(hint)hint.hidden=true;
     stopEdge();
@@ -259,7 +276,7 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
     clearTimeout(timer);
     clearTimeout(tapTimer);
     pending=false;
-    if(state==='zoom')changed();
+    if(state==='zoom'||state==='pan')changed();
     if(state==='drag')emit('up');
     onReset?.();
     fingers.clear();
@@ -325,6 +342,8 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
       geometry=zoom===1?'fit':'free';
       layout();showMap();
     }else if(state==='scroll'){
+      const dt=Math.max(8,p.time-last.time);
+      velocity={x:clamp(dx*2/dt,-3,3),y:clamp(dy*2/dt,-3,3),at:p.time,count:(velocity?.count||0)+1};
       send({kind:'scroll',x:Math.round(dx*2),y:Math.round(dy*2)});
     }else if(state==='pan'){
       typing=null;
@@ -333,7 +352,7 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
     }else{
       const speed=Math.hypot(dx,dy)/Math.max(8,p.time-last.time);
       // Low-speed precision, 1:1 near 0.45 px/ms, capped fast swipes.
-      const gain=sensitivity*(.35+2.65*speed*speed/(speed*speed+.64));
+      const gain=sensitivity*clamp(1+acceleration*(-.65+2.65*speed*speed/(speed*speed+.64)),.25,4);
       if(mode==='direct')move((p.x-left)/(w*scale),(p.y-top)/(h*scale),state);
       else move(x+dx*gain/(w*scale),y+dy*gain/(h*scale),state);
     }
@@ -342,8 +361,9 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
   function finish(){
     stopEdge();
     clearTimeout(timer);
-    if(state==='zoom')changed();
+    if(state==='zoom'||state==='pan')changed();
     if(state==='drag')emit('up');
+    else if(state==='scroll')coast();
     else if(state==='pair'&&timer){state='ignore';return}
     else if(navigating()){
       if(control&&mode==='trackpad'&&state==='tap'&&performance.now()-started<500){
@@ -376,6 +396,7 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
     if(navDrag)return;
     if(fingers.size&&surface!==e.currentTarget)return;
     if(e.type==='touchstart'){
+      stopGlide();
       if(surface!==e.currentTarget){clearTimeout(tapTimer);pending=false}
       surface=e.currentTarget;
       if(hint)hint.hidden=true;
@@ -401,8 +422,19 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
     // A contact predating pause must not turn its new partner into a tap.
     if(e.touches.length>fingers.size){reset();return}
     if(e.type==='touchstart'){
+      if(onPad&&fingers.size===3&&state!=='drag'&&control){
+        clearTimeout(timer);clearTimeout(tapTimer);pending=false;
+        swipe=Array.from(fingers.values());state='swipe';return;
+      }
       if(fingers.size>2||state==='drag'){reset();return}
       if(!state||fingers.size===1||state==='tap'||state==='move'||state==='pan'||state==='outside'||e.changedTouches.length===2)begin();
+    }else if(state==='swipe'&&swipe){
+      const points=Array.from(fingers.values());
+      const delta=points.map((p,i)=>p.x-swipe[i].x);
+      if(delta.length===3&&delta.every((v,i)=>Math.abs(v)>44 && v*delta[0]>0 && Math.abs(points[i].y-swipe[i].y)<40)){
+        state='ignore';swipe=null;
+        window.dispatchEvent(new Event('desktopappswipe'));
+      }
     }else if(state&&state!=='ignore'&&state!=='outside')motion();
   }
   for(const type of ['touchstart','touchmove','touchend','touchcancel']){
@@ -466,6 +498,7 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
       if(!['trackpad','direct','pan'].includes(value))return;
       reset();mode=value;syncPad();layout();changed();
     },
+    setAcceleration(value){acceleration=clamp(value,0,2)},
     setSensitivity(value){
       if(Number.isFinite(value)){sensitivity=clamp(value,.5,3);changed()}
     },
@@ -506,27 +539,32 @@ function installWindowTools(quick,sendWindow,shortcut,enabled,pinned=false){
   slides.className='windowRow';
   slides.hidden=true;
   box.append(slides);
-  let finishSlides;
-  for(const [id,label,glyph,key,color] of [
-    ['End','结束放映','×','Escape','#ff8984'],
-    ['Prev','上一步','←','Left','#93ccff'],
-    ['Next','下一步','→','Right','#78e3ab']
-  ]){
-    const b=action('windowSlide'+id,label,glyph,color);
-    b.setAttribute('aria-label',label+'，发送 '+key);
-    b.onclick=()=>{
-      if(slides.hidden||!enabled()||document.hidden)return;
-      shortcut([],key);
-      if(key==='Escape')finishSlides();
-    };
-  }
+  const buttons=['End','Prev','Next'].map((id,i)=>action('windowSlide'+id,'','',['#ff8984','#93ccff','#78e3ab'][i]));
+  const groups={
+    slides:[['结束放映','×','Escape'],['上一步','←','Left'],['下一步','→','Right']],
+    video:[['播放暂停','▶','Space'],['快退','←','Left'],['快进','→','Right']],
+    document:[['查找','⌕','Cmd+F'],['上一页','↑','PageUp'],['下一页','↓','PageDown']],
+    code:[['保存','⌘','Cmd+S'],['查找','⌕','Cmd+F'],['跳到行','#','Ctrl+G']]
+  };
   function setSlides(active,onEnd){
     cancel();
-    finishSlides=onEnd;
     slides.hidden=!active;
-    regular.hidden=active;
-    if(active)caption.textContent='结束放映发送 Esc。若按键无效，请先点选放映画面。';
-    else if(sendWindow)present('checking');
+    regular.hidden=!!active;
+    if(active){
+      const kind=active===true?'slides':active;
+      caption.textContent=kind==='slides'?'结束放映发送 Esc。请先点选放映画面。':'快捷键由前台应用处理。';
+      groups[kind].forEach(([label,glyph,key],i)=>{
+        const b=buttons[i];
+        b.textContent=label;b.dataset.symbol=glyph;
+        b.setAttribute('aria-label',label+'，发送 '+key);
+        b.onclick=()=>{
+          if(slides.hidden||!enabled()||document.hidden)return;
+          const parts=key.split('+'),last=parts.pop();
+          shortcut(parts,last);
+          if(key==='Escape')onEnd();
+        };
+      });
+    }else if(sendWindow)present('checking');
     else refresh();
   }
   let press,timeout,waiting=false;
@@ -648,7 +686,7 @@ function installWindowTools(quick,sendWindow,shortcut,enabled,pinned=false){
 }
 
 // The touch surface and the buttons are siblings. A drag never changes its event target.
-function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorate,menu,session,prefs,guide}){
+function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorate,menu,session,prefs,guide,keySettings}){
   const pad=document.getElementById('trackpad');
   if(!pad||!shortcut)return null;
   const style=document.createElement('style');
@@ -895,6 +933,7 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
       };
       grip.onclick=()=>{if(!moved)reorder((order.indexOf(id)+3)%4)};
     }
+    keySettings?.configure(editor);
   }
   function load(){
     const raw=local[+landscape.matches]||prefs?.tray?.(landscape.matches)||'ksop:1111:11';
@@ -928,7 +967,7 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
   };
 }
 
-window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,clear,exit,pan,clipboard,requestDisplays,windowAction}){
+window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,clear,exit,pan,clipboard,requestDisplays,windowAction,toolsRequest}){
   const get=id=>document.getElementById(id);
   const header=document.querySelector('header'), footer=document.querySelector('footer');
   const input=editor.querySelector('input');
@@ -937,12 +976,14 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   const save=()=>prefs?.save([seen,right,height,direct,speed].join(','));
   const stored=prefs?.loadMachine?.()||'';
   const [view,z,mode]=stored.split(',');
-  const restored=stored&&controls.restore([view,Number(z),500000,500000,500000,500000,
+  const center=(prefs?.center?.()||'500000,500000').split(',').map(Number);
+  const restored=stored&&controls.restore([view,Number(z),center[0],center[1],500000,500000,
     mode==='pan'&&!pan?'trackpad':mode,speed]);
   // Never write temporary IME geometry or cursor coordinates to disk.
   let saved=stored;
   function remember(){
-    const [geometry,zoom,,,,,inputMode]=controls.snapshot();
+    const [geometry,zoom,u,v,,,inputMode]=controls.snapshot();
+    if(enabled()&&u>=0&&v>=0)prefs?.saveCenter?.(u,v);
     const next=[geometry,zoom,inputMode].join(',');
     if(next!==saved){
       prefs?.saveMachine?.(next);
@@ -978,11 +1019,24 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     #tools .group{border-radius:16px;background:#19273a;overflow:hidden;margin-bottom:12px}
     #tools .group:empty,#displayChoices:empty{display:none}
     #tools .modes{display:flex;gap:4px;padding:4px;background:#0a1321;border-radius:12px;margin:10px 10px 0}
+    #tools .keyChoices{display:grid;grid-template-columns:repeat(auto-fit,minmax(60px,1fr));gap:5px}
+    #tools .keyChoices button{border:1px solid #34475f;border-radius:10px;padding:2px}
+    #tools #windowChoices{padding:4px 10px 10px;font-size:13px;color:var(--soft)}
+    #tools #windowChoices button{display:block;width:100%;margin-top:5px;border-radius:10px;text-align:left;
+      background:#24354a;color:#edf5ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #tools #sceneChoices{margin:0 0 10px}
+    #tools #sceneChoices button,#tools #actionModes button{padding:4px 2px;font-size:13px}
     #tools #actionModes{margin:0 0 10px}
     #tools .modes button{flex:1;border-radius:9px;min-height:46px;color:var(--soft)}
     #tools .modes button[aria-pressed=true]{color:#102922;background:var(--mint);font-weight:600}
     #tools label{display:flex;align-items:center;gap:12px;min-height:52px;padding:0 14px;color:var(--soft);font-size:13px}
     #tools input{min-width:0;width:0;flex:1;padding:0;height:40px;outline:none;accent-color:var(--mint)}
+    #tools #pointerTuning{width:100%;display:flex;justify-content:space-between;align-items:center;
+      padding:0 14px;min-height:48px;color:var(--soft);font-size:13px}
+    #tools #pointerTuning:after{content:attr(data-value);color:var(--mint)}
+    #tools #pointerRows label{display:grid;grid-template-columns:4.5em minmax(0,1fr) 3.5em;gap:8px}
+    #tools #pointerRows input{width:100%;padding:0;margin:0}
+    #tools #pointerRows output{text-align:right}
     #tools output{font-variant-numeric:tabular-nums;color:#e7effb}
     #tools .toolList{display:flex;flex-direction:column}
     #tools .toolList>button,#tools #details{padding:10px 14px;display:flex;align-items:center;gap:12px;text-align:left;
@@ -1068,7 +1122,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   launcher.textContent='☰';
   launcher.setAttribute('aria-label','桌面工具');
   guide.innerHTML='<b>远程桌面手势</b>'+(control?
-    '触摸板上单指移动鼠标，双指滚动。<br>在画面上捏合缩放，放大后单指平移。<br>直接触摸模式请用双指平移。<br>点按小地图跳转，拖动方框调整视口。<br>「上个应用」切回最近使用的应用，「总览」展开窗口供选择。<br>演示时在 ☰ 选择「放映控制」，用方向键前后翻页，Esc 结束放映。':
+    '触摸板上单指移动鼠标，双指滚动或捏合缩放，三指横滑切回上个应用。<br>在画面上捏合缩放，放大后单指平移。<br>直接触摸模式请用双指平移。<br>点按小地图跳转，拖动方框调整视口。<br>「上个应用」切回最近使用的应用，「总览」展开窗口供选择。<br>演示时在 ☰ 选择「放映控制」，用方向键前后翻页，Esc 结束放映。':
     '当前仅查看。单指平移，双指捏合缩放。放大后可点按小地图跳转或拖动方框。')+
     '<button id="dismiss">知道了</button>';
   get('dismiss').onclick=()=>{seen=1;save();guide.hidden=true};
@@ -1125,14 +1179,17 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
       if(stats)stats.hidden=true;
     }
     menu.classList.toggle('windowsOnly',open&&windowsOnly);
-    head.querySelector('strong').textContent=windowsOnly?(slideMode?'放映控制':'当前窗口'):'桌面控制';
+    head.querySelector('strong').textContent=windowsOnly?(slideMode?(sceneNames[slideMode]||'放映控制'):'当前窗口'):'桌面控制';
     menu.hidden=shade.hidden=!open;
     launcher.setAttribute('aria-expanded',String(open));
     launcher.setAttribute('aria-label',open?'关闭控制面板':'桌面工具');
     launcher.textContent=open?'×':'☰';
     (open?head:document.body).append(launcher);
     if(open){body.scrollTop=0;place();if(windowsOnly)windowTools?.refresh()}
-    else {windowTools?.cancel();controls.showMap?.()}
+    else {
+      if(toolList){clearTimeout(toolTimeout);toolList.replaceChildren();toolList.hidden=true}
+      windowTools?.cancel();controls.showMap?.()
+    }
   }
   function collapse(){showMenu(false);guide.hidden=true}
   menu.attachTool=attach;
@@ -1144,7 +1201,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   function hideKeys(){
     controls.typing?.(false);
     keys?.reset();
-    input.blur();clear();
+    input.blur();clear();prefs?.keyboard?.(false);
     if(automatic)input.type='text';
     automatic=false;
     dock.hidden=editor.hidden=true;
@@ -1165,8 +1222,17 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     launcher.style.top=Math.max(0,screen.clientHeight-48)*height/100+'px';
     menu.dataset.side=right?'right':'left';
   }
-  let label;
-  let slideMode=false,sceneRevision=null,manualScene=false;
+  let slideMode=false,sceneRevision=null,manualScene=false,sceneButton;
+  const sceneNames={video:'视频',document:'阅读',code:'代码'};
+  let suggested='auto';
+  function suggestScene(name){
+    suggested=Object.hasOwn(sceneNames,name)?name:'auto';
+    if(!manualScene && slideMode!==true){
+      const previous=slideMode;
+      chooseActions(suggested==='auto'?false:suggested,false);
+      if(previous&&!slideMode){windowTools?.poll();tray?.poll()}
+    }
+  }
   // The Mac assigns a new revision when the foreground app, captured display
   // or presentation state changes. Repeated polls respect a manual choice.
   function receiveWindow(message){
@@ -1175,12 +1241,14 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     if(match){
       const revision=Number(match[2]);
       if(sceneRevision!==null && revision<sceneRevision)return;
-      if(sceneRevision!==null && revision!==sceneRevision)manualScene=false;
+      if(sceneRevision!==null && revision!==sceneRevision){
+        manualScene=false;suggested='auto';prefs?.saveScene?.('auto');
+      }
       sceneRevision=revision;
       value=match[1];
       if(!manualScene){
-        const active=value==='slideshow';
-        if(active!==slideMode||prefs?.manualSlideControls?.())prefs?.setSlideControls?.(active,false);
+        const active=value==='slideshow'?true:suggested==='auto'?false:suggested;
+        if(active!==slideMode||prefs?.manualSlideControls?.())prefs?.setSlideControls?.(active===true,false);
         chooseActions(active,false);
       }
       if(value==='slideshow')value='unavailable';
@@ -1194,21 +1262,25 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     if(save&&(!enabled()||document.hidden))return;
     if(save){
       manualScene=true;
-      prefs?.setSlideControls?.(active,true);
+      prefs?.setSlideControls?.(active===true,true);
+      prefs?.saveScene?.(typeof active==='string'?active:'auto');
     }
     windowModeButton.setAttribute('aria-pressed',String(!active));
-    slideModeButton.setAttribute('aria-pressed',String(active));
+    slideModeButton.setAttribute('aria-pressed',String(active===true));
+    sceneButton.textContent=sceneNames[active]||'更多';
+    sceneButton.setAttribute('aria-pressed',String(typeof active==='string'));
     if(active===slideMode)return;
     slideMode=active;
     const end=()=>chooseActions(false);
     windowTools.setSlides(active,end);
     tray?.setSlides(active,end);
-    if(menu.classList.contains('windowsOnly'))head.querySelector('strong').textContent=active?'放映控制':'当前窗口';
+    if(menu.classList.contains('windowsOnly'))head.querySelector('strong').textContent=active?(sceneNames[active]||'放映控制'):'当前窗口';
     if(!active&&save){windowTools.poll();tray?.poll()}
   }
   function restoreActions(){
     if(prefs?.manualSlideControls)manualScene=prefs.manualSlideControls();
-    if(prefs?.slideControls)chooseActions(prefs.slideControls(),false);
+    const name=prefs?.scene?.();
+    if(prefs?.slideControls)chooseActions(manualScene&&Object.hasOwn(sceneNames,name)?name:prefs.slideControls(),false);
   }
   let tray;
   if(control){
@@ -1218,10 +1290,29 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     quick.before(actions);
     windowModeButton=button(actions,'窗口控制',()=>chooseActions(false));
     slideModeButton=button(actions,'放映控制',()=>chooseActions(true));
+    const extras=document.createElement('div');
+    extras.className='modes';extras.id='sceneChoices';extras.hidden=true;
+    actions.after(extras);
+    sceneButton=button(actions,'更多',()=>{extras.hidden=!extras.hidden});
+    sceneButton.id='sceneMenu';
+    for(const [key,title] of Object.entries({auto:'自动',...sceneNames})){
+      const item=button(extras,title,()=>{
+        extras.hidden=true;
+        if(key==='auto'){
+          manualScene=false;prefs?.saveScene?.('auto');prefs?.setSlideControls?.(false,false);
+          chooseActions(suggested==='auto'?false:suggested,false);
+          windowAction?.('status');
+        }else chooseActions(key);
+      });
+      item.id='scene-'+key;
+    }
     windowModeButton.id='windowMode';slideModeButton.id='slideMode';
     windowTools=installWindowTools(quick,windowAction,shortcut,
       ()=>enabled()&&!menu.hidden&&menu.classList.contains('windowsOnly')&&!document.hidden);
-    input.addEventListener('focus',()=>{if(enabled())controls.typing?.(true)});
+    input.addEventListener('focus',()=>{if(enabled()){controls.typing?.(true);prefs?.keyboard?.(true)}});
+    window.addEventListener('desktopappswipe',()=>{
+      if(enabled()&&menu.hidden&&guide.hidden&&dock.hidden&&!document.hidden)shortcut(['Cmd'],'Tab');
+    });
     input.addEventListener('blur',()=>controls.typing?.(false));
     quick.append(decorate(keyboard,'keyboard'));
     keyboard.onclick=()=>{
@@ -1258,13 +1349,34 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     toggle.id='magnify';
     toggle.setAttribute('aria-pressed','false');
     decorate(toggle,'lens');
-    label=document.createElement('label');
+    const label=document.createElement('label');
     label.innerHTML='灵敏度<input type="range" min="5" max="30" aria-label="触控板灵敏度"><output></output>';
     const range=label.querySelector('input');
     range.value=speed;
-    const update=()=>label.lastChild.textContent=(speed/10).toFixed(1)+'×';
+    const tuning=document.createElement('div');
+    tuning.id='pointerRows';tuning.hidden=true;
+    const show=button(gestures,'指针设置',()=>{
+      tuning.hidden=!tuning.hidden;
+      show.setAttribute('aria-expanded',String(!tuning.hidden));
+      update();
+    });
+    show.id='pointerTuning';show.setAttribute('aria-expanded','false');
+    const update=()=>{
+      label.lastChild.textContent=(speed/10).toFixed(1)+'×';
+      show.dataset.value=tuning.hidden?'灵敏度 '+label.lastChild.textContent+' ›':'收起';
+    };
     range.oninput=()=>{speed=Number(range.value);controls.setSensitivity(speed/10);update()};
     range.onchange=save;update();
+    const accel=document.createElement('label');
+    accel.innerHTML='指针加速<input id="acceleration" type="range" min="0" max="20" aria-label="指针加速"><output></output>';
+    const slider=accel.querySelector('input');
+    slider.value=prefs?.acceleration?.()??10;
+    slider.oninput=()=>{
+      controls.setAcceleration?.(+slider.value/10);
+      accel.lastChild.textContent=+slider.value?(slider.value/10).toFixed(1)+'×':'关闭';
+    };
+    slider.onchange=()=>prefs?.saveAcceleration?.(+slider.value);
+    slider.oninput();tuning.append(label,accel);gestures.append(tuning);
     window.addEventListener('desktopchange',()=>{
       direct=Number(controls.mode==='direct');
       refresh();speed=Math.round(controls.sensitivity*10);
@@ -1274,7 +1386,6 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   if(prefs?.saveMachine)window.addEventListener('desktopchange',remember);
   get('fit').hidden=false;
   quick.append(decorate(get('fit'),'fit'));
-  if(label)gestures.append(label);
   if(pan&&control)modes.append(pan);
   decorate(button(foot,'手势帮助',()=>guide.hidden=false),'help');
   if(control&&clipboard)attach(button(session,'剪贴板同步',clipboard),'clip');
@@ -1292,8 +1403,46 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   }
   details.textContent='连接详情';
   attach(details,'info');
-  if(control)tray=installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorate,menu,session,prefs,guide});
-  if(control){manualScene=prefs?.manualSlideControls?.()===true;chooseActions(prefs?.slideControls?.()===true,false)}
+  if(control)tray=installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorate,menu,session,prefs,guide,keySettings:keys});
+  if(control){chooseActions(false,false);restoreActions()}
+  let toolList,toolTimeout;
+  if(control&&toolsRequest){
+    toolList=document.createElement('div');
+    toolList.id='windowChoices';
+    const picker=decorate(button(session,'切换窗口',()=>{
+      if(!toolList.hidden){toolList.replaceChildren();toolList.hidden=true;return}
+      toolList.hidden=false;
+      toolList.textContent='正在获取共享屏幕上的窗口…';
+      if(!toolsRequest('list'))toolList.textContent='连接忙，请稍后重试';
+      clearTimeout(toolTimeout);
+      toolTimeout=setTimeout(()=>{toolList.textContent='未收到窗口列表，请检查 Mac 版本和辅助功能权限'},3500);
+    }),'overview');
+    picker.id='windowPicker';
+    picker.style.order='0';toolList.style.order='0';toolList.hidden=true;
+    session.append(toolList);
+  }
+  function toolsResult(data){
+    if(!toolList||menu.hidden||toolList.hidden||!enabled()||document.hidden)return;
+    clearTimeout(toolTimeout);
+    if(data.kind==='selected'){
+      if(data.ok){toolList.replaceChildren();toolList.hidden=true;collapse();tray?.refresh()}
+      else toolList.textContent='窗口已变化或无法激活，请重新获取列表';
+      return;
+    }
+    if(!Array.isArray(data.items))return;
+    toolList.replaceChildren();
+    for(const row of data.items.slice(0,32)){
+      if(!/^[a-f0-9-]{36}$/.test(row.id)||typeof row.app!=='string'||typeof row.title!=='string')continue;
+      button(toolList,[row.app,row.title].filter(Boolean).join(' · ').slice(0,120),()=>{
+        if(menu.hidden||!enabled()||document.hidden)return;
+        toolList.textContent='正在切换…';
+        toolsRequest('focus:'+row.id);
+        toolTimeout=setTimeout(()=>{toolList.textContent='窗口切换未确认，请刷新列表'},3500);
+      });
+    }
+    if(!toolList.childElementCount)toolList.textContent='当前显示器没有可切换的窗口';
+    toolList.scrollIntoView({block:'nearest'});
+  }
   if(control&&!clipboard){
     const notice=document.createElement('small');
     notice.textContent='当前连接暂不支持自动同步';
@@ -1339,8 +1488,13 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   window.addEventListener('resize',place);
   new ResizeObserver(place).observe(screen);
   footer.hidden=true;
+  window.desktopRestoreKeyboard=()=>{
+    if(!control||!enabled()||!menu.hidden||!guide.hidden||document.hidden)return false;
+    if(dock.hidden)keyboard.click();
+    return document.activeElement===input;
+  };
   return {
-    pause,attach,hideKeys,restoreActions,
+    pause,attach,hideKeys,restoreActions,toolsResult,suggestScene,
     focusField(kind){
       if(!control||!enabled()||!menu.hidden||!guide.hidden||document.hidden)return false;
       if(kind==='none'){
@@ -1562,7 +1716,9 @@ function installShortcutKeys({strip,input,enabled,shortcut}){
   },true);
   const chords={Escape:'Esc',Tab:'Tab',Left:'←',Up:'↑',Down:'↓',Right:'→',Backspace:'⌫',
     'Cmd+C':'⌘C','Cmd+X':'⌘X','Cmd+V':'⌘V','Cmd+A':'⌘A','Cmd+Z':'⌘Z','Cmd+Tab':'⌘Tab','Cmd+Space':'⌘空格','Ctrl+C':'Ctrl C'};
-  for(const [chord,label] of Object.entries(chords)){
+  const favorites=(window.DesktopPreferences?.shortcuts?.()||'').split(',');
+  const ordered=Object.entries(chords).sort(([a],[b])=>Number(favorites.includes(b))-Number(favorites.includes(a)));
+  for(const [chord,label] of ordered){
     const b=chord==='Backspace'?backspace:add(label);
     b.dataset.chord=chord;
     b.onclick=()=>press(chord);
@@ -1601,5 +1757,23 @@ function installShortcutKeys({strip,input,enabled,shortcut}){
   window.addEventListener('blur',reset);
   document.addEventListener('visibilitychange',reset);
   input.addEventListener('blur',reset);
-  return {reset};
+  return {reset,configure(parent){
+    const caption=document.createElement('small');caption.textContent='置顶键盘快捷键';parent.append(caption);
+    const choices=document.createElement('div');choices.className='keyChoices';parent.append(choices);
+    for(const [name,label] of Object.entries(chords)){
+      if(name==='Backspace')continue;
+      const b=document.createElement('button');b.textContent=label;
+      b.setAttribute('aria-pressed',String(favorites.includes(name)));
+      b.onclick=()=>{
+        const i=favorites.indexOf(name);
+        if(i>=0)favorites.splice(i,1);else favorites.push(name);
+        b.setAttribute('aria-pressed',String(i<0));
+        const selected=favorites.filter(n=>Object.hasOwn(chords,n));
+        window.DesktopPreferences?.saveShortcuts?.(selected.join(','));
+        for(const key of [...selected,...Object.keys(chords).filter(n=>!selected.includes(n))])
+          if(key!=='Backspace')strip.append(strip.querySelector('[data-chord="'+key+'"]'));
+      };
+      choices.append(b);
+    }
+  }};
 }

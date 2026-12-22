@@ -269,6 +269,10 @@ if(config.control){
 }
 if(config.embedded){
   toolbar=installDesktopToolbar({
+    toolsRequest:command=>{
+      if(!displayEnabled()||channel.bufferedAmount>=108192)return false;
+      channel.send('tools:'+command);return true;
+    },
     windowAction:action=>{
       if(!displayEnabled()||channel.bufferedAmount>=108192)return false;
       channel.send('window:'+action);
@@ -638,6 +642,7 @@ pc.ondatachannel=e=>{
         }
         if(Number.isFinite(r.bytesReceived)){
           traffic=r.bytesReceived;
+          if(!paused&&!ended&&Number.isSafeInteger(traffic))prefs?.received?.(traffic);
         }
         previous=r;
       });
@@ -646,6 +651,17 @@ pc.ondatachannel=e=>{
   }
   channel.onmessage=m=>{
     if(typeof m.data!=='string')return;
+    if(m.data.startsWith('tools:')){
+      if(!displayEnabled()||document.hidden||m.data.length>32774)return;
+      try{
+        const data=JSON.parse(m.data.slice(6));
+        if(data.kind==='health'){
+          prefs?.macHealth?.(m.data.slice(6));
+          toolbar?.suggestScene(data.scene);
+        }else if(data.kind==='windows'||data.kind==='selected')toolbar?.toolsResult(data);
+      }catch{}
+      return;
+    }
     if(m.data.startsWith('focus:')){
       const match=/^focus:([1-9][0-9]{0,8}):(text|secure|none)$/.exec(m.data);
       if(!match||pendingFocus?.id!==match[1])return;
@@ -674,12 +690,17 @@ pc.ondatachannel=e=>{
   };
   setTimeout(()=>{if(channel.readyState==='open' && video.getVideoPlaybackQuality)
     channel.send('frames:'+video.getVideoPlaybackQuality().totalVideoFrames)},5000);
-  let nextCounts=performance.now()+5000, nextNetworkCheck=0;
+  let nextCounts=performance.now()+5000, nextNetworkCheck=0, nextHealth=0;
   timer=setInterval(()=>{
     if(channel.readyState!=='open')return;
     curtainUI?.poll();
     if(config.embedded&&!paused&&!ended){
-      if(displayEnabled()&&!document.hidden)toolbar?.pollWindows();
+      if(displayEnabled()&&!document.hidden){
+        toolbar?.pollWindows();
+        if(performance.now()>=nextHealth&&channel.bufferedAmount<108192){
+          channel.send('tools:health');nextHealth=performance.now()+5000;
+        }
+      }
       if(!sentMode || (mode==='network' && performance.now()>=nextNetworkCheck)){
         nextNetworkCheck=performance.now()+5000;
         applyMode();

@@ -140,6 +140,12 @@ public final class RemoteDesktopActivity extends Activity {
     private final Runnable handoffTimeout = () -> { if (current != null && current.restoring) finish(); };
     private final ConnectivityManager.NetworkCallback observer = new ConnectivityManager.NetworkCallback() {
         @Override public void onAvailable(Network n) { ui.post(() -> changed(n)); }
+        @Override public void onCapabilitiesChanged(Network n,android.net.NetworkCapabilities caps) {
+            ui.post(()->{
+                if(resumed && recovering && waiting && current==null && n.equals(networks.getActiveNetwork())
+                        && (!vpn || isVpn(n)))waitForNetwork();
+            });
+        }
         @Override public void onLost(Network n) {
             ui.post(() -> { if (n.equals(network)) changed(null); });
         }
@@ -226,6 +232,11 @@ public final class RemoteDesktopActivity extends Activity {
             if (network == null || (vpn && !isVpn(network))) {
                 waiting = true;
                 recovery.attempts--;
+                // Some devices restore a VPN on the same Network without onAvailable.
+                ui.postDelayed(()->{
+                    if(!resumed || !waiting || !recovering || current!=null || ticket!=recovery.generation)return;
+                    waitForNetwork();
+                },3000);
                 overlay.show(vpn ? "等待 VPN 恢复后自动重连…" : "等待网络恢复后自动重连…", null);
                 return;
             }
@@ -238,11 +249,32 @@ public final class RemoteDesktopActivity extends Activity {
     }
 
     private DesktopSessionLog log;
+    DesktopInsights insights;
+    volatile boolean keyboardOpen;
+    volatile String sceneChoice="auto";
+    String healthReport(){
+        com.termux.app.mobile.runtime.RelayProgress relay=com.termux.app.mobile.runtime.RelayTunnelService.progress();
+        String ssh=stage==Event.LIVE&&!recovering?"会话已建立":"等待会话确认";
+        String network=networks.getActiveNetwork()==null?"无可用网络，请检查 Wi-Fi 或移动数据":
+            isVpn(networks.getActiveNetwork())?"VPN 已连接":"未检测到 VPN";
+        String suggestion="";
+        if(networks.getActiveNetwork()==null)suggestion="联网后会自动重试。";
+        else if(recovering)suggestion="正在恢复连接，请保持当前网络。";
+        else if(route==Route.VNC && (probeResult==ProbeResult.TIMEOUT||probeResult==ProbeResult.UNAVAILABLE))
+            suggestion="兼容画面可用。请检查公司 VPN，解锁 Mac 后客户端会重新预检。";
+        else if(route==Route.WEBRTC && stage==Event.LIVE && relay!=null && !relay.running()
+                && relay.state!=com.termux.app.mobile.runtime.RelayMaintenance.State.CONNECTED)
+            suggestion="当前桌面可用。其他设备访问手机前，请在连接与诊断中修复回连。";
+        String mode=route==Route.VNC?"兼容连接":route==Route.WEBRTC?"低延迟连接":"等待选择";
+        String back=com.termux.app.mobile.runtime.RelayTunnelService.isPaused(this)?"已暂停":
+            relay==null?"待确认":relay.running()?"正在检查":relay.state==com.termux.app.mobile.runtime.RelayMaintenance.State.CONNECTED?"已验证":"未验证";
+        return (suggestion.isEmpty()?"":suggestion+"\n")+"网络 · "+network+"\n手机回连 · "+back+"\nSSH · "+ssh+"\n桌面 · "+mode+"\n"+(insights==null?"":insights.report());
+    }
     private static final int EXPORT_SESSION = 842, EXPORT_DAY = 843;
 
     private void diagnostics() {
         new android.app.AlertDialog.Builder(this).setTitle("远程桌面诊断")
-            .setItems(new String[]{"导出本次连接日志", "导出最近 24 小时日志", "本次连接开启详细日志（30 分钟）", "清空诊断日志"}, (dialog, index) -> {
+            .setItems(new String[]{insights!=null&&insights.events!=null?"导出本次双端诊断":"导出本次连接日志", "导出最近 24 小时日志", "本次连接开启详细日志（30 分钟）", "清空诊断日志"}, (dialog, index) -> {
                 if (index <= 1) {
                     try {
                         startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
@@ -270,16 +302,17 @@ public final class RemoteDesktopActivity extends Activity {
         String session = day ? null : log.sessionId;
         long now = System.currentTimeMillis();
         Context app = getApplicationContext();
+        final org.json.JSONArray peer=day||insights==null?null:insights.events;
         new Thread(() -> {
             DesktopLogStore store = DesktopLogStore.get(app);
             boolean ok;
-            if (destination == null) ok = store.clearAll(true);
+            if (destination == null) {ok = store.clearAll(true); if(ok&&insights!=null)insights.events=null;}
             else try (java.io.OutputStream out = app.getContentResolver().openOutputStream(destination)) {
                 DesktopLogExporter.export(store, out, day ? Math.max(0L, now - 86_400_000L) : 0L,
-                    day ? now : Long.MAX_VALUE, session);
+                    day ? now : Long.MAX_VALUE, session,peer);
                 ok = true;
             } catch (Exception unavailable) { ok = false; }
-            String message = ok ? (destination == null ? "日志已清空" : "日志已导出") : "日志操作失败";
+            String message = ok ? (destination == null ? "日志已清空" : peer!=null?"已导出手机日志和 Mac 事件摘要":"已导出手机日志") : "日志操作失败";
             ui.post(() -> Toast.makeText(app, message, Toast.LENGTH_SHORT).show());
         }, "desktop-log-management").start();
     }
@@ -297,6 +330,7 @@ public final class RemoteDesktopActivity extends Activity {
         recovery = new DesktopReconnect(state == null ? now() : state.getLong("desktopStart", now()));
         if (state != null) recovery.attempts = state.getInt("desktopAttempts");
         log = DesktopSessionLog.start(DesktopLogStore.get(this), getIntent().getStringExtra("shortcut"));
+        insights=new DesktopInsights(this,getIntent().getStringExtra("shortcut"),log.sessionId);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // Allow manual screenshots. Credential dialogs protect their own windows.
         if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false);
@@ -811,6 +845,7 @@ public final class RemoteDesktopActivity extends Activity {
             else dispose(old);
             overlay.tip.show(next.login == null ? Tip.UPGRADED : Tip.LOGIN_HELD, ConnectionTipView.DURATION);
             next.updateInput();
+            if(keyboardOpen)candidate.restoreKeyboard();
         }
 
         void abort() {
@@ -827,7 +862,10 @@ public final class RemoteDesktopActivity extends Activity {
                 removeShield();
                 overlay.tip.dismiss();
             }
-            if (paused && !isFinishing() && !isDestroyed()) current.updateInput();
+            if (paused && !isFinishing() && !isDestroyed() && current!=null) {
+                current.updateInput();
+                if(keyboardOpen && resumed && transport!=null)transport.restoreKeyboard();
+            }
         }
     }
 
@@ -883,6 +921,7 @@ public final class RemoteDesktopActivity extends Activity {
                     updateInput();
                     schedulePoll();
                 } else onEvent(token, Event.LIVE, null);
+                if(keyboardOpen && transport!=null && resumed)transport.restoreKeyboard();
             });
         }
 
@@ -988,6 +1027,14 @@ public final class RemoteDesktopActivity extends Activity {
             else error = localFailure == null ? "FAILED" : localFailure.name();
             ui.removeCallbacks(grace);
             ui.removeCallbacks(handoffTimeout);
+            // A failed SSH dial during recovery has not submitted a password.
+            // Keep the original retry budget; never retry authentication denials.
+            if(recovering && resumed && !delivered && !rejected && problem==null && active==null
+                    && localFailure==LocalFailure.SSH_UNAVAILABLE){
+                removeSession();
+                waitForNetwork();
+                return;
+            }
             boolean revoked = failure == Failure.SCREEN_PERMISSION_REVOKED ||
                 failure == Failure.ACCESSIBILITY_PERMISSION_REVOKED;
             if ((!recovering || failure == Failure.ICE_DIRECT_FAILED) && !(live && revoked)
@@ -1231,6 +1278,8 @@ public final class RemoteDesktopActivity extends Activity {
 
     @Override protected void onPause() {
         resumed = false;
+        keyboardOpen=false;
+        if(insights!=null)insights.flush();
         if (observing) networks.unregisterNetworkCallback(observer);
         observing = false;
         content.setVisibility(View.INVISIBLE);

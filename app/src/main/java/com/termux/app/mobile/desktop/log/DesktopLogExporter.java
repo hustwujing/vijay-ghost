@@ -29,6 +29,11 @@ public final class DesktopLogExporter {
     /** Inclusive Unix millisecond range. Null session selects all sessions. The caller owns the destination. */
     public static void export(DesktopLogStore store, OutputStream destination, long from, long to, String session)
         throws IOException {
+        export(store,destination,from,to,session,null);
+    }
+
+    public static void export(DesktopLogStore store, OutputStream destination, long from, long to, String session,
+                              org.json.JSONArray peer) throws IOException {
         if (from < 0 || to < from || (session != null && !DesktopLogPolicy.isSessionId(session)))
             throw new IllegalArgumentException();
         List<DesktopLogStore.Snapshot> files = store.snapshot();
@@ -42,6 +47,21 @@ public final class DesktopLogExporter {
             zip.putNextEntry(new ZipEntry("events.jsonl"));
             for (DesktopLogStore.Snapshot file : files) rewrite(file, zip, from, to, session);
             zip.closeEntry();
+            if(session!=null && peer!=null){
+                zip.putNextEntry(new ZipEntry("mac-events.txt"));
+                zip.write(("session "+session+"\n").getBytes(UTF_8));
+                for(int i=0;i<Math.min(80,peer.length());i++){
+                    String[] parts=peer.optString(i).split(" ");
+                    if(parts.length!=5||!parts[0].matches("[0-9]{13}"))continue;
+                    try {
+                        Component.valueOf(parts[1]); Event.valueOf(parts[2]);
+                        if(!parts[3].equals("-"))Outcome.valueOf(parts[3]);
+                        if(!parts[4].equals("-"))Code.valueOf(parts[4]);
+                        zip.write((String.join(" ",parts)+"\n").getBytes(UTF_8));
+                    }catch(IllegalArgumentException invalid){ /* Never copy free-form text. */ }
+                }
+                zip.closeEntry();
+            }
         } finally {
             for (DesktopLogStore.Snapshot file : files) file.close();
         }

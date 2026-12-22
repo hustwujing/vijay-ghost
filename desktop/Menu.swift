@@ -23,6 +23,7 @@ import UserNotifications
     private let runningVersion = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""
     private var lastUpdateCheck = Date.distantPast
     private var checkingUpdate = false
+    private var updateSummary="未检查"
     private var installingUpdate = false
     private var updateItem = NSMenuItem()
     private var restartItem = NSMenuItem()
@@ -684,6 +685,7 @@ import UserNotifications
             defer { checkingUpdate = false; refresh() }
             let data = await runInstaller(["--check-update", build])
             updateItem.title = "检查更新… · \(runningVersion) (\(build))"
+            updateSummary = data == nil ? "检查失败" : "无本机更新包"
             guard let data else {
                 if manual { _ = alert("无法检查更新", "请检查本机更新包、签名和 Xcode 命令行工具。") }
                 return
@@ -693,6 +695,7 @@ import UserNotifications
                 return
             }
             let label = "\(release.version) (\(release.build))"
+            updateSummary="可更新至 "+label
             updateItem.title = "更新至 \(label)…"
             guard manual else { return }
             guard alert("更新至 \(label)？", "当前版本 \(runningVersion) (\(build))。安装期间暂停接入，完成后自动重启。", confirm:"安装并重启") else { return }
@@ -1205,7 +1208,10 @@ import UserNotifications
 
     private func receive(_ input:Input, peer:DesktopSession, clipboard: DesktopClipboard?) {
         guard !peer.stopping else { return }
-        if ["click","double","down","right","window","display","scroll","curtain"].contains(input.kind) {
+        if ["click","double","down","right","display","scroll"].contains(input.kind) ||
+            (input.kind=="window" && input.value != "status") ||
+            (input.kind=="curtain" && input.value != "status") ||
+            (input.kind=="tools" && input.value?.hasPrefix("focus:")==true) {
             peer.focusCheck?.cancel()
         }
         if input.kind == "curtain" { requestCurtain(peer, input.value); return }
@@ -1241,6 +1247,21 @@ import UserNotifications
             hub.displayCommand(peer, value, alone: sessions.all.count == 1)
         } else if sessions.acceptsInput(peer) && allowControl && AXIsProcessTrusted(),
                   let bounds = hub.inputBounds(for: peer) {
+            if input.kind=="tools", let command=input.value {
+                guard !grantingCurtain, curtain?.paused != true else {return}
+                if command=="health" {
+                    if !checkingUpdate && Date().timeIntervalSince(lastUpdateCheck)>300 {discoverUpdate(manual:false)}
+                    hub.tools(peer,["kind":"health","version":runningVersion,"build":runningBuild ?? "",
+                        "update":checkingUpdate ? "正在检查" : updateSummary,"protocol":1,
+                        "screen":CGPreflightScreenCaptureAccess(),"access":AXIsProcessTrusted(),
+                        "curtain":curtain?.status ?? "off","session":peer.diagnostics?.sessionId ?? "",
+                        "scene":DesktopWindows.sceneHint(bounds:bounds),
+                        "events":peer.diagnostics?.summary() ?? []])
+                } else if command=="list" || command.hasPrefix("focus:") {
+                    hub.tools(peer,peer.inputDevice.windows.chooseWindow(command,bounds:bounds))
+                }
+                return
+            }
             if input.kind == "window", let action=input.value {
                 Task { @MainActor [weak self,weak peer] in
                     guard let self, let peer else {return}

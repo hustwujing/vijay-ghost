@@ -10,6 +10,8 @@ final class DesktopSessionLog {
     private let lock = NSLock()
     private var cancelTimer: (() -> Void)?
     private var closed = false
+    private var recent=[String]()
+    func summary() -> [String] { lock.withLock { recent } }
     private var lastFlush: Int64
     private var inputs = [Log.Event: Int64]()
     private var traffic = [Log.Component: Traffic]()
@@ -114,6 +116,10 @@ final class DesktopSessionLog {
         let frozen = Log(timeMs: store.wall(), monoMs: store.mono(), level: level, component: component, event: event,
                          sessionId: sessionId, stage: stage, outcome: outcome, code: code, durationMs: durationMs,
                          bytesIn: bytesIn, bytesOut: bytesOut, frames: frames, width: width, height: height, count: count)
+        if component != .input && event != .stats && level != .debug {
+            if recent.count>=80 {recent.removeFirst()}
+            recent.append([String(store.wall()),component.rawValue,event.rawValue,outcome?.rawValue ?? "-",code?.rawValue ?? "-"].joined(separator:" "))
+        }
         store.append(frozen, shortcutId: shortcutId)
     }
 }

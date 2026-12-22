@@ -12,7 +12,7 @@ import android.webkit.WebView;
 
 /** Block dispatch synchronously even while the page is processing an input pause. */
 final class DesktopWebView extends WebView {
-    private boolean acceptingInput;
+    private volatile boolean acceptingInput;
     private boolean imeVisible;
 
     @Override public android.view.WindowInsets onApplyWindowInsets(android.view.WindowInsets insets) {
@@ -65,6 +65,42 @@ final class DesktopWebView extends WebView {
             viewer = view;
         }
 
+        private long previousBytes;
+        private RemoteDesktopActivity host(){
+            return viewer!=null && viewer.getContext() instanceof RemoteDesktopActivity ?
+                (RemoteDesktopActivity)viewer.getContext():null;
+        }
+        @JavascriptInterface public void received(long total){
+            RemoteDesktopActivity a=host();
+            if(a==null||a.insights==null||total<0)return;
+            if(viewer.acceptingInput)a.insights.add(total>=previousBytes?total-previousBytes:total);
+            previousBytes=total;
+        }
+        @JavascriptInterface public void macHealth(String data){
+            RemoteDesktopActivity a=host();
+            if(a!=null && viewer.acceptingInput && a.insights!=null)a.insights.accept(data);
+        }
+        @JavascriptInterface public void keyboard(boolean open){
+            RemoteDesktopActivity a=host();
+            if(a!=null && viewer.acceptingInput)a.keyboardOpen=open;
+        }
+        @JavascriptInterface public String scene(){return host()==null?"auto":host().sceneChoice;}
+        @JavascriptInterface public void saveScene(String value){
+            if(host()!=null && value!=null && value.matches("auto|video|document|code"))host().sceneChoice=value;
+        }
+        @JavascriptInterface public String center(){return preferences.getString("center","500000,500000");}
+        @JavascriptInterface public void saveCenter(int x,int y){
+            if(x>=0&&x<=1000000&&y>=0&&y<=1000000)preferences.edit().putString("center",x+","+y).apply();
+        }
+        @JavascriptInterface public int acceleration(){return preferences.getInt("acceleration",10);}
+        @JavascriptInterface public void saveAcceleration(int value){
+            if(value>=0&&value<=20)preferences.edit().putInt("acceleration",value).apply();
+        }
+        @JavascriptInterface public String shortcuts(){return preferences.getString("shortcuts","");}
+        @JavascriptInterface public void saveShortcuts(String value){
+            if(value!=null && value.length()<=160 && value.matches("[A-Za-z0-9+,]*"))
+                preferences.edit().putString("shortcuts",value).apply();
+        }
         @JavascriptInterface public boolean slideControls() {
             return viewer!=null && viewer.getContext() instanceof RemoteDesktopActivity &&
                 ((RemoteDesktopActivity)viewer.getContext()).slideControls;
@@ -147,12 +183,21 @@ final class DesktopWebView extends WebView {
         }
     }
 
+    void restoreKeyboard(){
+        post(()->{
+            if(!acceptingInput || !isShown())return;
+            evaluateJavascript("window.desktopRestoreKeyboard?.()",value->{
+                if("true".equals(value))showFocusedKeyboard();
+            });
+        });
+    }
+
     void showFocusedKeyboard() {
         // WebView may focus the HTML input without opening Android's IME for
         // an asynchronous data-channel callback. Recheck focus on the UI thread.
         post(() -> {
             if (!acceptingInput || !isShown() || !hasWindowFocus() || !requestFocus()) return;
-            evaluateJavascript("document.activeElement.matches('#keyDock form input') && !document.hidden", result -> {
+            evaluateJavascript("document.activeElement.matches('#keyDock input') && !document.hidden", result -> {
                 if (!"true".equals(result) || !acceptingInput || !hasFocus() || !isShown() || !hasWindowFocus()) return;
                 android.view.inputmethod.InputMethodManager ime =
                     getContext().getSystemService(android.view.inputmethod.InputMethodManager.class);

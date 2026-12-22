@@ -397,6 +397,7 @@ enum DesktopTextFocus {
         return AXUIElementSetAttributeValue(window,kAXSizeAttribute as CFString,s) == .success
     }
     private var scene=SlideScene()
+    private var choices=[String:Choice]()
     private var transitioning=false
     static func screenTarget(_ action:String, full:Bool) -> Bool? {
         if action=="fullscreen" {return !full}
@@ -511,5 +512,73 @@ enum DesktopTextFocus {
             return "maximized"
         default: return "unsupported"
         }
+    }
+}
+
+// Only explicit requests from the authorized controller enumerate windows.
+// Handles expire and are resolved locally; neither PID nor title is logged.
+extension DesktopWindows {
+    static func sceneHint(bounds:CGRect) -> String {
+        guard let app=NSWorkspace.shared.frontmostApplication else {return "auto"}
+        let hint:String
+        switch app.bundleIdentifier?.lowercased() {
+        case "org.videolan.vlc", "com.colliderli.iina", "com.apple.quicktimeplayerx": hint="video"
+        case "com.apple.preview","com.adobe.reader","com.adobe.acrobat.pro","com.microsoft.word": hint="document"
+        case "com.microsoft.vscode","com.apple.dt.xcode","com.jetbrains.intellij","com.sublimetext.4": hint="code"
+        default:return "auto"
+        }
+        let target=AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(target,0.05)
+        let inspector=DesktopWindows()
+        guard let w=inspector.element(target,kAXFocusedWindowAttribute),let rect=inspector.frame(w),
+              bounds.contains(CGPoint(x:rect.midX,y:rect.midY)) else {return "auto"}
+        return hint
+    }
+
+    private struct Choice {
+        let app:NSRunningApplication
+        let window:AXUIElement
+        let bounds:CGRect
+        let expiry:ContinuousClock.Instant
+    }
+
+    func chooseWindow(_ command:String, bounds:CGRect) -> [String:Any] {
+        let stale:[String:Any]=["kind":"selected","ok":false]
+        guard unlocked(), !transitioning else {return stale}
+        if command != "list" {
+            let token=String(command.dropFirst(6))
+            guard let choice=choices[token],choice.expiry > .now,choice.bounds==bounds,
+                  !choice.app.isTerminated,let rect=frame(choice.window),
+                  bounds.contains(CGPoint(x:rect.midX,y:rect.midY)) else {return stale}
+            choices.removeAll()
+            if attribute(choice.window,kAXMinimizedAttribute) as? Bool == true {
+                guard AXUIElementSetAttributeValue(choice.window,kAXMinimizedAttribute as CFString,kCFBooleanFalse) == .success else {return stale}
+            }
+            guard choice.app.activate(options:[.activateIgnoringOtherApps]),
+                  AXUIElementPerformAction(choice.window,kAXRaiseAction as CFString) == .success else {return stale}
+            return ["kind":"selected","ok":true]
+        }
+        choices.removeAll()
+        let start=ContinuousClock.now
+        let apps=NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != getpid() }
+        var rows=[[String:String]]()
+        for app in apps.sorted(by:{ $0.isActive && !$1.isActive }) {
+            if rows.count>=32 || start.duration(to:.now) > .milliseconds(450) {break}
+            let target=AXUIElementCreateApplication(app.processIdentifier)
+            AXUIElementSetMessagingTimeout(target,0.05)
+            guard let list=attribute(target,kAXWindowsAttribute) as? [AXUIElement] else {continue}
+            for item in list.prefix(32) {
+                AXUIElementSetMessagingTimeout(item,0.05)
+                if rows.count>=32 || start.duration(to:.now) > .milliseconds(450) {break}
+                guard attribute(item,kAXRoleAttribute) as? String == kAXWindowRole,let rect=frame(item),
+                      bounds.contains(CGPoint(x:rect.midX,y:rect.midY)) else {continue}
+                let token=UUID().uuidString.lowercased()
+                choices[token]=Choice(app:app,window:item,bounds:bounds,expiry:start + .seconds(30))
+                let title=attribute(item,kAXTitleAttribute) as? String ?? ""
+                rows.append(["id":token,"app":String((app.localizedName ?? "应用").prefix(32)),
+                             "title":String(title.prefix(72))])
+            }
+        }
+        return ["kind":"windows","items":rows]
     }
 }

@@ -601,6 +601,10 @@ final class VncTransport implements RemoteDesktopTransport {
 
     @Override public boolean holdingLogin() { return held && !closed; }
 
+    @Override public void restoreKeyboard() {
+        if(viewer!=null && !closed)viewer.restoreKeyboard();
+    }
+
     @Override public void setInputEnabled(boolean enabled) {
         if (held) return;
         if (viewer == null || closed || !live) return;

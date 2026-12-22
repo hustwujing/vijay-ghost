@@ -220,5 +220,27 @@ with sync_playwright() as pw:
     assert page.locator('#barSlideNext').is_hidden()
     scene("normal:8")
     assert page.locator('#barMax').inner_text()=='最大化'
+    page.locator('#launcher').click()
+    page.locator('#windowPicker').click()
+    assert page.evaluate("sent.at(-1)")=="tools:list"
+    page.evaluate("""()=>{
+        const items=[{app:'Editor',id:'01234567-89ab-cdef-0123-456789abcdef',title:'<img src=x> '+ 'long'.repeat(30)}];
+        channel.onmessage({data:'tools:'+JSON.stringify({kind:'windows',items})});
+    }""")
+    assert page.locator('#windowChoices img').count()==0
+    page.locator('#windowChoices button').click()
+    assert page.evaluate("sent.at(-1)")=='tools:focus:01234567-89ab-cdef-0123-456789abcdef'
+    page.evaluate("channel.onmessage({data:'tools:'+JSON.stringify({kind:'selected',ok:true})})")
+    assert page.locator('#tools').is_hidden()
+    for kind,button,key in [('video','播放暂停','Space'),('document','查找','Cmd+F'),('code','保存','Cmd+S')]:
+        page.evaluate("name=>toolbar.suggestScene(name)",kind)
+        assert page.locator('#barSlideEnd').inner_text()==button
+        page.locator('#barSlideEnd').click()
+        assert page.evaluate("JSON.parse(sent.at(-1)).value")==key
+    page.locator('#launcher').click()
+    page.locator('#sceneMenu').click()
+    page.locator('#scene-document').click()
+    page.evaluate("toolbar.suggestScene('video')")
+    assert page.locator('#barSlideNext').text_content()=='下一页'
     assert not errors,errors
     browser.close()

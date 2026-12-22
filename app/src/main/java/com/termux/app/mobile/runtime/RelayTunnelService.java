@@ -98,9 +98,40 @@ public final class RelayTunnelService extends Service {
         else context.startService(intent);
     }
 
+    private android.net.ConnectivityManager networkManager;
+    private android.net.Network lastNetwork;
+    private final Runnable networkSettled=()->{
+        if(destroyed||controls.isPaused()||retryPending())return;
+        worker.execute(()->{
+            if(destroyed||controls.isPaused()||retryPending()||controls.isAuthBlocked())return;
+            if(next!=null)next.cancel(false);
+            if(followUp!=null)followUp.cancel(false);
+            schedule(0);
+        });
+    };
+    private final android.net.ConnectivityManager.NetworkCallback networkObserver=
+        new android.net.ConnectivityManager.NetworkCallback(){
+            @Override public void onAvailable(android.net.Network network){
+                main.post(()->{
+                    if(destroyed||network.equals(lastNetwork))return;
+                    lastNetwork=network;
+                    main.removeCallbacks(networkSettled);
+                    main.postDelayed(networkSettled,1200);
+                });
+            }
+            @Override public void onLost(android.net.Network network){
+                main.post(()->{if(network.equals(lastNetwork)){lastNetwork=null;main.removeCallbacks(networkSettled);}});
+            }
+        };
+
     @Override public void onCreate() {
         super.onCreate();
         controls=new ChannelControls(this);
+        networkManager=getSystemService(android.net.ConnectivityManager.class);
+        if(networkManager!=null)try{
+            lastNetwork=networkManager.getActiveNetwork();
+            networkManager.registerDefaultNetworkCallback(networkObserver);
+        }catch(RuntimeException unavailable){networkManager=null;}
         connectedAccount="";
         NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= 26)
@@ -316,6 +347,8 @@ public final class RelayTunnelService extends Service {
     @Override public synchronized void onDestroy() {
         published=null;retryFinished=retryRequested;
         destroyed = true; current = controls.isPaused()?RelayMaintenance.State.PAUSED:null;connectedAccount="";nextCheckAt=0;
+        main.removeCallbacks(networkSettled);
+        if(networkManager!=null)networkManager.unregisterNetworkCallback(networkObserver);
         worker.shutdownNow(); stopForeground(true);
         super.onDestroy();
     }

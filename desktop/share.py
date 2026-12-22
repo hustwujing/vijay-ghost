@@ -141,12 +141,17 @@ class Quality:
         self.mode = "auto"
         self.good = self.bad = 0
         self.last = self.report = None
+        self.quiet = 0
+
+    def motion_sample(self, changes):
+        # Three quiet seconds before a sharp refresh. Resume motion immediately.
+        self.quiet = min(3,self.quiet+1) if changes <= 2 else 0
 
     @property
     def limits(self):
         if self.mode == "save":
             return (800, 8, 350_000)
-        if self.mode == "text":
+        if self.mode == "text" or (self.mode == "auto" and self.quiet == 3 and self.level>0):
             return ((1440, 8, 850_000), (1920, 12, 2_200_000), (1920, 16, 3_200_000))[self.level]
         return self.profiles[self.level]
 
@@ -272,6 +277,13 @@ class Screen(VideoStreamTrack):
             if focus:
                 if getattr(self, "focus", None):
                     self.focus(focus[1].decode("ascii")+":"+focus[2].decode("ascii"))
+                continue
+            tools = re.fullmatch(rb"VG-TOOLS ([1-9][0-9]{0,4})\n",header)
+            if tools:
+                length = int(tools[1])
+                if length > 32768: raise CaptureProtocolError("Invalid tools size")
+                payload = await asyncio.wait_for(self.reader.readexactly(length),3)
+                if getattr(self,"tools",None): self.tools(payload.decode("utf-8"))
                 continue
             window = re.fullmatch(rb"VG-WINDOW ((?:normal|fullscreen|maximized|slideshow|unavailable)(?::[0-9]{1,9})?|armed|fullscreenUnsupported|busy|restored|closed|minimized|unsupported|cancelled)\n", header)
             if window:
@@ -513,14 +525,17 @@ async def send_stats(pc, capture, track=None):
         rtt = remote.roundTripTime if remote else None
         if track is not None:
             quality = track.quality
-            old = quality.level
+            old = quality.limits
+            quality.motion_sample(track.updates)
             quality.observe(now, remote.timestamp if remote else None, rtt,
                             remote.fractionLost if remote else None, track.updates >= 3)
             track.updates = 0
-            if quality.level != old:
+            if quality.limits != old:
                 vpx.MAX_BITRATE = quality.limits[2]
                 if track.width:
                     track.configure(track.width, track.height)
+                    track.ready.set()
+                    if hasattr(track,"sender"): track.sender._send_keyframe()
         data = dict(kind="stats", payloadBytes=max(0, sent-previous), x=(sent-previous)*8/1000/(now-before),
                     y=-1 if rtt is None else 1000*rtt)
         previous, before = sent, now
@@ -655,6 +670,11 @@ async def main(args):
                 if channel.readyState == "open" and channel.bufferedAmount < 108192:
                     channel.send("window:" + value)
             track.window_result = window_result
+            if args.control:
+                def tools(value):
+                    if channel.readyState=="open" and channel.bufferedAmount<108192:
+                        channel.send("tools:"+value)
+                track.tools=tools
             def focus(value):
                 if channel.readyState == "open" and channel.bufferedAmount < 108192:
                     channel.send("focus:" + value)
@@ -695,6 +715,10 @@ async def main(args):
                     sender._send_keyframe()
                     track.ready.set()
             elif args.control and "\n" not in raw and "\r" not in raw:
+                if re.fullmatch(r"tools:(?:health|list|focus:[0-9a-f-]{36})",raw):
+                    if capture is not None and pc.connectionState=="connected" and capture.transport.get_write_buffer_size()<108192:
+                        capture.write((json.dumps(dict(kind="tools",value=raw[6:]))+"\n").encode())
+                    return
                 if raw in ("window:status", "window:arm", "window:armFull", "window:close",
                            "window:minimize", "window:maximize", "window:fullscreen"):
                     if capture is not None and pc.connectionState == "connected" and capture.transport.get_write_buffer_size() < 108192:

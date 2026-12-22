@@ -153,6 +153,32 @@ private final class CurtainPanel: NSPanel {
     var active: Bool { state.active }
     var status: String { state.status }
     private var coverageTask: Task<Void, Never>?
+    private var watchdog: Task<Void, Never>?
+    private var sharedDisplay: CGDirectDisplayID?
+
+    // The filter excludes only the original shade. New secondary screens can
+    // be covered synchronously while keeping the same capture and input map.
+    private func reconcileDisplays() -> Bool {
+        let next=Self.displays()
+        if next==layout {return true}
+        guard state.visible, !paused, let id=sharedDisplay,
+              let original=layout.first(where:{$0.id==id}), next.contains(original),
+              valid?()==true else {return false}
+        var replacements=[NSPanel]()
+        for screen in next where screen.id != id {
+            let panel=Self.panel()
+            panel.backgroundColor = .black
+            panel.contentView=CurtainBackdrop(frame:.zero)
+            panel.setFrame(screen.frame,display:false)
+            panel.orderFrontRegardless()
+            replacements.append(panel)
+        }
+        for previous in otherShades {previous.orderOut(nil)}
+        otherShades=replacements
+        layout=next
+        controls.orderFrontRegardless()
+        return true
+    }
 
     // Ignore changes to visibleFrame (Dock/menu bar) and enumeration order.
     struct Display: Equatable {
@@ -223,7 +249,7 @@ private final class CurtainPanel: NSPanel {
     @objc private func reset(_ notification: Notification) {
         if notification.name == NSApplication.didChangeScreenParametersNotification {
             guard active else { return }
-            if layout != Self.displays() { end("display"); return }
+            if !reconcileDisplays() { end("display"); return }
             spaceChanged(notification)
         } else {
             end("lost")
@@ -258,6 +284,9 @@ private final class CurtainPanel: NSPanel {
     func end(_ reason: String = "lost") {
         coverageTask?.cancel()
         coverageTask = nil
+        watchdog?.cancel()
+        watchdog=nil
+        sharedDisplay=nil
         layout.removeAll()
         let notify = changed
         changed = nil
@@ -292,7 +321,7 @@ private final class CurtainPanel: NSPanel {
 
     func check() {
         guard let attempt = state.token else { return }
-        guard layout == Self.displays() else { end("display"); return }
+        guard reconcileDisplays() else { end("display"); return }
         state.check(valid: valid?() == true)
         guard active else { end(); return }
         guard state.visible else { return }
@@ -329,6 +358,7 @@ private final class CurtainPanel: NSPanel {
         guard available, remote || auth.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil),
               let attempt = state.begin(eligible: valid()) else { end(); return }
         layout = Self.displays()
+        sharedDisplay=id
         failed = false
         context = remote ? nil : auth
         self.valid = valid
@@ -393,6 +423,13 @@ private final class CurtainPanel: NSPanel {
                 guard state.token == attempt else { return }
                 guard valid(), screen.frame == frame else { end(); return }
                 if coversScreens(), visibleHere(controls), state.show(attempt, excluded: excluded) {
+                    watchdog=Task { [weak self] in
+                        while !Task.isCancelled {
+                            try? await Task.sleep(for:.milliseconds(500))
+                            guard !Task.isCancelled, let self, self.state.token==attempt else {return}
+                            self.check()
+                        }
+                    }
                     changed?(remote ? "phone" : "local")
                     return
                 }

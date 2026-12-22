@@ -30,6 +30,19 @@ public class DesktopLogExporterTest {
     private final DesktopLogStore store = new DesktopLogStore(context, () -> NOW, () -> 42,
         DesktopLogStore::write, Runnable::run, (task, period) -> () -> {});
 
+    @Test public void correlatedExportOnlyAcceptsTypedMacEvents() throws Exception {
+        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+        org.json.JSONArray peer=new org.json.JSONArray()
+            .put(NOW+" CAPTURE FIRST_FRAME - -").put(NOW+" CAPTURE READY - private-title")
+            .put("secret").put(NOW+" INPUT text - -");
+        DesktopLogExporter.export(store,bytes,0,Long.MAX_VALUE,ID,peer);
+        try(ZipInputStream zip=new ZipInputStream(new ByteArrayInputStream(bytes.toByteArray()))){
+            zip.getNextEntry();zip.getNextEntry();
+            assertEquals("mac-events.txt",zip.getNextEntry().getName());
+            assertEquals("session "+ID+"\n"+NOW+" CAPTURE FIRST_FRAME - -\n",entry(zip));
+        }
+    }
+
     private String export(long from, long to, String session) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         DesktopLogExporter.export(store, output, from, to, session);

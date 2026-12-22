@@ -123,6 +123,8 @@ final class DesktopConnectionOverlay extends FrameLayout {
             + (timings == null ? "" : "\n" + timings)
             + "\n阶段  " + (stage == null ? "SELECTING" : stage.name())
             + "\n错误码  " + (code == null ? "—" : code);
+        if(getContext() instanceof RemoteDesktopActivity)
+            report+="\n\n"+((RemoteDesktopActivity)getContext()).healthReport();
         String advice = reason(probe);
         if (keepingLogin) advice = "画面与操作均使用 WebRTC。为避免切换时 Mac 自动锁屏，本次会话保留 VNC 登录连接。退出时同时关闭，Mac 可能自动锁屏。";
         if ("PREPARE_TIMEOUT".equals(code)) advice="低延迟连接等待首帧超时，仍可使用当前桌面。";
@@ -138,7 +140,7 @@ final class DesktopConnectionOverlay extends FrameLayout {
             .setPositiveButton("关闭", null);
         if (upgrade != null) builder.setNegativeButton("检查低延迟连接", (d,i)->upgrade.run());
         dialog = builder.create();
-        dialog.show();
+        com.termux.app.mobile.ui.RelayUi.sheet(dialog);
     }
 
     void close() {

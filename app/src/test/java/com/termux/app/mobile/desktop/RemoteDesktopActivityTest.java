@@ -118,6 +118,8 @@ public class RemoteDesktopActivityTest {
             this.listener = listener;
             emit(Event.CONNECTING);
         }
+        int keyboardRestores;
+        @Override public void restoreKeyboard(){keyboardRestores++;}
         @Override public void setInputEnabled(boolean enable) {
             enabled = enable;
             if (enable) enables++;
@@ -150,6 +152,16 @@ public class RemoteDesktopActivityTest {
     @Test public void machinePreferencesAreBoundedAndIsolated() {
         DesktopWebView.ToolbarPreferences a = new DesktopWebView.ToolbarPreferences(context,".a",null);
         DesktopWebView.ToolbarPreferences b = new DesktopWebView.ToolbarPreferences(context,".b",null);
+        a.saveCenter(830000,175000);
+        a.saveCenter(-1,0);
+        a.saveAcceleration(17);
+        a.saveAcceleration(21);
+        a.saveShortcuts("Cmd+C,Ctrl+C");
+        a.saveShortcuts("text with spaces");
+        assertEquals("830000,175000",a.center());
+        assertEquals("500000,500000",b.center());
+        assertEquals(17,a.acceleration());
+        assertEquals("Cmd+C,Ctrl+C",a.shortcuts());
         a.saveMachine("free,2100000,trackpad");
         a.saveMachine("original,2000000,pan");
         a.saveMachine("free,64000001,direct");
@@ -244,6 +256,23 @@ public class RemoteDesktopActivityTest {
             assertTrue(owner.get().isFinishing());
             next.resumed.accept(true);
             assertFalse(next.enabled);
+        }
+    }
+
+    @Test public void recoveryRetriesTransientDialButStopsAtTrustFailure(){
+        try(ActivityController<RemoteDesktopActivity> owner=open()){
+            Fake old=sessions.get(0);
+            old.live();
+            old.listener.connectivity(old.generation,false);
+            shadowOf(Looper.getMainLooper()).idleFor(3,TimeUnit.SECONDS);
+            shadowOf(Looper.getMainLooper()).idleFor(1,TimeUnit.SECONDS);
+            Fake retry=sessions.get(1);
+            retry.listener.onLocalFailure(retry.generation,RemoteDesktopTransport.LocalFailure.SSH_UNAVAILABLE);
+            shadowOf(Looper.getMainLooper()).idleFor(2,TimeUnit.SECONDS);
+            Fake next=sessions.get(2);
+            next.listener.onLocalFailure(next.generation,RemoteDesktopTransport.LocalFailure.HOST_KEY_REJECTED);
+            shadowOf(Looper.getMainLooper()).idleFor(30,TimeUnit.SECONDS);
+            assertEquals(3,sessions.size());
         }
     }
 
@@ -1101,6 +1130,7 @@ public class RemoteDesktopActivityTest {
     @Test public void upgradeRequiresFrameAndBothPageAcks() throws Exception {
         try (ActivityController<RemoteDesktopActivity> owner = build(RemoteDesktopActivity.intent(context,"office",true))) {
             Fake next = prepareUpgrade(owner), old = sessions.get(0);
+            owner.get().keyboardOpen=true;
             next.emit(Event.FIRST_FRAME);
             next.emit(Event.LIVE);
             assertTrue(old.enabled);
@@ -1111,7 +1141,9 @@ public class RemoteDesktopActivityTest {
             old.cleared.accept(Fake.VIEW);
             assertFalse(next.enabled);
             assertEquals(0, old.closes);
+            assertEquals(0,next.keyboardRestores);
             next.resumed.accept(true);
+            assertEquals(1,next.keyboardRestores);
             assertCorrelation(old, next, "HANDOFF");
             next.resumed.accept(true);
             assertTrue(old.parked);

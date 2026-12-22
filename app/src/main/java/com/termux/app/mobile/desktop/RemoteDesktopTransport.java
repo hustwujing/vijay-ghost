@@ -52,6 +52,7 @@ interface RemoteDesktopTransport extends AutoCloseable {
     default boolean holdLogin() { return false; }
     default boolean holdingLogin() { return false; }
     void setInputEnabled(boolean enabled);
+    default void restoreKeyboard() {}
     void clearInputState();
     /** Called after disabling native input. Null means the old page could not quiesce. */
     default void clearForHandoff(Consumer<DesktopViewport> viewport) { viewport.accept(null); }

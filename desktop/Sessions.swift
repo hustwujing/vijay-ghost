@@ -188,6 +188,14 @@ final class FrameSink: @unchecked Sendable {
             catch {stop()}
         }
     }
+    func tools(_ body:Data) {
+        guard body.count<=32768,windowSlots.wait(timeout:.now()) == .success else {return}
+        queue.async { [self] in
+            defer {windowSlots.signal()}
+            do {try file.write(contentsOf:Data("VG-TOOLS \(body.count)\n".utf8)+body)}
+            catch {stop()}
+        }
+    }
     func windowResult(_ value:String) {
         guard windowSlots.wait(timeout:.now()) == .success else {return}
         queue.async { [self] in
@@ -356,6 +364,10 @@ struct CaptureStartError: Error {
     private var pending: [UUID: Pending] = [:]
     func reportCurtain(_ state: String, _ reason: String, to peer: DesktopSession) {
         viewers[peer.id]?.sink.curtain(state, reason)
+    }
+    func tools(_ peer:DesktopSession, _ body:[String:Any]){
+        guard let payload=try? JSONSerialization.data(withJSONObject:body) else {return}
+        viewers[peer.id]?.sink.tools(payload)
     }
     func windowResult(_ peer: DesktopSession, value:String) {
         guard let sink=viewers[peer.id]?.sink else {return}

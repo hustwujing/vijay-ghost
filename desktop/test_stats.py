@@ -74,3 +74,17 @@ def test_quality():
     assert Quality().level == 1
 
 test_quality()
+
+def test_adaptive_motion():
+    q=Quality()
+    for _ in range(3): q.motion_sample(1)
+    assert q.limits[:2]==(1920,12)
+    q.motion_sample(22)
+    assert q.limits[:2]==(1024,20)
+    q.mode="save"
+    for _ in range(5): q.motion_sample(0)
+    assert q.limits[:2]==(800,8)
+    q.mode="auto"
+    q.level=0
+    assert q.limits[:2]==(640,10)
+test_adaptive_motion()

@@ -118,6 +118,8 @@ public final class ConnectionDiagnosticsActivity extends AppCompatActivity {
             .setMessage("建立一次全新的临时 Relay 连接，验证当前保存的凭据和动态口令。不会复用或关闭已有终端，也不会删除已保存密码。")
             .setNegativeButton("取消",null).setPositiveButton("开始验证",(d,w)->verifyLogin()).show());
         verify.setTag("verify_saved");
+        add(body,"桌面客户端版本",()->com.termux.app.mobile.desktop.DesktopInsights.versions(this));
+        add(body,"桌面接收流量 · 近 30 天",()->com.termux.app.mobile.desktop.DesktopInsights.history(this));
         add(body,"后台运行设置",()->startActivity(new Intent(this,BackgroundSettingsActivity.class)));
         add(reportCard,"复制脱敏诊断",()->{
             if(report.isEmpty()){Toast.makeText(this,"诊断尚未完成，请稍后复制",Toast.LENGTH_SHORT).show();runDiagnosis();return;}

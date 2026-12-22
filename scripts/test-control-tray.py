@@ -93,6 +93,13 @@ with sync_playwright() as pw:
         client.send('Input.dispatchTouchEvent',{'type':'touch'+kind,'touchPoints':points})
     assert page.locator('#padLeft,#padRight,#padMouse').count()==0
     pad=center('#trackpad',2)
+    fingers=[dict(pad,id=i,x=pad['x']+i*20) for i in range(3)]
+    touch('Start',fingers)
+    touch('Move',[dict(pt,x=pt['x']+60) for pt in fingers])
+    touch('End',[])
+    page.wait_for_timeout(280)
+    assert page.evaluate("sent.filter(s=>s.startsWith('{')).map(s=>JSON.parse(s).value)")==['Cmd+Tab'],page.evaluate('sent')
+    page.evaluate("sent.length=0")
     touch('Start',[pad])
     page.wait_for_timeout(550)
     pad['x']+=28

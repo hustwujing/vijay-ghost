@@ -64,6 +64,7 @@ function startMeter(){
   function sample(){
     const now=performance.now(),dt=now-before;
     if(!paused&&!ended&&!document.hidden){
+      window.DesktopPreferences?.received?.(receivedBytes);
       meter.update({size:rfb._fbWidth+'×'+rfb._fbHeight,
         fps:dt>=500?(painted-frames)*1000/dt:undefined,
         rate:dt>=500?(receivedBytes-bytes)*8/dt:undefined,traffic:receivedBytes,
