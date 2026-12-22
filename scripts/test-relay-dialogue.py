@@ -40,6 +40,22 @@ if '-tt' in sys.argv:
         time.sleep(3); sys.exit(0)
     if mode == 'success':
         print('\\x1b[32mtester@dev-01\\x1b[0m:~$ ',end='',flush=True)
+    elif mode == 'wrapped':
+        print('\\x1b[?2004h(env) root\\x1b[0m@\\x1b[01;32mdev-\\r\\n01\\x1b[0m:~ # ',end='',flush=True)
+    elif mode == 'split':
+        print('root@de',end='',flush=True)
+        time.sleep(.15)
+        print('\\x1b[34mv-01\\x1b[0m:~\\x1b[0m# ',end='',flush=True)
+    elif mode == 'multiline':
+        print('(base) root@dev-01:~\\r\\n\\x1b[32m#\\x1b[0m ',end='',flush=True)
+    elif mode == 'fqdn':
+        print('tester@dev-01.corp:~\\x1b[32m$\\x1b[0m ',end='',flush=True)
+    elif mode == 'custom-shell':
+        print('Last login: today\\r\\n\\x1b[?2004hcustom > ',end='',flush=True)
+    elif mode == 'need-user': print('选择账号:',flush=True)
+    elif mode == 'no-access': print('Permission denied',flush=True)
+    elif mode == 'refused': print('Connection refused',flush=True)
+    elif mode == 'closed': sys.exit(255)
     elif mode == 'wrong-host':
         print('tester@dev-012:~$ ',end='',flush=True)
     elif mode == 'short-host':
@@ -170,8 +186,9 @@ class RelayDialogueTest(unittest.TestCase):
             if process.poll() is None: process.kill(); process.communicate()
 
     def test_manual_probe_only_confirms_matching_target_and_does_not_type(self):
-        for mode,expected in [('success',0),('short-host',0),('wrong-host',72),('banner',72),
-                              ('returned-menu',71),('early-eof',69),('silent',69)]:
+        for mode,expected in [('success',0),('wrapped',0),('split',0),('multiline',0),('short-host',0),('wrong-host',72),('banner',72),
+                              ('returned-menu',71),('early-eof',69),('silent',69),('fqdn',0),('custom-shell',77),
+                              ('need-user',74),('no-access',73),('refused',75),('closed',76)]:
             result=subprocess.run(['expect',str(BIN/'bastion-session.exp'),'/dev/null','dev-01','1','probe'],
                 stdout=subprocess.PIPE,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL,
                 env=dict(self.env,TEST_MODE=mode),timeout=6)
@@ -184,7 +201,7 @@ class RelayDialogueTest(unittest.TestCase):
         self.bastion_session('success', 0, b'USER_INPUT=echo hello')
 
     def test_bastion_requires_target_prompt_not_a_banner_or_other_host(self):
-        for mode in ('wrong-host','banner','short-host'):
+        for mode in ('wrong-host','banner','short-host','wrapped','split','multiline'):
             self.bastion_session(mode,0,b'USER_INPUT=echo hello')
 
     def test_bastion_reports_return_to_relay_menu(self):
@@ -212,7 +229,7 @@ class RelayDialogueTest(unittest.TestCase):
                 if process.poll() is not None: break
             self.assertIn(expected_output, output)
             self.assertEqual(expected_code, process.wait(timeout=3), output)
-            self.assertEqual(mode in ('success','short-host'), marker.exists(), output)
+            self.assertEqual(mode in ('success','short-host','wrapped','split','multiline'), marker.exists(), output)
             if marker.exists():
                 self.assertEqual(b'',marker.read_bytes())
                 marker.unlink()

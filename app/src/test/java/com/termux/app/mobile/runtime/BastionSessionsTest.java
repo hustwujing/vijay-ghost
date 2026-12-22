@@ -11,6 +11,14 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=28)
 public class BastionSessionsTest {
+    @Test public void renderedPromptWorksAcrossWrappedRowsAndRejectsAmbiguousOutput(){
+        assertTrue(BastionPrompt.matches("(env) (base) root@dev-\n01:~ # ","dev-01"));
+        assertTrue(BastionPrompt.matches("[alice@DEV-01.example.org ~]$ ","dev-01"));
+        assertFalse(BastionPrompt.matches("user@relay -> s dev-01","dev-01"));
+        assertFalse(BastionPrompt.matches("alice@dev-012:~ #","dev-01"));
+        assertFalse(BastionPrompt.matches("host:dev-01\n$","dev-01"));
+    }
+
     @Test public void targetPromptAndLiveSessionAreBothRequired(){
         BastionSessions.Attempt attempt=new BastionSessions.Attempt();
         assertEquals(CONNECTING,attempt.update(false,true,0));

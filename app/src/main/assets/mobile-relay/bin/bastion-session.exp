@@ -15,6 +15,7 @@ if {$probe} {
     spawn -noecho ssh -F $config -o BatchMode=yes -o ConnectTimeout=15 -tt relay
 }
 set remote_pty $spawn_out(slave,name)
+if {$probe} {catch {stty rows 24 columns 120 < $remote_pty}}
 # Observe both the welcome banner and the actual menu prompt before issuing the jump.
 expect {
     -re {欢迎使用.*堡垒机平台} { }
@@ -29,18 +30,51 @@ expect {
     eof { send_user "\nRelay 菜单未就绪。\n"; exit 69 }
     timeout { catch {close}; send_user "\n等待 Relay 输入提示符超时。\n"; exit 69 }
 }
-    set host [string map {. {\.}} $machine]
-    set color {(?:\x1b\[[0-9;]*m)*}
-    set prompt [format {[^\r\n @:]{1,64}%s@%s%s%s(?:[: ]|\])[^\r\n]{0,160}[#$%%]([ \t]|$)} $color $color $host $color]
+# Keep just a bounded, transient copy of the initial output, never user input.
+# A terminal can split the prompt across packets, ANSI runs and physical lines.
+set pending ""
+set host [string map {. {\.}} $machine]
+set prompt [format {(?i)[a-z0-9_.-]+@%s(?:\.[a-z0-9_-]+)*(?:[: ]|\])[^\n]{0,180}[#$%%❯➜]([ \t]|$)} $host]
+set hostPrompt [format {(?i)(?:^|[^a-z0-9_.-])%s(?:\.[a-z0-9_-]+)*(?:[: ]|\])[^\n]{0,120}[#$%%❯➜]([ \t]|$)} $host]
+proc classify {chunk} {
+    global pending relay_prompt prompt hostPrompt
+    append pending $chunk
+    set pending [string range $pending end-4095 end]
+    if {[string first $relay_prompt $pending]>=0} {return 71}
+    set clean [regsub -all {\x1b\[[0-?]*[ -/]*[@-~]} $pending ""]
+    set clean [regsub -all {\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)} $clean ""]
+    if {[regexp -nocase {permission denied|access denied|无权限|没有权限|未授权|无访问权限} $clean]} {return 73}
+    if {[regexp -nocase {password:|verification code:|select account|选择账号|选择用户|请输入密码|请输入验证码} $clean]} {return 74}
+    if {[regexp -nocase {connection timed out|connection refused|no route to host|连接超时|拒绝连接} $clean]} {return 75}
+    if {[regexp -nocase {no matching host|机器不存在|未找到主机} $clean]} {return 71}
+    set lines [split [string map {"\r" ""} $clean] "\n"]
+    set previous ""
+    foreach line $lines {
+        set joined "$previous$line"
+        if {[regexp $prompt $line] || [regexp $prompt $joined]} {return 0}
+        if {[string first "\x1b\[?2004h" $pending]>=0 && [regexp $hostPrompt $joined]} {return 0}
+        set previous $line
+    }
+    if {[regexp -nocase {(last login:|上次登录|最后登录)[^\r\n]*[\r\n]+[^\r\n]{0,200}\x1b\[\?2004h} $pending]} {return 77}
+    return 72
+}
 if {$probe} {
     set code 72
+    set render [expr {[lindex $argv 4] eq "render"}]
+    set timeout [expr {min(9,$timeout)}]
     expect {
-        -exact $relay_prompt {set code 71}
-        -re $prompt {set code 0}
-        timeout {set code 72}
-        eof {set code 72}
+        -re {.+} {
+            # Only the new channel, after the menu jump. The optional Android
+            # renderer consumes this pipe in memory and never echoes it to logs.
+            if {$render} {puts -nonewline stdout $expect_out(0,string); flush stdout}
+            set code [classify $expect_out(0,string)]
+            if {$code==72 || $code==77} {exp_continue -continue_timer}
+        }
+        timeout {
+            if {$code==72 && $pending eq ""} {set code 78}
+        }
+        eof {set code 76}
     }
-    # Close just the mux channel. Do not issue any command on the target.
     catch {close}
     exit $code
 }
@@ -67,11 +101,15 @@ if {[regexp {^[a-f0-9]{32}$} $token] && [info exists env(TMPDIR)]} {
     set resume 0
     set until [expr {[clock seconds]+45}]
     interact {
-        -o -ex $relay_prompt {returned}
-        -nobuffer -re $prompt {
-            if {[clock seconds] <= $until} {catch {close [open $marker {WRONLY CREAT EXCL} 0600]}}
-            set resume 1
-            return
+        -o -nobuffer -re {.+} {
+            set code [classify $interact_out(0,string)]
+            if {$code==71} {returned}
+            if {$code==0 || [clock seconds]>$until} {
+                if {$code==0 && [clock seconds]<=$until} {catch {close [open $marker {WRONLY CREAT EXCL} 0600]}}
+                set pending ""
+                set resume 1
+                return
+            }
         }
         timeout 45 {set resume 1; return}
     }

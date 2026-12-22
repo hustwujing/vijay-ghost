@@ -107,7 +107,9 @@ public final class MachineStatusMonitor {
             else if(check.result!=null){
                 title=check.result.label;
                 color=check.result==BastionProbe.Result.REACHABLE?R.color.mr_green:
-                    check.result==BastionProbe.Result.MENU?R.color.mr_orange:R.color.mr_secondary;
+                    check.result==BastionProbe.Result.UNREACHABLE?R.color.mr_danger:
+                    check.result==BastionProbe.Result.MENU||check.result==BastionProbe.Result.DENIED||
+                    check.result==BastionProbe.Result.INTERACTIVE?R.color.mr_orange:R.color.mr_secondary;
             }else if(state==BastionSessions.State.FAILED){title="连接失败";color=R.color.mr_danger;}
             else {title="状态未知";color=R.color.mr_secondary;}
             long last=BastionSessions.lastConnected(label.getContext(),identity);

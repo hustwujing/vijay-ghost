@@ -14,7 +14,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 28)
+@Config(sdk = {24,28,33})
 public class MobileRelayTerminalTest {
     @Test public void externalHomeAliasCannotSupplyConnectionCommands() {
         Intent external = new Intent().setClassName(RuntimeEnvironment.getApplication().getPackageName(), "com.termux.HomeActivity")

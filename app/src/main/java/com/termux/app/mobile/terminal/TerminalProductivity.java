@@ -61,10 +61,14 @@ public final class TerminalProductivity {
         dialog.show();
     }
 
-    static final Pattern PARAM=Pattern.compile("\\{\\{([\\p{L}0-9_.-]{1,30})}}");
+    // Android ICU requires both closing braces to be escaped. Keep template
+    // handling out of terminal startup even on devices with a different regex engine.
+    static Matcher parameters(String value){
+        return Pattern.compile(Pattern.quote("{{")+"([\\p{L}0-9_.-]{1,30})"+Pattern.quote("}}")).matcher(value);
+    }
     private void fill(TerminalSession session,String value){
         if(session==null||activity.getCurrentSession()!=session||!session.isRunning()||session.getEmulator()==null)return;
-        Matcher m=PARAM.matcher(value);
+        Matcher m=parameters(value);
         Map<String,EditText> fields=new LinkedHashMap<>();
         LinearLayout form=new LinearLayout(activity);form.setOrientation(LinearLayout.VERTICAL);
         while(m.find()){
@@ -77,7 +81,7 @@ public final class TerminalProductivity {
         AlertDialog dialog=new AlertDialog.Builder(activity).setTitle("填写参数").setMessage(value)
             .setView(scroll).setNegativeButton("取消",null).setPositiveButton("仅填入",null).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            Matcher slots=PARAM.matcher(value);
+            Matcher slots=parameters(value);
             StringBuffer out=new StringBuffer();
             while(slots.find()){
                 EditText input=fields.get(slots.group(1));

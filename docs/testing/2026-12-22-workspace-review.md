@@ -39,3 +39,9 @@
 ## 自动化检查
 
 Android 本地测试覆盖布局、权限、机器隔离、命令和临时 SFTP 目录操作。浏览器脚本 desktop/test_workspace_browser.py 检查视口、快捷键、预览生命周期和旋转。desktop/test_pacing.py 使用合成帧比较中心与外围像素。联机验收还需观察真实窗口、外接屏、华为桌面及 Android 文件提供方表现。
+
+## Android 终端兼容性回归
+
+- 命令模板的成对分隔符使用字面匹配。连接入口不依赖模板正则初始化。运行 scripts/test-terminal-android.sh 可用已授权的 adb 设备或模拟器检查 Android ICU 的实际解析结果，机器上需要 JDK、d8 和 adb。
+- MobileRelayTerminalTest 覆盖 API 24、28 和 33 的框架模拟。脚本测试覆盖分段 ANSI、折行、相似主机名、交互提示、临时通道结束等情况。
+- 真机先点堡垒机卡片状态，检查手动检测结果。然后点「连接终端」，返回首页确认显示「已连接」并记录首次成功时间。临时检测不能刷新该时间。保持原会话时点按状态不应额外打开 SSH。

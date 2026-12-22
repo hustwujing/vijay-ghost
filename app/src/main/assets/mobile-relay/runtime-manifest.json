@@ -68,7 +68,7 @@
     },
     {
       "path": "bin/bastion-session.exp",
-      "sha256": "3d668299b9e5f1e76f1c5311be7e5d78f43622dee67a5c1e60d23541945caf1a",
+      "sha256": "c89f59cabd790ff37fbf5c946ab74ad1902a4a2446cc04328b539e0deeea9792",
       "executable": false
     }
   ]

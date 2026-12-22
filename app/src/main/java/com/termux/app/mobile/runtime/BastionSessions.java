@@ -51,7 +51,7 @@ public final class BastionSessions {
 
         State read() {
             if (state == State.CONNECTED && !live()) return State.UNKNOWN;
-            if (state == State.CONNECTING && SystemClock.elapsedRealtime()-started >= 90000) return State.UNKNOWN;
+            if (state == State.CONNECTING && SystemClock.elapsedRealtime()-started >= 15000) return State.UNKNOWN;
             return state;
         }
 
@@ -89,6 +89,21 @@ public final class BastionSessions {
         current.put(identity,attempt);
         SharedPreferences prefs=history(context);
         String historyKey=key(identity);
+        String[] parts=identity.split("[|]",-1);
+        if(parts.length==5 && "BASTION".equals(parts[2])){
+            android.os.Handler ui=new android.os.Handler(android.os.Looper.getMainLooper());
+            ui.postDelayed(new Runnable(){
+                public void run(){
+                    if(current.get(identity)!=attempt || !terminal.isRunning() ||
+                       attempt.state!=State.CONNECTING || SystemClock.elapsedRealtime()-attempt.started>15000)return;
+                    if(BastionPrompt.visible(terminal.getEmulator(),parts[3])){
+                        attempt.state=State.CONNECTED;
+                        prefs.edit().putLong(historyKey,System.currentTimeMillis()).apply();
+                        android.util.Log.i("VG-Bastion","target_prompt=confirmed");
+                    }else ui.postDelayed(this,400);
+                }
+            },350);
+        }
         watcher.execute(new Runnable(){
             @Override public void run(){
                 boolean running=terminal.isRunning();
@@ -101,7 +116,7 @@ public final class BastionSessions {
                 State result=attempt.update(confirmed,running,running?0:terminal.getExitStatus());
                 if(!running){
                     if(result==State.UNKNOWN)current.remove(identity,attempt);
-                }else if(!confirmed && current.get(identity)==attempt &&
+                }else if(!confirmed && result!=State.CONNECTED && current.get(identity)==attempt &&
                         SystemClock.elapsedRealtime()-attempt.started<120000){
                     watcher.schedule(this,1,TimeUnit.SECONDS);
                 }
