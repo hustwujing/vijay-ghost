@@ -1291,6 +1291,31 @@ public class RemoteDesktopActivityTest {
         }
     }
 
+    @Test public void spentFallbackAllowsManualProbeButNeverAutoLoops() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner = build(RemoteDesktopActivity.intent(context,"office",true))) {
+            RemoteDesktopActivity activity = owner.get();
+            activity.probe = (target, control) -> ProbeResult.READY;
+            owner.setup();
+            awaitSelection(activity);
+            fail(sessions.get(0), Failure.ICE_DIRECT_FAILED);
+            Fake vnc = sessions.get(1);
+            vnc.live();
+            java.util.concurrent.atomic.AtomicInteger probes = new java.util.concurrent.atomic.AtomicInteger();
+            activity.probe = (target, control) -> { probes.incrementAndGet(); return ProbeResult.TIMEOUT; };
+            vnc.listener.onDetails(vnc.generation);
+            AlertDialog details = ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(details.getButton(AlertDialog.BUTTON_NEGATIVE).isShown());
+            details.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+            awaitSelection(activity);
+            shadowOf(Looper.getMainLooper()).idleFor(35, TimeUnit.SECONDS);
+            awaitSelection(activity);
+            assertEquals(1, probes.get());
+            assertTrue(vnc.enabled);
+            assertEquals(0, vnc.closes);
+            assertEquals(2, sessions.size());
+        }
+    }
+
     @Test public void mediaDisconnectAfterAuthenticationKeepsVncAndExplainsStage() throws Exception {
         try (ActivityController<RemoteDesktopActivity> owner = build(RemoteDesktopActivity.intent(context,"office",true))) {
             Fake next = prepareUpgrade(owner), vnc = sessions.get(0);

@@ -157,7 +157,7 @@ final class DesktopConnectionOverlay extends FrameLayout {
         if ("DEVICE_PROOF_REJECTED".equals(code)) advice="设备验证未完成，请检查设备授权和连接记录。";
         if (route == Route.VNC && stage == Event.LIVE &&
                 (probe == ProbeResult.UNAVAILABLE || probe == ProbeResult.TIMEOUT))
-            advice += "\n当前桌面仍可使用，稍后将自动重新检查低延迟连接。";
+            advice += upgrade == null ? "\n当前桌面仍可使用。" : "\n当前桌面仍可使用，可点「检查低延迟连接」重试。";
         if (route == Route.VNC) advice += "\n兼容连接无法确认隐私遮罩，现场可能看到桌面。";
         AlertDialog.Builder builder = new RelaySheet(getContext()).setTitle("连接详情")
             .setMessage(diagnosticText(advice, report))

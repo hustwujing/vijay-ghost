@@ -280,7 +280,7 @@ public final class RemoteDesktopActivity extends Activity {
         else if(sshFailed)
             suggestion="未能连接 Mac。请核对主机地址、VPN 和远程登录，再从终端检查 SSH 连接。";
         else if(live && route==Route.VNC && (probeResult==ProbeResult.TIMEOUT||probeResult==ProbeResult.UNAVAILABLE))
-            suggestion="兼容画面可用。请检查公司 VPN，解锁 Mac 后客户端会重新预检。";
+            suggestion="兼容画面可用。请检查手机与 Mac 的网络连接。";
         else if(route==Route.WEBRTC && stage==Event.LIVE && relay!=null && !relay.running()
                 && relay.state!=com.termux.app.mobile.runtime.RelayMaintenance.State.CONNECTED)
             suggestion="当前桌面可用。其他设备访问手机前，请在连接与诊断中修复回连。";
@@ -650,13 +650,14 @@ public final class RemoteDesktopActivity extends Activity {
 
     private boolean upgradeAllowed() {
         return resumed && !isFinishing() && !isDestroyed() && route == Route.VNC
-            && current != null && current.live && !current.disconnected && !current.stopped && !planner.spent()
+            && current != null && current.live && !current.disconnected && !current.stopped
             && upgrade == null
             && !getIntent().hasExtra("transport") && !getIntent().getBooleanExtra("updateCredential", false);
     }
 
     private boolean canPoll() {
-        return upgradeAllowed() && now() < recovery.deadline &&
+        // After fallback, allow an explicit check without starting a VNC/WebRTC retry loop.
+        return !planner.spent() && upgradeAllowed() && now() < recovery.deadline &&
             (retryPreparation || probeResult == ProbeResult.LOCKED || probeResult == ProbeResult.LOGIN_WINDOW
             || probeResult == ProbeResult.TIMEOUT || probeResult == ProbeResult.UNAVAILABLE);
     }
@@ -747,7 +748,7 @@ public final class RemoteDesktopActivity extends Activity {
             failed(paused ? "INPUT_TRANSFER_TIMEOUT" : "PREPARE_" + preparing.name() + "_TIMEOUT",
                 paused ? "输入交接超时" : "低延迟连接准备超时 · " + preparing.label, DesktopLogEvent.Outcome.TIMEOUT);
             // Do not retry an authentication timeout or input handoff on a timer.
-            if (retry && upgradeAllowed()) {
+            if (retry && !planner.spent() && upgradeAllowed()) {
                 preparationRetryUsed = true;
                 retryPreparation = true;
                 schedulePoll();
