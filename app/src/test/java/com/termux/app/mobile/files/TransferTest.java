@@ -129,6 +129,34 @@ public class TransferTest {
         assertFalse(q.result(j).exists());
     }
 
+    @Test public void shareChooserOnlyGrantsReadAccessToSelectedCopy() throws Exception {
+        try (org.robolectric.android.controller.ActivityController<android.app.Activity> host =
+                 Robolectric.buildActivity(android.app.Activity.class).setup()) {
+            android.app.Activity owner=host.get();
+            File folder=new File(owner.getFilesDir(),"received/"+UUID.randomUUID());
+            assertTrue(folder.mkdirs());
+            File selected=new File(folder,"selected.txt");
+            byte[] payload={11,22,33};
+            Files.write(selected.toPath(),payload);
+            FilePreview.share(owner,selected);
+            Intent chooser=Shadows.shadowOf(owner).getNextStartedActivity();
+            assertEquals(Intent.ACTION_CHOOSER,chooser.getAction());
+            Intent send=chooser.getParcelableExtra(Intent.EXTRA_INTENT);
+            assertEquals(Intent.ACTION_SEND,send.getAction());
+            Uri uri=send.getParcelableExtra(Intent.EXTRA_STREAM);
+            assertEquals("content",uri.getScheme());
+            assertEquals(owner.getPackageName()+".received",uri.getAuthority());
+            for(Intent intent:new Intent[]{chooser,send}){
+                assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION,intent.getFlags());
+                assertEquals(1,intent.getClipData().getItemCount());
+                assertEquals(uri,intent.getClipData().getItemAt(0).getUri());
+            }
+            try (InputStream in=owner.getContentResolver().openInputStream(uri)) {
+                assertArrayEquals(payload,in.readAllBytes());
+            }
+        }
+    }
+
     @Test
     public void readOnlyInstaller() {
         Intent i = RemoteFilesActivity.view(Uri.parse("content://example/build.apk"), true);
