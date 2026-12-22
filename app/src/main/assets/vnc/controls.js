@@ -261,6 +261,7 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
     let previous=start;
     function step(now){
       if(!velocity||document.hidden||!enabled()||now-start>390||fingers.size)return stopGlide();
+      if(now<=previous){glide=requestAnimationFrame(step);return}
       const multiplier=Math.min(24,now-previous)*Math.exp(-(now-start)/115);
       previous=now;
       const dx=Math.round(velocity.x*multiplier),dy=Math.round(velocity.y*multiplier);
@@ -375,8 +376,12 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
     clearTimeout(timer);
     if(state==='zoom'||state==='pan')changed();
     if(state==='drag')emit('up');
-    else if(state==='scroll')coast();
-    else if(state==='pair'&&timer){state='ignore';return}
+    else if(state==='scroll'||state==='scrollEnding'){
+      // WebView may render a frame between the two releases. Wait for the
+      // last finger so that frame cannot cancel inertia while one is held.
+      if(fingers.size){state='scrollEnding';return}
+      coast();
+    }else if(state==='pair'&&timer){state='ignore';return}
     else if(navigating()){
       if(control&&mode==='trackpad'&&state==='tap'&&performance.now()-started<500){
         clearTimeout(hintTimer);hint.hidden=false;
@@ -443,7 +448,7 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
         swipe=Array.from(fingers.values());state='swipe';return;
       }
       if(fingers.size>2||state==='drag'){reset();return}
-      if(!state||fingers.size===1||state==='tap'||state==='move'||state==='pan'||state==='outside'||e.changedTouches.length===2)begin();
+      if(!state||fingers.size===1||state==='tap'||state==='move'||state==='pan'||state==='outside'||state==='scrollEnding'||e.changedTouches.length===2)begin();
     }else if(state==='swipe'&&swipe){
       const points=Array.from(fingers.values());
       const delta=points.map((p,i)=>p.x-swipe[i].x);

@@ -110,6 +110,43 @@ with sync_playwright() as pw:
     page.wait_for_timeout(490)
     events=page.evaluate('kinds()')
     assert len(events)>=3 and set(events)=={'scroll'},events
+    # A frame between pointer releases must not cancel the entire glide.
+    result=page.evaluate("""()=>{
+        const target=document.querySelector('#trackpad'), r=target.getBoundingClientRect();
+        const pt=(identifier,y)=>new Touch({identifier,target,clientX:r.x+identifier*30,clientY:r.y+y});
+        const dispatch=(type,touches,changedTouches)=>target.dispatchEvent(
+            new TouchEvent('touch'+type,{touches,changedTouches,bubbles:true,cancelable:true}));
+        const raf=window.requestAnimationFrame, cancel=window.cancelAnimationFrame;
+        const frames=new Map();
+        let id=0;
+        window.requestAnimationFrame=cb=>{frames.set(++id,cb);return id};
+        window.cancelAnimationFrame=key=>frames.delete(key);
+        function tick(offset){
+            const callbacks=[...frames.values()];frames.clear();
+            callbacks.forEach(cb=>cb(performance.now()+offset));
+        }
+        try{
+            sent.length=0;
+            let pair=[pt(1,130),pt(2,130)];
+            dispatch('start',pair,pair);
+            for(const y of [110,90,70,50]){
+                pair=[pt(1,y),pt(2,y)];
+                dispatch('move',pair,pair);
+            }
+            dispatch('end',[pair[1]],[pair[0]]);
+            const moving=kinds().length;
+            tick(16);
+            const held=kinds().length;
+            dispatch('end',[],[pair[1]]);
+            tick(32);
+            const released=kinds().length;
+            dispatch('start',[pair[0]],[pair[0]]);
+            tick(48);
+            dispatch('cancel',[],[pair[0]]);
+            return [moving,held,released,kinds().length];
+        }finally{window.requestAnimationFrame=raf;window.cancelAnimationFrame=cancel}
+    }""")
+    assert result==[4,4,5,5],result
     page.evaluate("sent.length=0")
     touch('Start',pair)
     touch('End',[])
