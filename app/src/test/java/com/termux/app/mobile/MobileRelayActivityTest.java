@@ -25,6 +25,18 @@ import org.robolectric.shadows.ShadowAlertDialog;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 28, shadows = MobileRelayActivityTest.ReadyRuntime.class)
 public class MobileRelayActivityTest {
+    @Test public void launchingFromHomeDoesNotClearAnActiveDesktop() throws Exception {
+        android.content.Context app=RuntimeEnvironment.getApplication();
+        android.content.pm.ActivityInfo home=app.getPackageManager().getActivityInfo(
+            new android.content.ComponentName(app,MobileRelayActivity.class),0);
+        Assert.assertEquals(android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP,home.launchMode);
+        Intent icon=Intent.makeMainActivity(new android.content.ComponentName(app,MobileRelayActivity.class));
+        Assert.assertFalse(MobileRelayActivity.duplicateLauncher(true,icon));
+        Assert.assertTrue(MobileRelayActivity.duplicateLauncher(false,icon));
+        Assert.assertFalse(MobileRelayActivity.duplicateLauncher(false,new Intent(Intent.ACTION_MAIN)));
+        Assert.assertFalse(MobileRelayActivity.duplicateLauncher(false,new Intent(MobileRelayActivity.ACTION_ENROLLMENT_FINISHED)));
+    }
+
     @Test public void desktopPreferencesStayOnOneMachine() {
         android.content.Context c=RuntimeEnvironment.getApplication();
         ConnectionShortcutRepository repo=new ConnectionShortcutRepository(c);

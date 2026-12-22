@@ -335,7 +335,10 @@ public final class RelayTunnelService extends Service {
     }
 
     private Notification notification(String message) {
-        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MobileRelayActivity.class),
+        // Resume the current screen just like the launcher, including a live desktop.
+        Intent launch = Intent.makeMainActivity(new android.content.ComponentName(this, MobileRelayActivity.class))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+        PendingIntent open = PendingIntent.getActivity(this, 0, launch,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
         return builder.setSmallIcon(R.drawable.ic_service_notification).setContentTitle("vijay ghost · 手机回连")

@@ -92,7 +92,9 @@ final class HomeTools {
         String previous=home.getString(key,"");
         String token=previous.endsWith("|"+identity(m))&&previous.indexOf('|')==36?
             previous.substring(0,36):UUID.randomUUID().toString();
-        Intent intent=new Intent(host,MobileRelayActivity.class).setAction(PIN).putExtra("pinToken",token);
+        Intent intent=new Intent(host,MobileRelayActivity.class).setAction(PIN)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra("pinToken",token);
         ShortcutInfo info=new ShortcutInfo.Builder(host,"vg-"+m.getId()+"-"+mode).setShortLabel(m.getName()+" · "+label)
             .setIcon(Icon.createWithResource(host,R.mipmap.ic_launcher)).setIntent(intent).build();
         try{

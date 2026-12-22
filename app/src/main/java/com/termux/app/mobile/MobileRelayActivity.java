@@ -75,6 +75,11 @@ public final class MobileRelayActivity extends AppCompatActivity {
     }
     public static final String ACTION_ENROLLMENT_FINISHED = "com.vghost.ENROLLMENT_FINISHED";
 
+    static boolean duplicateLauncher(boolean root, Intent intent) {
+        return !root && intent != null && Intent.ACTION_MAIN.equals(intent.getAction())
+            && intent.hasCategory(Intent.CATEGORY_LAUNCHER);
+    }
+
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
@@ -144,6 +149,12 @@ public final class MobileRelayActivity extends AppCompatActivity {
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // A launcher intent can create a second home above an active desktop
+        // when the task originally came from another entry point.
+        if (savedInstanceState == null && duplicateLauncher(isTaskRoot(), getIntent())) {
+            finish();
+            return;
+        }
         connectionOperation = (ConnectionOperation) getLastCustomNonConfigurationInstance();
         boolean fresh = connectionOperation == null;
         if (fresh) connectionOperation = new ConnectionOperation();
@@ -264,7 +275,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
         machines.close();
         cancelEdit();
         editGate.close();
-        if (!isChangingConfigurations()) connectionOperation.abandon();
+        if (connectionOperation != null && !isChangingConfigurations()) connectionOperation.abandon();
         super.onDestroy();
     }
 

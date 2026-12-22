@@ -74,7 +74,7 @@
             android:name=".app.mobile.MobileRelayActivity"
             android:exported="true"
             android:label="@string/mobile_relay_title"
-            android:launchMode="singleTask"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.MobileRelay">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
