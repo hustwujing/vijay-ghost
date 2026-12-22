@@ -331,6 +331,67 @@ public class RemoteDesktopActivityTest {
         }
     }
 
+    @Test public void vncTunnelClosedDuringBackgroundNetworkChangeResumesWithInputGated() {
+        try (ActivityController<RemoteDesktopActivity> owner =
+                 build(RemoteDesktopActivity.intent(context,"office",true,Route.VNC)).setup()) {
+            Fake old = sessions.get(0);
+            old.live();
+            owner.pause();
+            ReflectionHelpers.setField(owner.get(), "network",
+                ReflectionHelpers.callConstructor(android.net.Network.class,
+                    ReflectionHelpers.ClassParameter.from(int.class, 65001)));
+            old.listener.onLocalFailure(old.generation, RemoteDesktopTransport.LocalFailure.CLOSED);
+            shadowOf(Looper.getMainLooper()).idleFor(4, TimeUnit.SECONDS);
+            assertEquals(1, sessions.size());
+            owner.resume();
+            shadowOf(Looper.getMainLooper()).idleFor(2, TimeUnit.SECONDS);
+            assertEquals(2, sessions.size());
+            Fake next = sessions.get(1);
+            assertEquals(Route.VNC, next.route);
+            assertFalse(next.enabled);
+            next.live();
+            assertFalse(next.enabled);
+            next.resumed.accept(true);
+            assertTrue(next.enabled);
+        }
+    }
+
+    @Test public void vncCloseWithoutNetworkChangeRemainsStopped() {
+        try (ActivityController<RemoteDesktopActivity> owner =
+                 build(RemoteDesktopActivity.intent(context,"office",true,Route.VNC)).setup()) {
+            Fake old = sessions.get(0);
+            old.live();
+            owner.pause();
+            old.listener.onLocalFailure(old.generation, RemoteDesktopTransport.LocalFailure.CLOSED);
+            owner.resume();
+            shadowOf(Looper.getMainLooper()).idleFor(10, TimeUnit.SECONDS);
+            assertEquals(1, sessions.size());
+            assertFalse(old.enabled);
+        }
+    }
+
+    @Test public void vncNetworkLossJustAfterEofRecoversOnlyWithinGrace() {
+        for (long delay : new long[]{250, DesktopReconnect.GRACE + 100}) {
+            sessions.clear();
+            try (ActivityController<RemoteDesktopActivity> owner =
+                     build(RemoteDesktopActivity.intent(context,"office",true,Route.VNC)).setup()) {
+                Fake old = sessions.get(0);
+                old.live();
+                owner.pause();
+                old.listener.onLocalFailure(old.generation, RemoteDesktopTransport.LocalFailure.CLOSED);
+                shadowOf(Looper.getMainLooper()).idleFor(delay, TimeUnit.MILLISECONDS);
+                ReflectionHelpers.setField(owner.get(), "network",
+                    ReflectionHelpers.callConstructor(android.net.Network.class,
+                        ReflectionHelpers.ClassParameter.from(int.class, 65002)));
+                owner.resume();
+                shadowOf(Looper.getMainLooper()).idleFor(2, TimeUnit.SECONDS);
+                assertEquals(delay < DesktopReconnect.GRACE ? 2 : 1, sessions.size());
+                assertFalse(old.enabled);
+                assertEquals(1, old.closes);
+            }
+        }
+    }
+
     @Test public void reconnectSuspendsUntilForeground() {
         try (ActivityController<RemoteDesktopActivity> owner = open()) {
             Fake old = sessions.get(0);

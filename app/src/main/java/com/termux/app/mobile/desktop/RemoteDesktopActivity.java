@@ -175,6 +175,11 @@ public final class RemoteDesktopActivity extends Activity {
         if (!resumed || java.util.Objects.equals(network, next)) return;
         Network before = network;
         network = next;
+        if (before != null && current != null && current.stopped
+                && current.closedNetworkDeadline > now()) {
+            recoverClosedTunnel();
+            return;
+        }
         if (recovering && waiting && current == null && next != null && (!vpn || isVpn(next))) {
             waitForNetwork();
             return;
@@ -192,6 +197,18 @@ public final class RemoteDesktopActivity extends Activity {
         }
         if (recovering && current != null && vpn && !isVpn(next)) { finish(); return; }
         if (!recovering) vpn = isVpn(next);
+    }
+
+    private void recoverClosedTunnel() {
+        recovering = true;
+        cancelUpgrade();
+        cancelSelection();
+        ui.removeCallbacks(grace);
+        ui.removeCallbacks(handoffTimeout);
+        overlay.tip.dismiss();
+        removeSession();
+        discardCover();
+        waitForNetwork();
     }
 
     private void interrupted() {
@@ -939,6 +956,7 @@ public final class RemoteDesktopActivity extends Activity {
         private boolean stopped, authenticated, firstFrame, live, inputEnabled, pageReady;
         private RemoteDesktopTransport login;
         private boolean disconnected, awaitingFrame, restoring;
+        private long closedNetworkDeadline;
 
         @Override public void connectivity(long token, boolean connected) {
             if (!accepts(token) || this != current || !live) return;
@@ -1080,6 +1098,20 @@ public final class RemoteDesktopActivity extends Activity {
                 if (failure == LocalFailure.HOST_KEY_REJECTED) b.code(DesktopLogEvent.Code.HOST_KEY_REJECTED);
                 if (failure == LocalFailure.SSH_UNAVAILABLE) b.code(DesktopLogEvent.Code.SSH_UNAVAILABLE);
             });
+            // SSH may observe EOF before the default-network callback, especially
+            // while paused. The closed viewer cannot provide a handoff snapshot.
+            // Keep the original VPN requirement and wait for foreground recovery.
+            if (this == current && route == Route.VNC && live && !recovering
+                    && failure == LocalFailure.CLOSED && !rejected && problem == null
+                    && network != null) {
+                if (!network.equals(networks.getActiveNetwork())) {
+                    recoverClosedTunnel();
+                    return;
+                }
+                // Do not retry an unexplained EOF by itself. A network loss may
+                // arrive just after EOF, before onResume registers the observer.
+                closedNetworkDeadline = now() + DesktopReconnect.GRACE;
+            }
             if (this != current) upgrade.failed(failure.name(),"新连接失败",DesktopLogEvent.Outcome.FAILURE);
             else fail(null, failure);
         }
