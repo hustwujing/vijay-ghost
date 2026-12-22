@@ -291,3 +291,9 @@
 - 华为 ADY-AL00 的 com.vgtest（f59c7720073b）仍为原候选包。手机使用蜂窝与 VPN，Mac 接手机热点并使用 aTrust。高级终端使用 ssh-keyscan 获取本机热点地址的 Ed25519 主机指纹，与 Mac 本地公钥核对一致。未发送账号密码，未写入登录授权。退出临时本地终端后回到设置。此项仅证明应用进程到 Mac SSH 的网络与主机身份，未验证新卡片、SSH 登录、SFTP 或 WebRTC 媒体。
 - 新增局域网直连选项。旧 SSH 卡片、堡垒机、回连保持原路径。待同签名测试包可用后新建直连卡片，先核对终端主机指纹，再测文件、控制、R02/L056 与 I13。当前验收 44/102，余 58 项。
 - 自动化单列。Android 指定范围 686 项通过，无跳过。路由、主机确认、配置保存、凭据隔离、加密备份恢复及拒绝非法直连目标已覆盖。test-connect-target.sh 和 test-target-key-enroll.sh 通过。本机 arm64 Swift 测试 DesktopLogStore、SlideScene、DesktopEnvironment、DesktopPowerLease、PrivacyCurtain、DeviceManager、DesktopInput 通过，未将模拟输入计作手势实测。
+
+## 21:41 新机签名的直连测试包
+
+- 源码 8077043f，Apple Silicon Mac 在隔离目录构建 ARM64 release，应用 ID 与共享 UID 均为 com.vgtest，版本 0.5.2 (16)，本地监听 8024。沿用已核验候选包内的 com.vgtest bootstrap，逐字节比对归档，检查运行时清单、直连选项、主机别名和应用更新签名限定值。
+- 经本人选择新签名并自行卸载旧包后，确认包已不存在，执行全新安装。21:41:45 安装成功，首次启动进入动态口令注册。21:42:03 拉回机内 base.apk 与构建产物逐字节一致，复验签名通过。旧数据是否已备份或恢复未知，不能计作覆盖升级或 L121 通过。
+- 新包 VG-Direct-8077043f.apk 的 SHA-256 为 `5eb745ac89420914c9ed3ca3ca411253d54f4cf15b3b3b16917cbb799243615d`，新测试证书 SHA-256 为 `3525a97b1c0a8247cfbd573c5fa3b433bdb08aee01fc424bb5a7a55ffaaf61e4`。后续本机升级须匹配新证书，旧交接包不能覆盖它。测试私钥仅保存在构建机，不入库。
