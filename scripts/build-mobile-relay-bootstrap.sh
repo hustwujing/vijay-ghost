@@ -1,6 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The upstream scripts use /usr/bin/env bash, including when this script
+# was started with an absolute path to Homebrew Bash.
+if (( BASH_VERSINFO[0] < 5 )); then
+  if command -v brew >/dev/null 2>&1; then
+    brew_bash="$(brew --prefix bash)/bin/bash"
+    if [[ -x "$brew_bash" ]] && "$brew_bash" -c '(( BASH_VERSINFO[0] >= 5 ))'; then
+      exec "$brew_bash" "$0" "$@"
+    fi
+  fi
+  echo "Bash 5 or newer is required to generate the bootstrap" >&2
+  exit 2
+fi
+export PATH="$(dirname "$BASH"):$PATH"
+
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 packages_commit="${TERMUX_PACKAGES_COMMIT:-0a9997e8bc5955c2a3a441fb222836c26b6faa2f}"
 packages_git_url="${TERMUX_PACKAGES_GIT_URL:-https://github.com/termux/termux-packages.git}"
