@@ -244,12 +244,20 @@ public class MobileRelayActivityTest {
         return Robolectric.setupActivity(MobileRelayActivity.class);
     }
 
-    @Test public void filesOnlyOnOrdinarySsh() {
+    @Test public void bastionIsTerminalOnlyEvenWithPreviousDesktopHistory() {
+        RuntimeEnvironment.getApplication().getSharedPreferences("machine_home",0).edit()
+            .putString("recent","jump").putBoolean("desktopRecent",true).apply();
         new ConnectionShortcutRepository(RuntimeEnvironment.getApplication()).save(
             new ConnectionShortcut("jump", "Jump", ConnectionShortcut.Type.BASTION, "proxy", ""));
         MobileRelayActivity activity = home();
         View root = activity.getWindow().getDecorView();
-        Assert.assertNotNull(root.findViewWithTag("machine_jump"));
+        View jump = root.findViewWithTag("machine_jump");
+        Assert.assertNotNull(jump);
+        android.widget.Button terminal=jump.findViewById(R.id.mobile_relay_connect_button);
+        Assert.assertEquals("连接终端",terminal.getText().toString());
+        Assert.assertNull(root.findViewWithTag("desktop_jump"));
+        Assert.assertNull(root.findViewWithTag("recent_jump"));
+        Assert.assertNotNull(root.findViewWithTag("desktop_mac"));
         Assert.assertNull(root.findViewWithTag("files_jump"));
         root.findViewWithTag("files_mac").performClick();
         Intent launch = Shadows.shadowOf(activity).getNextStartedActivity();

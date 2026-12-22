@@ -346,13 +346,14 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 machines.bind(shortcut, availability);
             }
             RelayUi.space(card, 4);
-            Button connect = RelayUi.button(this, CONNECTING.get() && shortcut.getId().equals(activeShortcutId) ? "正在连接…" : "连接", true);
+            boolean connecting = CONNECTING.get() && id.equals(activeShortcutId);
+            String action = shortcut.getType() == ConnectionShortcut.Type.BASTION ? "连接终端" : "终端";
+            Button connect = RelayUi.button(this, connecting ? "正在连接…" : action, true);
             connect.setId(R.id.mobile_relay_connect_button);
             connect.setEnabled(stateRepository.isComplete() && !CONNECTING.get());
             connect.setAlpha(connect.isEnabled() ? 1f : .5f);
             connect.setOnClickListener(v -> { shortcutRepository.select(shortcut.getId()); connect(shortcut, null, false); });
             if (shortcut.getType() == ConnectionShortcut.Type.SSH) {
-                if (!CONNECTING.get() || !id.equals(activeShortcutId)) connect.setText("终端");
                 Button desktop = RelayUi.button(this, "远程桌面", false);
                 desktop.setTag("desktop_" + shortcut.getId());
                 desktop.setEnabled(connect.isEnabled());
@@ -430,6 +431,9 @@ public final class MobileRelayActivity extends AppCompatActivity {
         RelayUi.label(form, "名称", name);
         type.setMinimumHeight(RelayUi.dp(this,48));
         RelayUi.label(form, "连接方式", type);
+        TextView bastionHint = RelayUi.text(this, "堡垒机仅支持终端连接，不支持远程桌面。", 13, R.color.mr_secondary, false);
+        bastionHint.setVisibility(existing == null || existing.getType() == ConnectionShortcut.Type.BASTION ? View.VISIBLE : View.GONE);
+        form.addView(bastionHint);
         RelayUi.label(form, "地址", host);
         TextView userLabel = RelayUi.text(this, "登录账号", 13, R.color.mr_secondary, true);
         RelayUi.space(form, 16);form.addView(userLabel);form.addView(user);
@@ -453,6 +457,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 if (position != previous) formChanged.run();
                 previous = position;
                 boolean bastion = position == 0;
+                bastionHint.setVisibility(bastion ? View.VISIBLE : View.GONE);
                 host.setHint(bastion ? R.string.mobile_relay_shortcut_bastion :
                     R.string.mobile_relay_shortcut_host);
                 user.setVisibility(bastion ? View.GONE : View.VISIBLE);
