@@ -23,8 +23,31 @@ public class ConnectionShortcutRepositoryTest {
         Assert.assertNotEquals(cards.get(0).endpoint(), cards.get(1).endpoint());
     }
 
+    @Test public void sharedAndLinkLocalAddressesSurviveReload() {
+        MemoryStorage storage = new MemoryStorage();
+        ConnectionShortcutRepository repo = new ConnectionShortcutRepository(storage);
+        for (String ip : new String[]{"100.100.50.7", "100.64.0.1", "100.127.255.254",
+                "169.254.1.1", "10.0.0.1", "172.16.0.1", "172.31.255.254", "192.168.0.1"}) {
+            ConnectionShortcut card = new ConnectionShortcut("lan", "Mac", ConnectionShortcut.Type.SSH, ip, "alice", true);
+            repo.save(card);
+            Assert.assertEquals(card, new ConnectionShortcutRepository(storage).selected());
+        }
+    }
+
+    @Test public void unusualLanMustMatchTheActualInterfacePrefix() {
+        byte[] local = {(byte) 198, 18, 4, 7};
+        Assert.assertTrue(ConnectionShortcut.sameSubnet(0xc6120501, local, 23));
+        Assert.assertFalse(ConnectionShortcut.sameSubnet(0xc6120501, local, 24));
+        Assert.assertFalse(ConnectionShortcut.sameSubnet(0xc6120501, local, 0));
+        Assert.assertFalse(ConnectionShortcut.sameSubnet(0xc6120501, new byte[16], 24));
+        ConnectionShortcut offline = ConnectionShortcut.fromStorage("id", "Lab",
+            ConnectionShortcut.Type.SSH, "198.18.4.9", "alice", true);
+        Assert.assertTrue(offline.isDirect());
+        Assert.assertFalse(offline.directAddressAvailable());
+    }
+
     @Test public void invalidLanRoutesCannotBecomeDirectTargets() {
-        for (String host : new String[]{"127.0.0.1","172.32.0.1","10.0.0.256","10.01.0.1","example.org","192.168.1"}) {
+        for (String host : new String[]{"100.63.255.255","100.128.0.0","169.255.1.1","127.0.0.1","172.32.0.1","10.0.0.256","10.01.0.1","example.org","192.168.1"}) {
             Assert.assertThrows(IllegalArgumentException.class, () ->
                 new ConnectionShortcut("m", "Mac", ConnectionShortcut.Type.SSH, host, "alice", true));
         }

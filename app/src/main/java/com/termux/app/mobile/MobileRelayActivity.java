@@ -481,7 +481,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
         TextView bastionHint = RelayUi.text(this, "堡垒机仅支持终端连接，不支持远程桌面。", 13, R.color.mr_secondary, false);
         bastionHint.setVisibility(existing == null || existing.getType() == ConnectionShortcut.Type.BASTION ? View.VISIBLE : View.GONE);
         form.addView(bastionHint);
-        TextView directHint = RelayUi.text(this, "填写电脑的局域网 IPv4 地址。手机直接访问电脑的 SSH 端口，手机回连仍使用 Relay。首次请从终端核对主机指纹。", 13, R.color.mr_secondary, false);
+        TextView directHint = RelayUi.text(this, "填写电脑的局域网 IPv4 地址，支持私有地址、共享地址和当前同网段地址。手机直接访问电脑的 SSH 端口，手机回连仍使用 Relay。首次请从终端核对主机指纹。", 13, R.color.mr_secondary, false);
         directHint.setVisibility(View.GONE);
         form.addView(directHint);
         RelayUi.label(form, "地址", host);
@@ -539,9 +539,20 @@ public final class MobileRelayActivity extends AppCompatActivity {
                         dialog, this::renderShortcuts);
                     pendingEdit.save(existing, shortcut);
                 } catch (IllegalArgumentException invalid) {
-                    host.setError(type.getSelectedItemPosition() == 2
-                        ? "请检查名称、登录账号和局域网 IPv4 地址（10.x、172.16–31.x 或 192.168.x）"
-                        : "请检查名称、地址和登录账号");
+                    String field = invalid instanceof ConnectionShortcut.InvalidField
+                        ? ((ConnectionShortcut.InvalidField) invalid).field : "host";
+                    if ("name".equals(field)) {
+                        name.setError("请填写 1 至 64 个字符的机器名称");
+                        name.requestFocus();
+                    } else if ("user".equals(field)) {
+                        user.setError("请检查登录账号");
+                        user.requestFocus();
+                    } else {
+                        host.setError(type.getSelectedItemPosition() == 2
+                            ? "请填写局域网 IPv4 地址，例如 192.168.1.10 或 100.64.1.10"
+                            : "请检查目标地址");
+                        host.requestFocus();
+                    }
                 }
             });
     }

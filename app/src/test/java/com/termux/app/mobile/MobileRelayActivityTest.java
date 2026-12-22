@@ -339,7 +339,12 @@ public class MobileRelayActivityTest {
         android.widget.Spinner type = root.findViewWithTag("shortcut_type");
         Assert.assertEquals(1, type.getSelectedItemPosition());
         type.setSelection(2);
-        ((EditText)root.findViewWithTag("shortcut_host")).setText("192.168.43.17");
+        EditText host = root.findViewWithTag("shortcut_host");
+        host.setText("100.100.50.999");
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        Assert.assertNotNull(host.getError());
+        Assert.assertFalse(host.getError().toString().contains("名称"));
+        host.setText("100.100.50.7");
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
         awaitEdit();
         ConnectionShortcut direct = new ConnectionShortcutRepository(activity).selected();

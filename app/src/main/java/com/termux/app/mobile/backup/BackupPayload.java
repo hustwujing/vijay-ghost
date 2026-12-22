@@ -64,7 +64,7 @@ public final class BackupPayload {
             JSONObject m=array.getJSONObject(i);
             if (m.has("direct") && !(m.get("direct") instanceof Boolean))
                 throw new IllegalArgumentException("Invalid SSH route");
-            ConnectionShortcut card=new ConnectionShortcut(string(m,"id",64),string(m,"name",64),
+            ConnectionShortcut card=ConnectionShortcut.fromStorage(string(m,"id",64),string(m,"name",64),
                 ConnectionShortcut.Type.valueOf(string(m,"type",16)),string(m,"host",253),string(m,"user",64),m.has("direct") && m.getBoolean("direct"));
             if(machines.put(card.getId(),card)!=null) throw new IllegalArgumentException("Duplicate machine");
         }

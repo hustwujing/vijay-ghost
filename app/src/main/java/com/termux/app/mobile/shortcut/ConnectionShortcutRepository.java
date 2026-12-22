@@ -41,7 +41,7 @@ public final class ConnectionShortcutRepository {
                 JSONObject item = array.getJSONObject(index);
                 ConnectionShortcut.Type type = ConnectionShortcut.Type.valueOf(
                     item.optString("type", ConnectionShortcut.Type.SSH.name()));
-                result.add(new ConnectionShortcut(item.getString("id"), item.getString("name"), type,
+                result.add(ConnectionShortcut.fromStorage(item.getString("id"), item.getString("name"), type,
                     item.getString("host"), item.optString("user", ""), item.optBoolean("direct", false)));
             }
             return Collections.unmodifiableList(result);

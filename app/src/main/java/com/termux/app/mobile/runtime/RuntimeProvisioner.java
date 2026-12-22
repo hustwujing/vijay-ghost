@@ -90,6 +90,7 @@ public final class RuntimeProvisioner {
     }
 
     public void configureConnection(String relayAccount, ConnectionShortcut shortcut) {
+        if (!shortcut.directAddressAvailable()) throw new IllegalArgumentException("Target outside current LAN");
         configureRelay(relayAccount);
         if (shortcut.getType() == ConnectionShortcut.Type.BASTION) return;
         String connectionIdentity = relayAccount + "\n" + shortcut.getId() + "\n" +
