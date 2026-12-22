@@ -483,7 +483,7 @@ public final class RemoteFilesActivity extends Activity {
         long total = j.data.optLong("size",-1);
         long bytes = Math.max(transferred.getOrDefault(j,0L), j.data.optLong("bytes",0));
         meter.show(status.getOrDefault(j,"已暂停"),bytes,total,
-                estimates.getOrDefault(j,""), verification.getOrDefault(j,-1));
+                estimates.getOrDefault(j,""), verification.getOrDefault(j,-1),failures.contains(j));
     }
 
     private final Set<Job> failures=new HashSet<>();

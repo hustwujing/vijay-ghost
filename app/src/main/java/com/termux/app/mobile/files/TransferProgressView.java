@@ -42,17 +42,23 @@ final class TransferProgressView extends LinearLayout {
     }
 
     void show(String status,long bytes,long total,String detail,int verified) {
+        show(status,bytes,total,detail,verified,false);
+    }
+
+    void show(String status,long bytes,long total,String detail,int verified,boolean failed) {
         phase.setText(status);
+        percent.setTextColor(color(getContext(),failed ? R.color.mr_danger : R.color.mr_blue));
+        progress.setVisibility(failed ? GONE : VISIBLE);
         boolean known = total >= 0;
-        percent.setText(known ? TransferMeter.percent(bytes,total)+"%" : "");
+        percent.setText(failed ? "未完成" : known ? TransferMeter.percent(bytes,total)+"%" : "");
         progress.setIndeterminate(!known);
         if (known) progress.setProgress(total == 0 ? 1000 : (int)(1000.0 * bytes / total));
-        amounts.setText(known ? Formatter.formatShortFileSize(getContext(),bytes) + " / "
+        amounts.setText(known ? (failed ? "已传 " : "") + Formatter.formatShortFileSize(getContext(),bytes) + " / "
                 + Formatter.formatShortFileSize(getContext(),total) : "");
         amounts.setVisibility(known ? VISIBLE : GONE);
-        verification.setVisibility(verified >= 0 ? VISIBLE : GONE);
+        verification.setVisibility(!failed && verified >= 0 ? VISIBLE : GONE);
         if (verified >= 0) verification.setProgress(verified * 10);
         estimate.setText(detail);
-        estimate.setVisibility(detail.isEmpty() ? GONE : VISIBLE);
+        estimate.setVisibility(failed || detail.isEmpty() ? GONE : VISIBLE);
     }
 }

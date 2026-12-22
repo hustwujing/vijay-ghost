@@ -54,6 +54,25 @@ public class TransferProgressViewTest {
         }
     }
 
+    @Test public void failedPublicationDoesNotLookCompleteAndRetryRestoresProgress() {
+        try (org.robolectric.android.controller.ActivityController<Activity> owner =
+                Robolectric.buildActivity(Activity.class).setup()) {
+            Activity a=owner.get();
+            a.setTheme(R.style.Theme_MobileRelay);
+            TransferProgressView v=new TransferProgressView(a);
+            a.setContentView(v);
+            TextView percent=(TextView)((android.view.ViewGroup)v.getChildAt(0)).getChildAt(1);
+            v.show("远端拒绝访问",26,26,"正在完成",100,true);
+            measure(v,192);
+            assertEquals("未完成",percent.getText().toString());
+            assertTrue(((TextView)v.getChildAt(2)).getText().toString().startsWith("已传 "));
+            for (int i:new int[]{1,3,4}) assertEquals(View.GONE,v.getChildAt(i).getVisibility());
+            v.show("上传中",13,26,"", -1,false);
+            assertEquals("50%",percent.getText().toString());
+            assertEquals(View.VISIBLE,v.getChildAt(1).getVisibility());
+        }
+    }
+
     private void measure(View v,int width) {
         v.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
