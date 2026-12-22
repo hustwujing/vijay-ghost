@@ -1858,9 +1858,11 @@ function installShortcutKeys({strip,input,enabled,shortcut}){
     for(const chord of new Set([...appKeys,...machineKeys]))addCombo(chord);
   }
   updateCombos();
-  const favorites=(window.DesktopPreferences?.shortcuts?.()||'').split(',');
-  const ordered=Object.entries(chords).sort(([a],[b])=>Number(favorites.includes(b))-Number(favorites.includes(a)));
-  for(const [chord,label] of ordered){
+  const saved=(window.DesktopPreferences?.shortcuts?.()||'').split(',');
+  const favorites=[...new Set(saved.filter(key=>key!=='Backspace'&&Object.hasOwn(chords,key)))];
+  const orderedKeys=()=>[...favorites,...Object.keys(chords).filter(key=>!favorites.includes(key))];
+  for(const chord of orderedKeys()){
+    const label=chords[chord];
     const b=chord==='Backspace'?backspace:add(label);
     b.dataset.chord=chord;
     b.onclick=()=>press(chord);
@@ -1957,9 +1959,8 @@ function installShortcutKeys({strip,input,enabled,shortcut}){
         const i=favorites.indexOf(name);
         if(i>=0)favorites.splice(i,1);else favorites.push(name);
         b.setAttribute('aria-pressed',String(i<0));
-        const selected=favorites.filter(n=>Object.hasOwn(chords,n));
-        window.DesktopPreferences?.saveShortcuts?.(selected.join(','));
-        for(const key of [...selected,...Object.keys(chords).filter(n=>!selected.includes(n))])
+        window.DesktopPreferences?.saveShortcuts?.(favorites.join(','));
+        for(const key of orderedKeys())
           if(key!=='Backspace')strip.append(strip.querySelector('[data-chord="'+key+'"]'));
       };
       choices.append(b);

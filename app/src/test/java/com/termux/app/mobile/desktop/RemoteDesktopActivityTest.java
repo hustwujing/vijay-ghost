@@ -195,6 +195,29 @@ public class RemoteDesktopActivityTest {
         assertEquals(0,b.display());
     }
 
+    @Test public void renewalReservesSpaceOutsideDesktopControls() {
+        try (ActivityController<RemoteDesktopActivity> owner=open()) {
+            Fake old=sessions.get(0);
+            old.live();
+            shadowOf(Looper.getMainLooper()).idleFor(19,TimeUnit.MINUTES);
+            View button=tag(owner.get(),"desktop_renew");
+            android.view.ViewGroup root=owner.get().findViewById(android.R.id.content);
+            View desktop=ReflectionHelpers.getField(owner.get(),"content");
+            for(int[] size:new int[][]{{320,640},{640,320},{280,420}}) {
+                root.measure(View.MeasureSpec.makeMeasureSpec(size[0],View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(size[1],View.MeasureSpec.EXACTLY));
+                root.layout(0,0,size[0],size[1]);
+                android.graphics.Rect a=new android.graphics.Rect(),b=new android.graphics.Rect();
+                button.getDrawingRect(a);desktop.getDrawingRect(b);
+                root.offsetDescendantRectToMyCoords(button,a);
+                root.offsetDescendantRectToMyCoords(desktop,b);
+                assertTrue(a.toString(),a.height()>=48 && a.left>=0 && a.right<=size[0]);
+                assertTrue(b.toString(),b.height()>size[1]/2);
+                assertFalse(a+" overlaps "+b,android.graphics.Rect.intersects(a,b));
+            }
+        }
+    }
+
     @Test public void renewalStartsFreshSessionWithoutExtendingOldLease() {
         try (ActivityController<RemoteDesktopActivity> owner = open()) {
             Fake old=sessions.get(0);

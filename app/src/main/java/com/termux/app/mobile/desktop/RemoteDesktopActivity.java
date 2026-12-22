@@ -17,6 +17,8 @@ import android.os.Looper;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import static com.termux.app.mobile.ui.RelayUi.dp;
 import android.widget.Toast;
 
 import com.termux.app.mobile.desktop.ConnectionTipView.Tip;
@@ -119,6 +121,7 @@ public final class RemoteDesktopActivity extends Activity {
     private boolean vpn, observing;
     private final Runnable expiry = this::finish;
     private final Runnable remind = this::showRenewal;
+    private LinearLayout desktopLayout;
     private View renewal;
     private boolean waiting;
 
@@ -127,6 +130,13 @@ public final class RemoteDesktopActivity extends Activity {
         android.widget.Button button = new android.widget.Button(this);
         button.setTag("desktop_renew");
         button.setText("会话将在 1 分钟内结束 · 重新连接");
+        button.setTextSize(15);
+        button.setTextColor(0xff10243a);
+        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff88e5c8));
+        button.setMinimumHeight(dp(this,48));
+        button.setMinHeight(dp(this,48));
+        button.setSingleLine(false);
+        button.setPadding(dp(this,12),dp(this,6),dp(this,12),dp(this,6));
         button.setOnClickListener(v -> {
             if (!resumed || isFinishing() || machine == null) return;
             ConnectionShortcut previous = machine;
@@ -136,8 +146,8 @@ public final class RemoteDesktopActivity extends Activity {
             startActivity(next);
         });
         renewal = button;
-        overlay.addView(button, new FrameLayout.LayoutParams(-2,-2,
-            android.view.Gravity.BOTTOM | android.view.Gravity.CENTER_HORIZONTAL));
+        // Keep the renewal action out of the remote input surface and shortcut bar.
+        desktopLayout.addView(button, 0, new LinearLayout.LayoutParams(-1,-2));
     }
     private final Runnable grace = this::interrupted;
     private final Runnable handoffTimeout = () -> { if (current != null && current.restoring) finish(); };
@@ -344,7 +354,11 @@ public final class RemoteDesktopActivity extends Activity {
         overlay = new DesktopConnectionOverlay(this, this::showDetails);
         root.addView(content);
         root.addView(overlay);
-        setContentView(root);
+        desktopLayout = new LinearLayout(this);
+        desktopLayout.setOrientation(LinearLayout.VERTICAL);
+        desktopLayout.setBackgroundColor(0xff0b1018);
+        desktopLayout.addView(root, new LinearLayout.LayoutParams(-1,0,1));
+        setContentView(desktopLayout);
 
         Intent launch = getIntent();
         boolean sameProcess = PROCESS.equals(launch.getStringExtra(LAUNCH_PROCESS))

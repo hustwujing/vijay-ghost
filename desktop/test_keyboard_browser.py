@@ -13,7 +13,8 @@ with sync_playwright() as pw:
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.set_content("""<script>
-        window.DesktopPreferences={load:()=>'1,1,62,0,10',save(){}};
+        window.DesktopPreferences={load:()=>'1,1,62,0,10',save(){},
+            shortcuts:()=>'Tab,Escape',saveShortcuts:value=>window.saved=value};
         window.RTCPeerConnection=class {setRemoteDescription(){return new Promise(()=>{})} async getStats(){return []}};
         window.signals=[];window.prompt=(_,m)=>{signals.push(JSON.parse(m).type);return 'ok'};
     </script>""" + html)
@@ -24,6 +25,8 @@ with sync_playwright() as pw:
         window.tap=(kind='click')=>{send({kind,x:.5,y:.5});return JSON.parse(sent.at(-1)).value};
         window.reply=(id,kind)=>channel.onmessage({data:'focus:'+id+':'+kind});
     }""")
+    pinned = page.locator('#keyStrip [data-chord]:not([data-chord="Backspace"])')
+    assert pinned.all_text_contents()[:2] == ['Tab', 'Esc'], pinned.all_text_contents()
     dock=page.locator('#keyDock')
     field=page.locator('#keyDock form input')
     page.evaluate("reply(tap(),'none')")
