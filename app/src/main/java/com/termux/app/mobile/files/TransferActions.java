@@ -16,7 +16,7 @@ final class TransferActions extends LinearLayout {
 
     TransferActions(Context context) {
         super(context);
-        gap = dp(context, 6);
+        gap = dp(context, 10);
         pair = new LinearLayout(context);
         pair.setBaselineAligned(false);
         setBaselineAligned(false);
@@ -79,7 +79,8 @@ final class TransferActions extends LinearLayout {
             left.width = stack ? -1 : 0;
             left.weight = stack ? 0 : 1;
             LayoutParams right = (LayoutParams) last.getLayoutParams();
-            right.setMarginStart(stack ? 0 : gap);
+            right.leftMargin = stack || getLayoutDirection()==LAYOUT_DIRECTION_RTL ? 0 : gap;
+            right.rightMargin = stack || getLayoutDirection()!=LAYOUT_DIRECTION_RTL ? 0 : gap;
             right.topMargin = stack ? gap : 0;
             right.width = stack ? -1 : Math.max(lastWidth, (width - 2 * gap) / 3);
         }

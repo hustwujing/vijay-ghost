@@ -290,6 +290,27 @@ public class TransferTest {
         assertFalse(service.get().cpuHeld());
     }
 
+    @Test public void verifiedPublicationCanWaitWithoutBlockingAnotherDownload() throws Exception {
+        TransferQueue q=queue("parallel");
+        byte[] file={1,2,3,4};
+        Files.write(tmp.newFile("first.bin").toPath(),file);
+        Files.write(tmp.newFile("second.bin").toPath(),file);
+        Job first=q.add("","first.bin",null),second=q.add("","second.bin",null);
+        try(SftpClient one=server(); SftpClient two=server()){
+            TransferQueue.Verification pending=q.transfer(first,one,(pos,total)->{});
+            assertFalse(q.result(first).exists());
+            q.run(second,two,(pos,total)->{});
+            assertArrayEquals(file,qBytes(q.result(second)));
+            first.stopped=true;
+            try{pending.finish();fail("paused job published");}catch(java.io.InterruptedIOException expected){}
+            assertFalse(q.result(first).exists());
+            assertTrue(q.part(first).exists());
+            first.stopped=false;
+            q.run(first,one,(pos,total)->{});
+            assertArrayEquals(file,qBytes(q.result(first)));
+        }
+    }
+
     @Test public void noRemoteInterpreterFallsBackToSftp() throws Exception {
         byte[] bytes=new byte[1024*1024];
         Files.write(tmp.newFile("compat.bin").toPath(),bytes);

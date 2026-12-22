@@ -23,6 +23,24 @@ import java.util.concurrent.*;
 public final class RemoteFilesActivity extends Activity {
     private static final ExecutorService WORK = Executors.newSingleThreadExecutor();
     private static final ExecutorService DOWNLOAD_REMOVAL = Executors.newSingleThreadExecutor();
+    private static final ExecutorService UPLOAD_CLEANUP = Executors.newSingleThreadExecutor();
+    // Local copy operations can outlive the screen that requested them. The
+    // replacement screen follows the same Job until its operation completes.
+    private static final Map<String,LocalOperation> localOperations=new ConcurrentHashMap<>();
+    private static final class LocalOperation {
+        final Job job;
+        final boolean delete;
+        final CompletableFuture<Boolean> finished=new CompletableFuture<>();
+        LocalOperation(Job job,boolean delete){this.job=job;this.delete=delete;}
+    }
+    private static final ExecutorService DOWNLOADS = Executors.newFixedThreadPool(2);
+    private static final ExecutorService UPLOADS = Executors.newSingleThreadExecutor();
+    private static final ExecutorService EXPORTS = Executors.newFixedThreadPool(2);
+    // Bound the number of open SFTP handles. Apply backpressure to the producer
+    // if both verification slots are occupied, never queue unbounded live clients.
+    private static final ExecutorService VERIFY = new ThreadPoolExecutor(0,2,30,TimeUnit.SECONDS,
+            new SynchronousQueue<>(),new ThreadPoolExecutor.CallerRunsPolicy());
+    private static final Map<String,Transfer> live = new ConcurrentHashMap<>();
     private static final ExecutorService BROWSE = Executors.newSingleThreadExecutor();
     private volatile SftpClient browsing;
     private ConnectionShortcut machine;
@@ -71,6 +89,7 @@ public final class RemoteFilesActivity extends Activity {
                 UpdateController.identity(
                         new OnboardingStateRepository(this).load().getAccount(), machine);
         if (saved != null) {
+            filter=saved.getString("transferFilter","全部");
             tree.folder = saved.getString("folder", "");
             tree.showHidden = saved.getBoolean("hidden");
             ArrayList<String> open = saved.getStringArrayList("expanded");
@@ -92,6 +111,8 @@ public final class RemoteFilesActivity extends Activity {
                 () -> {
                     try {
                         TransferQueue restoredQueue = new TransferQueue(getApplicationContext(), owner());
+                        Map<String,Transfer> activeAtRead=new HashMap<>(live);
+                        Map<String,LocalOperation> localAtRead=new HashMap<>(localOperations);
                         List<Job> restored = restoredQueue.restore();
                         // A process can exit after writing a block but before saving the checkpoint.
                         // Display the partial file length; only the worker may validate and resume it.
@@ -102,12 +123,33 @@ public final class RemoteFilesActivity extends Activity {
                         }
                         runOnUiThread(
                                 () -> {
+                                    if(isDestroyed()||isFinishing())return;
                                     queue = restoredQueue;
                                     transferred.putAll(partial);
                                     if (queue.partialRecovery) message("部分传输记录无法恢复，其余任务仍可继续");
                                     for (Job j : restored) {
-                                        tasks.put(j.value("id"), j);
-                                        if (queue.expired(j)) cancel(j);
+                                        String jobId=j.value("id");
+                                        LocalOperation local=localOperations.getOrDefault(jobId,localAtRead.get(jobId));
+                                        if(local!=null){
+                                            followLocal(local);
+                                            continue;
+                                        }
+                                        Transfer active=live.get(jobId);
+                                        if(active!=null && active.queue.owner.equals(queue.owner)){
+                                            active.screen=new WeakReference<>(this);
+                                            tasks.put(j.value("id"),active.job);
+                                            running.put(active.job,active);
+                                            status.put(active.job,"传输中");
+                                            continue;
+                                        }
+                                        Transfer previous=activeAtRead.get(jobId);
+                                        Job currentJob=previous==null?j:previous.job;
+                                        tasks.put(jobId,currentJob);
+                                        if(currentJob.data.optBoolean("failed")&&!currentJob.data.has("done")){
+                                            failures.add(currentJob);
+                                            status.put(currentJob,"传输失败，可重试");
+                                        }
+                                        if(queue.expired(currentJob))cancel(currentJob);
                                     }
                                     render();
                                     if (foreground) reloadTree();
@@ -124,6 +166,7 @@ public final class RemoteFilesActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
+        out.putString("transferFilter",filter);
         out.putString("folder", tree.folder);
         out.putString("uploadFolder", uploadFolder);
         out.putBoolean("hidden",tree.showHidden);
@@ -230,6 +273,7 @@ public final class RemoteFilesActivity extends Activity {
         List<Transfer> batch = new ArrayList<>();
         for (String path : tree.selected) prepare(batch,null,path,null);
         if (!batch.isEmpty()) {
+            filter="全部";
             submit(batch);
             tree.selected.clear();
             browser.refresh();
@@ -312,8 +356,35 @@ public final class RemoteFilesActivity extends Activity {
             }
         }
         retryId = null;
-        if (!batch.isEmpty()) browser.showTransfers(true);
+        if (!batch.isEmpty()) {filter="全部";browser.showTransfers(true);}
         submit(batch);
+    }
+
+    private boolean beginLocal(Job job,boolean delete){
+        String id=job.value("id");
+        LocalOperation op=new LocalOperation(job,delete);
+        if(localOperations.putIfAbsent(id,op)!=null)return false;
+        TransferQueue.activeIds.add(id);
+        (delete?removing:saving).add(job);
+        return true;
+    }
+    private void endLocal(Job job,boolean success){
+        String id=job.value("id");
+        LocalOperation op=localOperations.remove(id);
+        TransferQueue.activeIds.remove(id);
+        saving.remove(job);
+        removing.remove(job);
+        if(op!=null)op.finished.complete(success);
+    }
+    private void followLocal(LocalOperation op){
+        Job job=op.job;
+        tasks.put(job.value("id"),job);
+        (op.delete?removing:saving).add(job);
+        op.finished.thenAccept(success->runOnUiThread(()->{
+            removing.remove(job);saving.remove(job);
+            if(op.delete&&success)tasks.remove(job.value("id"));
+            if(!isDestroyed()&&!isFinishing())render();
+        }));
     }
 
     private final Set<Job> saving = new HashSet<>();
@@ -333,25 +404,116 @@ public final class RemoteFilesActivity extends Activity {
                 estimates.getOrDefault(j,""), verification.getOrDefault(j,-1));
     }
 
+    private final Set<Job> failures=new HashSet<>();
+    private String filter="全部";
+    private boolean batching;
+    private String group(Job j){
+        if(removing.contains(j))return "处理中";
+        if(running.containsKey(j))return "传输中";
+        if(j.data.has("done"))return "已完成";
+        if(failures.contains(j)||j.data.optBoolean("cancelled")||queue.expired(j))return "失败";
+        return "已暂停";
+    }
+    private List<Job> visibleJobs(){
+        List<Job> visible=new ArrayList<>();
+        for(Job j:tasks.values())if("全部".equals(filter)||filter.equals(group(j)))visible.add(j);
+        return visible;
+    }
+    private void bulk(List<Job> items,int action){
+        batching=true;
+        List<Transfer> batch=new ArrayList<>();
+        try{
+            for(Job j:items){
+                if(tasks.get(j.value("id"))!=j||saving.contains(j)||removing.contains(j))continue;
+                String state=group(j);
+                if(action==0 && running.containsKey(j))pause(j);
+                if((action==1 && "已暂停".equals(state) || action==2 && failures.contains(j))
+                        && !running.containsKey(j)&&!j.data.has("done")&&!queue.expired(j)&&!j.data.optBoolean("cancelled"))
+                    prepare(batch,j,null,null);
+                if(action==3 && j.data.has("done")&&!running.containsKey(j))cancel(j);
+                if(action==4 && !j.data.has("done")&&!running.containsKey(j))cancel(j);
+            }
+        }finally{ batching=false;render(); }
+        submit(batch);
+    }
+    private void batchActions(){
+        List<Job> items=visibleJobs();
+        items.removeIf(j->saving.contains(j)||removing.contains(j));
+        String[] choices={"暂停传输","继续已暂停","重试失败任务","删除已完成的副本和记录","取消已暂停和失败任务"};
+        int[] counts=new int[5];
+        for(Job j:items){
+            if(running.containsKey(j)){if(!j.stopped)counts[0]++;}
+            else if(j.data.has("done"))counts[3]++;
+            else {
+                counts[4]++;
+                if(!queue.expired(j)&&!j.data.optBoolean("cancelled"))counts[failures.contains(j)?2:1]++;
+            }
+        }
+        List<Integer> actions=new ArrayList<>();
+        List<String> labels=new ArrayList<>();
+        for(int i=0;i<counts.length;i++)if(counts[i]>0){actions.add(i);labels.add(choices[i]+" · "+counts[i]);}
+        if(actions.isEmpty()){message("当前筛选下没有可操作任务");return;}
+        RelayUi.sheet(new AlertDialog.Builder(this).setTitle("批量操作 · "+filter)
+            .setItems(labels.toArray(new String[0]),(dialog,index)->{
+                int action=actions.get(index);
+                if(action<3){bulk(items,action);return;}
+                if(action==4){
+                    items.removeIf(j->j.data.has("done")||running.containsKey(j));
+                    RelayUi.sheet(new AlertDialog.Builder(this).setTitle("取消 "+items.size()+" 项未完成任务？")
+                        .setMessage("将删除这些任务的临时文件和续传进度，保留原件。此操作无法撤销。")
+                        .setNegativeButton("返回",null).setPositiveButton("确认取消任务",(d,w)->bulk(items,4)).create());
+                    return;
+                }
+                items.removeIf(j->!j.data.has("done")||running.containsKey(j));
+                RelayUi.sheet(new AlertDialog.Builder(this).setTitle("删除 "+items.size()+" 条已完成记录？")
+                    .setMessage("同时删除应用内下载副本。未另存的文件需重新下载。远端文件和手机另存的文件都会保留。")
+                    .setNegativeButton("取消",null).setPositiveButton("确认删除",(d,w)->bulk(items,3)).create());
+            }).create());
+    }
     private void render() {
+        if(batching)return;
         browser.setCount(tasks.size());
         jobs.removeAllViews();
-        text(jobs, tasks.isEmpty() ? "暂无传输任务" : "应用内副本保留 24 小时。保存到手机的文件可长期保留。");
+        LinearLayout header=RelayUi.column(this);
+        jobs.addView(header);
+        List<Job> visible=visibleJobs();
+        if(!tasks.isEmpty()){
+            Button choose=RelayUi.button(this,filter+" · "+visible.size()+" ▾",false);
+            choose.setTag("transfer_filter");
+            choose.setOnClickListener(v->{
+                String[] options={"全部","传输中","已暂停","失败","已完成"};
+                RelayUi.sheet(new AlertDialog.Builder(this).setTitle("筛选任务")
+                    .setItems(options,(d,i)->{filter=options[i];render();}).create());
+            });
+            Button batch=RelayUi.button(this,"批量操作",false);
+            batch.setTag("transfer_batch");
+            batch.setEnabled(!visible.isEmpty());
+            batch.setOnClickListener(v->batchActions());
+            header.addView(RelayUi.actionRow(this,choose,batch));
+        }else if(queue!=null)filter="全部";
+        RelayUi.space(header,10);
+        header.addView(RelayUi.text(this,tasks.isEmpty()?"暂无传输任务":visible.isEmpty()?
+                "没有符合条件的任务":"应用内副本保留 24 小时，另存后可长期保留。",13,R.color.mr_secondary,false));
         meters.clear();
-        for (Job j : tasks.values()) {
-            boolean done = j.data.has("done");
+        for (Job j : visible) {
+            boolean done = j.data.has("done") && !running.containsKey(j);
             LinearLayout card = RelayUi.card(this);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1,-2);
             lp.topMargin=RelayUi.dp(this,12);
             jobs.addView(card,lp);
-            text(card, (j.upload() ? "上传  " : "下载  ") + j.data.optString("published", j.value("name")));
-            text(card, "~/" + j.value("folder")).setTextColor(RelayUi.color(this,R.color.mr_secondary));
+            card.addView(RelayUi.text(this,(j.upload()?"上传  ":"下载  ")+
+                    j.data.optString("published",j.value("name")),15,R.color.mr_text,true));
+            RelayUi.space(card,5);
+            card.addView(RelayUi.text(this,"~/"+j.value("folder"),13,R.color.mr_secondary,false));
+            RelayUi.space(card,8);
             if (removing.contains(j)) {
                 text(card, done ? "正在移除…" : "正在取消…");
                 continue;
             }
             if (done) {
-                text(card, "已完成 · " + android.text.format.Formatter.formatShortFileSize(this,j.data.optLong("size")));
+                card.addView(RelayUi.text(this,"已完成 · "+android.text.format.Formatter.formatShortFileSize(
+                        this,j.data.optLong("size")),13,R.color.mr_green,true));
+                RelayUi.space(card,12);
             } else {
                 TransferProgressView meter = new TransferProgressView(this);
                 card.addView(meter,-1,-2);
@@ -443,17 +605,17 @@ public final class RemoteFilesActivity extends Activity {
     }
 
     private void cancel(Job j) {
-        if (tasks.get(j.value("id")) != j || saving.contains(j) || !removing.add(j)) return;
+        if (tasks.get(j.value("id")) != j || saving.contains(j) || !beginLocal(j,true)) return;
+        boolean silent=batching;
         j.stopped = true;
         Transfer t = running.get(j);
         if (t != null && t.withdraw()) running.remove(j);
         // Completed copies and stopped downloads own only local files. An active
-        // writer must still finish on WORK before its files can be removed.
+        // writer must still finish before its files can be removed.
         boolean idleDownload = !j.upload() && !running.containsKey(j);
         status.put(j, "正在取消…");
         render();
-        (idleDownload ? DOWNLOAD_REMOVAL : WORK).execute(
-                () -> {
+        Runnable remove=() -> {
                     try {
                         if (j.upload() && !j.data.has("done") && j.data.optBoolean("owned")) {
                             queue.cancelUpload(j);
@@ -473,15 +635,16 @@ public final class RemoteFilesActivity extends Activity {
                                     estimates.remove(j);
                                     verification.remove(j);
                                     deniedJobs.remove(j);
-                                    removing.remove(j);
+                                    failures.remove(j);
+                                    endLocal(j,true);
                                     render();
-                                    if (foreground && !j.upload())
+                                    if (foreground && !j.upload() && !silent)
                                         message(j.data.has("done") ? "已删除应用内副本和传输记录" : "已取消下载");
                                 });
                     } catch (Exception e) {
                         runOnUiThread(
                                 () -> {
-                                    removing.remove(j);
+                                    endLocal(j,false);
                                     if (!j.upload()) {
                                         status.put(j, "取消失败，请重试");
                                         if (foreground) message("未能移除本地任务，请重试");
@@ -491,7 +654,10 @@ public final class RemoteFilesActivity extends Activity {
                                     render();
                                 });
                     }
-                });
+                };
+        ExecutorService executor=j.upload()&&!j.data.has("done") ? UPLOAD_CLEANUP : DOWNLOAD_REMOVAL;
+        if(t!=null && running.containsKey(j))t.finished.thenRunAsync(remove,executor);
+        else executor.execute(remove);
     }
 
     private void start(Job j) {
@@ -535,13 +701,24 @@ public final class RemoteFilesActivity extends Activity {
                 () -> {
                     // Persist the complete selection and SAF grants before starting network I/O.
                     for (Transfer t : batch) t.persist();
-                    for (Transfer t : batch) if (t.job != null) t.run(t.job);
+                    for (Transfer t : batch) if (t.job != null) {
+                        if(t.claimed.get())continue;
+                        String id=t.job.value("id");
+                        if(live.putIfAbsent(id,t)!=null){
+                            t.main.post(()->t.finish(t.job,new IOException()));
+                            continue;
+                        }
+                        TransferQueue.activeIds.add(id);
+                        if(t.claimed.get()){t.releaseJob(t.job);continue;}
+                        (t.job.upload()?UPLOADS:DOWNLOADS).execute(()->t.run(t.job));
+                    }
                 });
     }
 
     private void queued(Job j, Transfer attempt) {
         tasks.put(j.value("id"), j);
         running.put(j,attempt);
+        failures.remove(j);
         deniedJobs.remove(j);
         j.stopped = false;
         estimates.remove(j);
@@ -552,7 +729,13 @@ public final class RemoteFilesActivity extends Activity {
 
     private static final class Transfer implements TransferQueue.Progress {
         private final Handler main = new Handler(Looper.getMainLooper());
-        private final WeakReference<RemoteFilesActivity> screen;
+        private volatile WeakReference<RemoteFilesActivity> screen;
+        final CompletableFuture<Void> finished=new CompletableFuture<>();
+        private void releaseJob(Job j){
+            String id=j.value("id");
+            if(live.remove(id,this)&&!localOperations.containsKey(id))TransferQueue.activeIds.remove(id);
+            finished.complete(null);
+        }
         private final TransferQueue queue;
         private final ConnectionShortcut machine;
         private final String identity;
@@ -613,11 +796,13 @@ public final class RemoteFilesActivity extends Activity {
         boolean withdraw() {
             if (!claimed.compareAndSet(false,true)) return false;
             lease.close();
+            releaseJob(job);
             return true;
         }
 
         void run(Job j) {
-            if (!claimed.compareAndSet(false,true)) return;
+            if (!claimed.compareAndSet(false,true)) {releaseJob(j);return;}
+            j.data.remove("failed");
             main.post(() -> {
                 RemoteFilesActivity a = activity();
                 if (a == null || a.running.get(j) != this || j.stopped) return;
@@ -626,13 +811,24 @@ public final class RemoteFilesActivity extends Activity {
             });
             try {
                 queue.active(j);
-                try (SftpClient c = SftpClient.connect(queue.context, machine, identity)) {
-                    queue.run(j, c, this);
-                }
-                main.post(() -> finish(j, null));
-            } catch (Exception e) {
-                main.post(() -> finish(j, e));
+                SftpClient client=SftpClient.connect(queue.context,machine,identity);
+                try {
+                    TransferQueue.Verification check=queue.transfer(j,client,this);
+                    VERIFY.execute(()->{
+                        try(SftpClient owned=client){
+                            check.finish();
+                            main.post(()->finish(j,null));
+                        }catch(Exception e){ failed(j,e); }
+                    });
+                }catch(Exception e){client.close();throw e;}
+            }catch(Exception e){failed(j,e);}
+        }
+
+        private void failed(Job j,Exception error){
+            if(!j.stopped && !j.data.has("done")){
+                try{j.data.put("failed",true);queue.save(j);}catch(Exception ignored){}
             }
+            main.post(()->finish(j,error));
         }
 
         @Override public void resuming(long bytes, long total) {
@@ -685,11 +881,14 @@ public final class RemoteFilesActivity extends Activity {
         }
 
         private void finish(Job j, Exception error) {
+            releaseJob(j);
             lease.close();
             RemoteFilesActivity a = activity();
             if (a == null || a.running.get(j) != this) return;
             a.running.remove(j);
             if (a.removing.contains(j)) return;
+            if(error!=null&&!j.stopped)a.failures.add(j);
+            else a.failures.remove(j);
             a.estimates.remove(j);
             a.verification.remove(j);
             if (error == null) a.transferred.remove(j);
@@ -747,9 +946,9 @@ public final class RemoteFilesActivity extends Activity {
 
     @android.annotation.TargetApi(29)
     private void saveToDownloads(Job j) {
-        if (removing.contains(j) || !saving.add(j)) return;
+        if (removing.contains(j) || !beginLocal(j,false)) return;
         render();
-        WORK.execute(() -> {
+        EXPORTS.execute(() -> {
             try {
                 ContentResolver resolver = getContentResolver();
                 boolean existing = j.data.has("downloadUri");
@@ -765,7 +964,7 @@ public final class RemoteFilesActivity extends Activity {
                 }
                 queue.save(j);
                 runOnUiThread(() -> {
-                    saving.remove(j);
+                    endLocal(j,true);
                     if (isDestroyed() || isFinishing()) return;
                     render();
                     if (!foreground) return;
@@ -778,7 +977,7 @@ public final class RemoteFilesActivity extends Activity {
                 });
             } catch (Exception failure) {
                 runOnUiThread(() -> {
-                    saving.remove(j);
+                    endLocal(j,false);
                     if (isDestroyed() || isFinishing()) return;
                     render();
                     if (foreground) message("无法保存到下载目录，请检查存储空间或使用「另存为」");
@@ -802,9 +1001,9 @@ public final class RemoteFilesActivity extends Activity {
     }
 
     private void export(Job j, Uri destination) {
-        if (!"content".equals(destination.getScheme()) || removing.contains(j) || !saving.add(j)) return;
+        if (!"content".equals(destination.getScheme()) || removing.contains(j) || !beginLocal(j,false)) return;
         render();
-        WORK.execute(
+        EXPORTS.execute(
                 () -> {
                     try {
                         try (InputStream in = new FileInputStream(queue.result(j));
@@ -820,7 +1019,7 @@ public final class RemoteFilesActivity extends Activity {
                         error(e);
                     } finally {
                         runOnUiThread(() -> {
-                            saving.remove(j);
+                            endLocal(j,true);
                             if (!isDestroyed() && !isFinishing()) render();
                         });
                     }

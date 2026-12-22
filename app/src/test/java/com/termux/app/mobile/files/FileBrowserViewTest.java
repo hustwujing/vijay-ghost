@@ -5,6 +5,7 @@ import android.graphics.*;
 import android.view.*;
 import android.widget.*;
 import com.termux.R;
+import org.robolectric.util.ReflectionHelpers;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -55,6 +56,63 @@ public class FileBrowserViewTest {
                 Robolectric.buildActivity(RemoteFilesActivity.class,intent).create()) {
             assertFalse(owner.get().isFinishing());
             assertEquals(0,owner.get().getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE);
+        }
+    }
+
+    @Test public void transferCenterReflowsAndOnlyRemovesConfirmedSubset() throws Exception {
+        android.content.Context c=org.robolectric.RuntimeEnvironment.getApplication();
+        new com.termux.app.mobile.shortcut.ConnectionShortcutRepository(c).save(
+            new com.termux.app.mobile.shortcut.ConnectionShortcut("jobs","Studio","host","demo"));
+        android.content.Intent intent=new android.content.Intent(c,RemoteFilesActivity.class).putExtra("shortcut","jobs");
+        try(org.robolectric.android.controller.ActivityController<RemoteFilesActivity> owner=
+                Robolectric.buildActivity(RemoteFilesActivity.class,intent).create()){
+            RemoteFilesActivity a=owner.get();
+            java.util.concurrent.ExecutorService metadata=ReflectionHelpers.getStaticField(RemoteFilesActivity.class,"WORK");
+            metadata.submit(()->{}).get(3,java.util.concurrent.TimeUnit.SECONDS);
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            TransferQueue queue=new TransferQueue(c,"demo",new javax.crypto.spec.SecretKeySpec(new byte[32],"AES"));
+            ReflectionHelpers.setField(a,"queue",queue);
+            Map<String,TransferQueue.Job> tasks=ReflectionHelpers.getField(a,"tasks");
+            TransferQueue.Job paused=queue.add("","notes.pdf",null);
+            paused.data.put("size",4096).put("bytes",2048);
+            tasks.put(paused.value("id"),paused);
+            for(String name:new String[]{"report.pdf","slides.pdf"}){
+                TransferQueue.Job job=queue.add("",name,null);
+                job.data.put("done","ok").put("size",1024);
+                queue.save(job);
+                tasks.put(job.value("id"),job);
+            }
+            FileBrowserView ui=ReflectionHelpers.getField(a,"browser");
+            ui.showTransfers(true);
+            ReflectionHelpers.callInstanceMethod(a,"render");
+            for(int[] size:new int[][]{{280,520},{372,788},{790,320}}){
+                int w=size[0],h=size[1];layout(ui,w,h);
+                Button filter=ui.findViewWithTag("transfer_filter"),batch=ui.findViewWithTag("transfer_batch");
+                assertTrue(filter.getHeight()>=48 && batch.getHeight()>=48);
+                assertTrue(filter.getRight()+10<=batch.getLeft()||filter.getBottom()+10<=batch.getTop());
+                if(System.getenv("VG_TREE_PREVIEW")!=null){
+                    Bitmap bitmap=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+                    ui.draw(new Canvas(bitmap));
+                    try(FileOutputStream out=new FileOutputStream(System.getenv("VG_TREE_PREVIEW")+"/transfers-"+w+".png")){
+                        bitmap.compress(Bitmap.CompressFormat.PNG,100,out);
+                    }
+                }
+            }
+            ReflectionHelpers.setField(a,"filter","已完成");
+            ReflectionHelpers.callInstanceMethod(a,"render");
+            ui.findViewWithTag("transfer_batch").performClick();
+            android.app.AlertDialog menu=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals(1,menu.getListView().getCount());
+            org.robolectric.Shadows.shadowOf(menu).clickOnItem(0);
+            android.app.AlertDialog confirm=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            assertEquals(3,tasks.size());
+            confirm.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            java.util.concurrent.ExecutorService deletes=ReflectionHelpers.getStaticField(RemoteFilesActivity.class,"DOWNLOAD_REMOVAL");
+            deletes.submit(()->{}).get(3,java.util.concurrent.TimeUnit.SECONDS);
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals(1,tasks.size());
+            assertTrue(queue.record(paused).getBaseFile().exists());
         }
     }
 

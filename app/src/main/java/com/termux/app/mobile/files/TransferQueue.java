@@ -18,7 +18,7 @@ import java.util.*;
 import javax.crypto.*;
 import javax.crypto.spec.GCMParameterSpec;
 
-/** One serial worker owns all mutable checkpoints. The UI only sets stop flags. */
+/** Each live job has one writer. Serialize atomic record scans and URI grant changes across workers. */
 final class TransferQueue {
     static final long TTL = 86400000L;
     static final String ALIAS = "relay.file.queue.v1";
@@ -121,7 +121,7 @@ final class TransferQueue {
     }
 
     void save(Job j) throws Exception {
-        write(record(j), j.data);
+        synchronized(DOWNLOAD_RECORDS) { write(record(j), j.data); }
     }
 
     void write(AtomicFile f, JSONObject data) throws Exception {
@@ -173,6 +173,8 @@ final class TransferQueue {
         }
     }
 
+    static final Set<String> activeIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     List<Job> restore() throws IOException {
         synchronized (DOWNLOAD_RECORDS) {
             return restoreRecords();
@@ -184,6 +186,10 @@ final class TransferQueue {
         List<Job> jobs = new ArrayList<>();
         for (Job j : records(false)) {
             try {
+                if (activeIds.contains(j.value("id"))) {
+                    if (owner.equals(j.value("owner"))) jobs.add(j);
+                    continue;
+                }
                 if (expired(j)
                         && (!j.upload() || !j.data.optBoolean("owned") || j.data.has("done"))) {
                     deleteFiles(j);
@@ -234,6 +240,10 @@ final class TransferQueue {
     }
 
     private void retainVerified(Uri uri) throws Exception {
+        synchronized(DOWNLOAD_RECORDS) { retainLocked(uri); }
+    }
+
+    private void retainLocked(Uri uri) throws Exception {
         ContentResolver resolver = context.getContentResolver();
         for (UriPermission p : resolver.getPersistedUriPermissions())
             if (p.isReadPermission() && uri.equals(p.getUri())) return;
@@ -249,6 +259,10 @@ final class TransferQueue {
     }
 
     void releaseUnused() {
+        synchronized(DOWNLOAD_RECORDS) { releaseLocked(); }
+    }
+
+    private void releaseLocked() {
         try {
             JSONObject owned = ownedGrants();
             if (owned.length() == 0) return;
@@ -289,8 +303,7 @@ final class TransferQueue {
     }
 
     void discard(Job j) throws IOException {
-        deleteFiles(j);
-        releaseUnused();
+        synchronized(DOWNLOAD_RECORDS) { deleteFiles(j); releaseUnused(); }
     }
 
     private void deleteFiles(Job j) throws IOException {
@@ -456,7 +469,13 @@ final class TransferQueue {
         discard(j);
     }
 
+    interface Verification { void finish() throws Exception; }
+
     void run(Job j, SftpClient s, Progress progress) throws Exception {
+        transfer(j,s,progress).finish();
+    }
+
+    Verification transfer(Job j, SftpClient s, Progress progress) throws Exception {
         active(j);
         JSONObject d = j.data;
         String path = j.value("folder") + j.value("name");
@@ -516,28 +535,33 @@ final class TransferQueue {
                 s.closeHandle(h);
                 if (in.read() != -1) throw new Changed();
             }
-            String hash = j.value("prefix");
-            if (s.stat(temp).size != size || !digest(j, s, temp, size, progress).equals(hash))
-                throw new Changed();
-            source(j, uri);
-            for (int i = 0; ; i++) {
+            return () -> {
                 active(j);
-                String name = alternate(j.value("name"), i);
-                String dest = j.value("folder") + name;
-                try {
-                    s.rename(temp, dest);
-                    d.put("published", name);
-                    break;
-                } catch (SftpClient.Status collision) {
-                    if (collision.code != 4 || i >= 999) throw collision;
+                String hash = j.value("prefix");
+                if (s.stat(temp).size != size || !digest(j, s, temp, size, progress).equals(hash))
+                    throw new Changed();
+                source(j, uri);
+                for (int i = 0; ; i++) {
+                    active(j);
+                    String name = alternate(j.value("name"), i);
+                    String dest = j.value("folder") + name;
                     try {
-                        s.stat(dest);
-                    } catch (IOException absent) {
-                        throw collision;
+                        s.rename(temp, dest);
+                        d.put("published", name);
+                        break;
+                    } catch (SftpClient.Status collision) {
+                        if (collision.code != 4 || i >= 999) throw collision;
+                        try {
+                            s.stat(dest);
+                        } catch (IOException absent) {
+                            throw collision;
+                        }
                     }
                 }
-            }
-            d.put("done", hash);
+                d.put("done", hash);
+                save(j);
+                releaseUnused();
+            };
         } else {
             s.check(path);
             SftpClient.Entry e = s.stat(path);
@@ -597,19 +621,21 @@ final class TransferQueue {
             active(j);
             String hash = d.has("prefix") && d.optLong("bytes") == e.size
                     ? j.value("prefix") : hex(sha.digest());
-            if (!downloadDigest(j, s, path, e.size, progress).equals(hash)) throw new Changed();
-            e = s.stat(path);
-            verify(d, j.value("name"), e.size, e.mtime);
-            File dest = result(j);
-            dest.getParentFile().mkdirs();
-            active(j);
-            d.put("pending", hash);
-            save(j);
-            active(j);
-            if (dest.exists() || !part(j).renameTo(dest)) throw new IOException();
-            d.put("done", d.remove("pending"));
+            return () -> {
+                active(j);
+                if (!downloadDigest(j, s, path, e.size, progress).equals(hash)) throw new Changed();
+                SftpClient.Entry after = s.stat(path);
+                verify(d, j.value("name"), after.size, after.mtime);
+                File dest = result(j);
+                dest.getParentFile().mkdirs();
+                active(j);
+                d.put("pending", hash);
+                save(j);
+                active(j);
+                if (dest.exists() || !part(j).renameTo(dest)) throw new IOException();
+                d.put("done", d.remove("pending"));
+                save(j);
+            };
         }
-        save(j);
-        if (j.upload()) releaseUnused();
     }
 }

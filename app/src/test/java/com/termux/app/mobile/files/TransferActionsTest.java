@@ -64,6 +64,8 @@ public class TransferActionsTest {
                     View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
             bar.layout(0,0,width,bar.getMeasuredHeight());
             assertEquals(inline,delete.getTop()==0);
+            if(inline)assertEquals(10,delete.getLeft()-bar.getChildAt(0).getRight());
+            else assertEquals(10,delete.getTop()-bar.getChildAt(0).getBottom());
             for(int i=0;i<3;i++) {
                 Button b=bar.getAction(i);
                 assertEquals(1,b.getLineCount());

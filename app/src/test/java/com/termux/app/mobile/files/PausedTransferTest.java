@@ -73,6 +73,10 @@ public class PausedTransferTest {
                 assertTrue(controls(jobs,0).getAction(0).performClick());
                 assertEquals("等待续传", status.get(second));
                 assertFalse(second.stopped);
+                // Withdraw the last queued retry before unblocking metadata. Network
+                // workers now outlive the metadata queue and the containing screen.
+                controls(jobs,0).getAction(0).performClick();
+                assertEquals("已暂停",status.get(second));
             } finally {
                 release.countDown();
                 work.submit(()->{}).get(5,TimeUnit.SECONDS);
@@ -114,6 +118,14 @@ public class PausedTransferTest {
             ReflectionHelpers.callInstanceMethod(a,"render");
             LinearLayout jobs = ReflectionHelpers.getField(a,"jobs");
             ExecutorService deletes=ReflectionHelpers.getStaticField(RemoteFilesActivity.class,"DOWNLOAD_REMOVAL");
+            ReflectionHelpers.setField(a,"filter","已完成");
+            ReflectionHelpers.callInstanceMethod(a,"render");
+            assertEquals(4,jobs.getChildCount());
+            ReflectionHelpers.setField(a,"filter","已暂停");
+            ReflectionHelpers.callInstanceMethod(a,"render");
+            assertEquals(2,jobs.getChildCount());
+            ReflectionHelpers.setField(a,"filter","全部");
+            ReflectionHelpers.callInstanceMethod(a,"render");
             Future<Boolean> busy=work.submit(()->release.await(15,TimeUnit.SECONDS));
             try {
                 ReflectionHelpers.setField(a,"exportId",exporting.value("id"));
