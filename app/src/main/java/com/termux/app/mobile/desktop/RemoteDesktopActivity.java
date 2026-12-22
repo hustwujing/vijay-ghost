@@ -845,6 +845,12 @@ public final class RemoteDesktopActivity extends Activity {
         void event(Event event, Failure failure) {
             if (!valid()) return;
             if (event == Event.FAILED || event == Event.CLOSED) {
+                // A peer can close the signaling stream before WebView reports an ICE failure.
+                // Preserve the observed stage without guessing why the connection ended.
+                if (failure == null && preparing == DesktopProgress.Step.MEDIA && !paused) {
+                    failed("HANDOFF_MEDIA_FAILED", "建立低延迟媒体连接时中断", DesktopLogEvent.Outcome.FAILURE);
+                    return;
+                }
                 String message = failure == Failure.DEVICE_PROOF_REJECTED ? "设备验证未完成" :
                     failure == Failure.PASSWORD_REJECTED ? "桌面连接密码未通过" :
                     failure == Failure.ICE_DIRECT_FAILED ? "低延迟媒体连接未建立" : "低延迟连接未能建立";
