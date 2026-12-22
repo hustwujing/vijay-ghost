@@ -13,4 +13,4 @@ if ! ssh -F "$config" -O check relay >/dev/null 2>&1; then
   exit 69
 fi
 # Reverse forwarding is maintained independently by the Android foreground service.
-exec expect "$script_dir/bastion-session.exp" "$config" "$machine"
+exec expect "$script_dir/bastion-session.exp" "$config" "$machine" 30 "${2:-}"

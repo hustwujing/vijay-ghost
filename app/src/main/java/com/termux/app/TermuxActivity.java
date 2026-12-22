@@ -27,6 +27,7 @@ import android.widget.RelativeLayout;
 import android.widget.Toast;
 
 import com.termux.R;
+import com.termux.app.mobile.runtime.BastionSessions;
 import com.termux.app.api.file.FileReceiverActivity;
 import com.termux.app.terminal.TermuxActivityRootView;
 import com.termux.app.terminal.TermuxTerminalSessionActivityClient;
@@ -398,7 +399,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         if (command != null && command.endsWith("/connect-target") && arguments != null && arguments.length == 1) {
             arguments = new String[]{arguments[0], String.valueOf(new com.termux.app.mobile.terminal.TerminalPreferences(this).get().remoteTmux)};
         }
-        final String[] sessionArguments = arguments;
+        final String bastionToken = command.endsWith("/connect-bastion") && arguments!=null && arguments.length==1
+            ? java.util.UUID.randomUUID().toString().replace("-","") : null;
+        final String[] sessionArguments = bastionToken==null ? arguments : new String[]{arguments[0],bastionToken};
         if (mTerminalProductivity != null) mTerminalProductivity.refresh(mMobileRelayKeyboard);
         String sessionName = intent.getStringExtra(EXTRA_MOBILE_RELAY_SESSION_NAME);
         String identity = intent.getStringExtra(EXTRA_MOBILE_RELAY_CONNECTION_ID);
@@ -419,9 +422,10 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                     TermuxConstants.TERMUX_HOME_DIR_PATH, false, sessionName);
             if (session != null) {
                 MobileRelaySessions.remember(session.getTerminalSession(), identity);
+                if(bastionToken!=null)BastionSessions.watch(this,identity,bastionToken,session.getTerminalSession());
                 mTermuxTerminalSessionActivityClient.setCurrentSession(session.getTerminalSession());
                 if (mMobileRelayKeyboard) mTerminalView.postDelayed(this::showMobileRelayKeyboard, 300);
-            }
+            } else if (bastionToken!=null && identity!=null) BastionSessions.failed(identity);
         });
         return true;
     }

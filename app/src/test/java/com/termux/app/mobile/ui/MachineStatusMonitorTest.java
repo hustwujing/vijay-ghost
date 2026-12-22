@@ -61,6 +61,26 @@ public class MachineStatusMonitorTest {
             assertEquals(4,calls.get());
         } finally {monitor.close();}
     }
+    @Test public void bastionNeverOpensDesktopProbeOrAssumesRelayImpliesSuccess(){
+        MachineStatusMonitor monitor=new MachineStatusMonitor();
+        TextView label=new TextView(RuntimeEnvironment.getApplication());
+        String id="test|jump|BASTION|dev|";
+        AtomicInteger calls=new AtomicInteger();
+        try {
+            monitor.bindBastion(id,label);
+            monitor.start(()->ShadowNetwork.newInstance(42),target->{calls.incrementAndGet();return Status.READY;});
+            assertTrue(label.getText().toString().contains("状态未知"));
+            com.termux.app.mobile.runtime.BastionSessions.starting(id);
+            advance(2);
+            assertTrue(label.getText().toString().contains("连接中"));
+            com.termux.app.mobile.runtime.BastionSessions.failed(id);
+            advance(2);
+            assertTrue(label.getText().toString().contains("连接失败"));
+            advance(60);
+            assertEquals(0,calls.get());
+        } finally {monitor.close();}
+    }
+
     void advance(int seconds) {
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(seconds,TimeUnit.SECONDS);
     }

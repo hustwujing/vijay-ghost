@@ -2,7 +2,7 @@ set config [lindex $argv 0]
 set machine [lindex $argv 1]
 if {![regexp {^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$} $machine]} { exit 2 }
 set timeout 30
-if {[llength $argv] == 3 && [string is integer -strict [lindex $argv 2]]} {
+if {[llength $argv] >= 3 && [string is integer -strict [lindex $argv 2]]} {
     set timeout [lindex $argv 2]
 }
 log_user 1
@@ -31,11 +31,35 @@ proc resize {} {
 }
 trap resize WINCH
 resize
-# Only match the observed Relay identity, not arbitrary arrows in target output.
-interact {
-    -o -ex $relay_prompt {
-        send_user "\n已返回 Relay 菜单：目标会话已结束，或机器不存在／无访问权限。请检查机器名后重新连接。\n"
-        catch {close}; catch {wait}; exit 69
+proc returned {} {
+    send_user "\n已返回 Relay 菜单：目标会话已结束，或机器不存在／无访问权限。请检查机器名后重新连接。\n"
+    catch {close}; catch {wait}; exit 69
+}
+# Observe the initial shell prompt without sending a command or retaining text.
+# A fresh random marker belongs to this terminal only. Relay banners, echoed
+# jump commands and a prompt for another host cannot satisfy this pattern.
+set resume 1
+set token [lindex $argv 3]
+if {[regexp {^[a-f0-9]{32}$} $token] && [info exists env(TMPDIR)]} {
+    set marker [file join $env(TMPDIR) "mr-bastion-$token"]
+    set host [string map {. {\.}} $machine]
+    set color {(?:\x1b\[[0-9;]*m)*}
+    set prompt [format {[^\r\n @:]{1,64}%s@%s%s%s(?:[: ]|\])[^\r\n]{0,160}[#$%%]([ \t]|$)} $color $color $host $color]
+    set resume 0
+    set until [expr {[clock seconds]+45}]
+    interact {
+        -o -ex $relay_prompt {returned}
+        -nobuffer -re $prompt {
+            if {[clock seconds] <= $until} {catch {close [open $marker {WRONLY CREAT EXCL} 0600]}}
+            set resume 1
+            return
+        }
+        timeout 45 {set resume 1; return}
+    }
+}
+if {$resume} {
+    interact {
+        -o -ex $relay_prompt {returned}
     }
 }
 if {[catch {wait} result]} { exit 0 }

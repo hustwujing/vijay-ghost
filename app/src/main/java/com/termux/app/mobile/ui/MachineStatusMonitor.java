@@ -13,6 +13,7 @@ import android.text.style.RelativeSizeSpan;
 import android.widget.TextView;
 
 import com.termux.R;
+import com.termux.app.mobile.runtime.BastionSessions;
 import com.termux.app.mobile.desktop.DesktopProbeClient;
 import com.termux.app.mobile.desktop.DesktopRoutePlanner.ProbeResult;
 import com.termux.app.mobile.shortcut.ConnectionShortcut;
@@ -64,6 +65,7 @@ public final class MachineStatusMonitor {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final List<Row> rows = new ArrayList<>();
+    private final List<Runnable> bastions = new ArrayList<>();
     private Probe probe;
     private java.util.function.Supplier<Network> network;
     private Network active;
@@ -73,6 +75,35 @@ public final class MachineStatusMonitor {
         Row row = new Row(target, label);
         rows.add(row);
         label.setOnClickListener(v -> { if (running) row.check(); });
+    }
+
+    public void bindBastion(String identity,TextView label) {
+        Runnable update=()->{
+            BastionSessions.State state=BastionSessions.state(identity);
+            String title;
+            int color;
+            switch(state){
+                case CONNECTED: title="已连接"; color=R.color.mr_green; break;
+                case CONNECTING: title="连接中…"; color=R.color.mr_blue; break;
+                case FAILED: title="连接失败"; color=R.color.mr_danger; break;
+                default: title="状态未知"; color=R.color.mr_secondary;
+            }
+            long last=BastionSessions.lastConnected(label.getContext(),identity);
+            String detail="  ·  公司堡垒机";
+            if(last>0)detail+="\n最近连接成功  "+new java.text.SimpleDateFormat(
+                    "yyyy-MM-dd HH:mm",java.util.Locale.ROOT).format(new java.util.Date(last));
+            String primary="●  "+title;
+            SpannableString text=new SpannableString(primary+detail);
+            text.setSpan(new ForegroundColorSpan(RelayUi.color(label.getContext(),R.color.mr_secondary)),
+                primary.length(),text.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            text.setSpan(new RelativeSizeSpan(.92f),primary.length(),text.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            if(!text.toString().contentEquals(label.getText())){
+                label.setTextColor(RelayUi.color(label.getContext(),color));
+                label.setText(text);
+            }
+        };
+        bastions.add(update);
+        update.run();
     }
 
     public void start(Context host) {
@@ -87,11 +118,12 @@ public final class MachineStatusMonitor {
     }
 
     void start(java.util.function.Supplier<Network> network, Probe probe) {
-        if (running || rows.isEmpty()) return;
+        if (running || (rows.isEmpty() && bastions.isEmpty())) return;
         this.network = network;
         this.probe = probe;
         active = network.get();
         running = true;
+        for (Runnable update : bastions) update.run();
         for (Row row : rows) row.check();
         ui.postDelayed(tick, 2000);
     }
@@ -99,6 +131,7 @@ public final class MachineStatusMonitor {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (!running) return;
+            for (Runnable update : bastions) update.run();
             Network next = network.get();
             boolean changed = !Objects.equals(next, active);
             active = next;
@@ -117,7 +150,7 @@ public final class MachineStatusMonitor {
         ui.removeCallbacks(tick);
         for (Row row : rows) row.cancel();
     }
-    public void clear() { stop(); rows.clear(); }
+    public void clear() { stop(); rows.clear(); bastions.clear(); }
     public void close() { clear(); worker.shutdownNow(); }
 
     static String age(long elapsed) {

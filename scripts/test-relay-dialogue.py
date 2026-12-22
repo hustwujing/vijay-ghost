@@ -38,6 +38,12 @@ if '-tt' in sys.argv:
         print('No matching host', flush=True)
         print(prompt, end='', flush=True)
         time.sleep(3); sys.exit(0)
+    if mode == 'success':
+        print('\\x1b[32mtester@dev-01\\x1b[0m:~$ ',end='',flush=True)
+    elif mode == 'wrong-host':
+        print('tester@dev-012:~$ ',end='',flush=True)
+    elif mode == 'short-host':
+        print('[root@dev-01 ~]# ',end='',flush=True)
     print('TARGET_READY', flush=True)
     command = sys.stdin.readline().strip()
     print('USER_INPUT=' + command, flush=True)
@@ -166,13 +172,19 @@ class RelayDialogueTest(unittest.TestCase):
     def test_bastion_jump_and_interactive_handoff(self):
         self.bastion_session('success', 0, b'USER_INPUT=echo hello')
 
+    def test_bastion_requires_target_prompt_not_a_banner_or_other_host(self):
+        for mode in ('wrong-host','banner','short-host'):
+            self.bastion_session(mode,0,b'USER_INPUT=echo hello')
+
     def test_bastion_reports_return_to_relay_menu(self):
         self.bastion_session('returned-menu', 69, '已返回 Relay 菜单'.encode())
 
     def bastion_session(self, mode, expected_code, expected_output):
         master, slave = pty.openpty()
-        process = subprocess.Popen(['expect', str(BIN/'bastion-session.exp'), '/dev/null', 'dev-01', '2'],
-            stdin=slave, stdout=slave, stderr=slave, env=dict(self.env, TEST_MODE=mode))
+        token = '0123456789abcdef' * 2
+        marker = self.path / ('mr-bastion-' + token)
+        process = subprocess.Popen(['expect', str(BIN/'bastion-session.exp'), '/dev/null', 'dev-01', '2',token],
+            stdin=slave, stdout=slave, stderr=slave, env=dict(self.env, TEST_MODE=mode,TMPDIR=str(self.path)))
         os.close(slave)
         output = b''
         try:
@@ -189,6 +201,11 @@ class RelayDialogueTest(unittest.TestCase):
                 if process.poll() is not None: break
             self.assertIn(expected_output, output)
             self.assertEqual(expected_code, process.wait(timeout=3), output)
+            self.assertEqual(mode in ('success','short-host'), marker.exists(), output)
+            if marker.exists():
+                self.assertEqual(b'',marker.read_bytes())
+                marker.unlink()
+            if mode=='success': self.assertIn(b'tester@dev-01',output)
         finally:
             if process.poll() is None: process.kill(); process.wait()
             os.close(master)

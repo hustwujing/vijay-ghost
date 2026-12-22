@@ -28,6 +28,7 @@ import com.termux.app.mobile.enrollment.TotpEnrollmentActivity;
 import com.termux.app.mobile.credential.AndroidKeystoreRelayCredentialStore;
 import com.termux.app.mobile.credential.RelayCredentialStore;
 import com.termux.app.mobile.runtime.RelayAuthenticator;
+import com.termux.app.mobile.runtime.BastionSessions;
 import com.termux.app.mobile.runtime.RelayConnectionController;
 import com.termux.app.mobile.phonekey.PhoneKeyManagerActivity;
 import com.termux.app.mobile.runtime.RuntimeProvisioner;
@@ -293,6 +294,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
         machines.clear();
         android.content.SharedPreferences home = favorites();
         String recent = home.getString("recent", "");
+        String account = stateRepository.load().getAccount();
         List<ConnectionShortcut> shortcuts = new java.util.ArrayList<>(shortcutRepository.list());
         shortcuts.sort(java.util.Comparator.comparingInt(m ->
             (home.getBoolean("pin." + m.getId(),false) ? 0 : 2) + (recent.equals(m.getId()) ? 0 : 1)));
@@ -344,6 +346,8 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 availability.setMinHeight(RelayUi.dp(this,48));
                 availability.setGravity(android.view.Gravity.CENTER_VERTICAL);
                 machines.bind(shortcut, availability);
+            } else {
+                machines.bindBastion(BastionSessions.identity(account,shortcut),availability);
             }
             RelayUi.space(card, 4);
             boolean connecting = CONNECTING.get() && id.equals(activeShortcutId);
@@ -506,6 +510,9 @@ public final class MobileRelayActivity extends AppCompatActivity {
             if (password != null) Arrays.fill(password, '\0');
             return;
         }
+        String bastion = shortcut!=null && shortcut.getType()==ConnectionShortcut.Type.BASTION
+            ? BastionSessions.identity(stateRepository.load().getAccount(),shortcut) : null;
+        if(bastion!=null)BastionSessions.starting(bastion);
         activeShortcutId = shortcut == null ? null : shortcut.getId();
         if (shortcut != null) favorites().edit().putString("recent",shortcut.getId())
             .putBoolean("desktopRecent",false).apply();
@@ -513,6 +520,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
         setConnectionControlsEnabled(false);
         statusView.setText(R.string.mobile_relay_connecting);
         new Thread(() -> {
+            boolean launching=false;
             Consumer<MobileRelayActivity> result = activity ->
                 activity.statusView.setText(R.string.mobile_relay_connect_failed);
             try {
@@ -561,8 +569,8 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 terminal.putExtra(TermuxActivity.EXTRA_MOBILE_RELAY_SESSION_NAME,
                     "relay-" + shortcut.getId());
                 terminal.putExtra(TermuxActivity.EXTRA_MOBILE_RELAY_CONNECTION_ID,
-                    state.getAccount() + "|" + shortcut.getId() + "|" + shortcut.getType() +
-                        "|" + shortcut.getHost() + "|" + shortcut.getUser());
+                    BastionSessions.identity(state.getAccount(),shortcut));
+                launching=true;
                 result = activity -> {
                     RelayTunnelService.ensureStarted(activity, password!=null);
                     activity.startActivity(terminal);
@@ -574,6 +582,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 // Keep the generic failure result; never expose credential-bearing errors.
             } finally {
                 if (password != null) Arrays.fill(password, '\0');
+                if(bastion!=null && !launching)BastionSessions.failed(bastion);
                 Consumer<MobileRelayActivity> completion = result;
                 runOnUiThread(() -> connectionOperation.complete(completion, () -> {
                     if (shortcut != null && shortcut.getType() == ConnectionShortcut.Type.SSH)

@@ -63,12 +63,12 @@
     },
     {
       "path": "bin/connect-bastion",
-      "sha256": "d04e481afcd3a01b714e4d49120a030b7a9b7e111bcea50ac4d68ed3a116cae7",
+      "sha256": "146317656e425df7994f3a88fdbcea16a306d9d25353473baa24ca889b64a126",
       "executable": true
     },
     {
       "path": "bin/bastion-session.exp",
-      "sha256": "748f18f6e82fd24063187fd6396187cf1dd1fd248b586fa680879b650747f67f",
+      "sha256": "e8325fb82a6846f98d83b1a02de91ff4ada0ace0522322d2e8960547ae421909",
       "executable": false
     }
   ]
