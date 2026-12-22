@@ -119,6 +119,7 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
   nav.onpointerdown=e=>{
     e.preventDefault();e.stopPropagation();
     if(!enabled()||!e.isPrimary||e.button!==0||fingers.size)return;
+    window.dispatchEvent(new Event('manualviewport'));
     const r=nav.getBoundingClientRect(),v=box.getBoundingClientRect();
     const inside=e.clientX>=v.left&&e.clientX<=v.right&&e.clientY>=v.top&&e.clientY<=v.bottom;
     navDrag={id:e.pointerId,dx:inside?(e.clientX-r.left)/r.width-cx:0,
@@ -167,12 +168,18 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
     lens.hidden=false;
     frame=requestAnimationFrame(drawLens);
   }
+  let focusTarget=null;
   function layout(){
     clearLens();
     [w,h]=size();
     W=root.clientWidth; H=root.clientHeight;
     if(!w||!h||!W||!H){hideMap();return}
     minimum=Math.min(W/w,H/h);
+    if(focusTarget&&!typing){
+      const [l,t,rw,rh]=focusTarget;
+      geometry='free';zoom=clamp(Math.min(W/(w*rw),H/(h*rh))/minimum,1,12);
+      cx=l+rw/2;cy=t+rh/2;
+    }
     // Android can resize the viewport again after the IME gains focus.
     if(typing){
       zoom=Math.min(64,Math.max(2,typing.scale/minimum));
@@ -185,6 +192,7 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
     cx=(W/2-left)/(w*scale);
     cy=(H/2-top)/(h*scale);
     render(left,top,scale,geometry);
+    if(showing&&control&&enabled())window.dispatchEvent(new Event('desktopviewport'));
     position();
     alignMap();
   }
@@ -332,6 +340,7 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
       else state=state==='pair'?'scroll':'move';
     }
     if(state==='zoom'){
+      if(focusTarget)window.dispatchEvent(new Event('manualviewport'));
       typing=null;
       const relative=surface===pad;
       const anchorX=relative?x:(last.x-left)/(w*scale),anchorY=relative?y:(last.y-top)/(h*scale);
@@ -346,12 +355,15 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
       velocity={x:clamp(dx*2/dt,-3,3),y:clamp(dy*2/dt,-3,3),at:p.time,count:(velocity?.count||0)+1};
       send({kind:'scroll',x:Math.round(dx*2),y:Math.round(dy*2)});
     }else if(state==='pan'){
+      if(focusTarget)window.dispatchEvent(new Event('manualviewport'));
       typing=null;
       cx-=dx/(w*scale); cy-=dy/(h*scale);
       layout();showMap();
     }else{
       const speed=Math.hypot(dx,dy)/Math.max(8,p.time-last.time);
       // Low-speed precision, 1:1 near 0.45 px/ms, capped fast swipes.
+      if(speed>1.7&&mode==='trackpad'&&!cursor.getAnimations?.().length)
+        cursor.animate?.([{boxShadow:'0 0 0 3px #83ffdf'},{boxShadow:'0 0 0 20px #83ffdf00'}],450);
       const gain=sensitivity*clamp(1+acceleration*(-.65+2.65*speed*speed/(speed*speed+.64)),.25,4);
       if(mode==='direct')move((p.x-left)/(w*scale),(p.y-top)/(h*scale),state);
       else move(x+dx*gain/(w*scale),y+dy*gain/(h*scale),state);
@@ -451,6 +463,21 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
     live(){showing=true;syncPad();layout();showMap()},
     showMap,get zoomed(){return magnify||overflow()},
     stop(){showing=false;reset();syncPad();clearTimeout(hintTimer)},
+    region(){
+      if(!scale||!overflow())return '';
+      return [-left/(w*scale),-top/(h*scale),(W-left)/(w*scale),(H-top)/(h*scale)]
+        .map(n=>clamp(Math.round(n*1000),0,1000)).join(',');
+    },
+    focusRect(rect){
+      if(fingers.size||navDrag||typing)return;
+      if(!Array.isArray(rect)||rect.length!==4||!rect.every(n=>Number.isInteger(n)&&n>=0&&n<=10000)||rect[2]<1||rect[3]<1)return;
+      focusTarget=rect.map(n=>n/10000);layout();changed();
+    },
+    releaseFocus(){focusTarget=null},
+    locate(){
+      cx=x;cy=y;cursor.hidden=false;layout();
+      cursor.animate?.([{boxShadow:'0 0 0 0 #71ffcb'},{boxShadow:'0 0 0 26px #71ffcb00'}],{duration:480,iterations:2});
+    },
     snapshot(){
       const base=typing||{geometry,zoom,cx,cy};
       return [base.geometry,...[base.zoom,base.cx,base.cy,x,y].map(v=>Math.round(v*1e6)),mode,Math.round(sensitivity*10)];
@@ -772,7 +799,7 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
        Keep the portrait controls in place and reserve space for the desktop. */
     #desktopStage.imePortrait{flex-direction:column}
     #desktopStage.imePortrait #controlZone:not(.direct){
-      display:flex;flex-direction:column;flex:0 0 var(--tray-height);max-height:calc(100% - clamp(90px,29%,166px));
+      padding-top:12px;display:flex;flex-direction:column;flex:0 0 var(--tray-height);max-height:calc(100% - clamp(90px,29%,166px));
       margin:0 10px max(10px,env(safe-area-inset-bottom));gap:8px}
     #desktopStage.imePortrait #controlZone .windowRow{height:auto;flex-direction:row;gap:7px}
     #desktopStage.imePortrait #controlZone .windowRow button{min-height:50px}
@@ -782,7 +809,7 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
     }
     @media(max-width:339px) and (max-height:430px), (max-height:330px){
       #desktopStage.imePortrait #controlZone:not(.direct){
-        gap:4px;margin:0 4px 4px;max-height:calc(100% - 68px)}
+        padding-top:0;gap:4px;margin:0 4px 4px;max-height:calc(100% - 68px)}
       #desktopStage.imePortrait #controlZone #padShortcuts{display:flex;gap:2px}
       #desktopStage.imePortrait #controlZone #padShortcuts button,
       #desktopStage.imePortrait #controlZone .windowRow button{
@@ -856,6 +883,7 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
     if(pinnedWidth || controls.mode!=='trackpad')return;
     pinnedWidth=innerWidth;
     zone.style.setProperty('--tray-height',zone.getBoundingClientRect().height+'px');
+    zone.style.flexBasis='';
     stage.classList.add(landscape.matches?'imeWide':'imePortrait');
   }
   function unpinTray(){
@@ -869,9 +897,34 @@ function installPadTray({controls,enabled,shortcut,windowAction,keyboard,decorat
   window.addEventListener('resize',()=>{
     if(pinnedWidth && innerWidth!==pinnedWidth)unpinTray();
   });
+  const grip=create(zone,'div','padResize');
+  grip.setAttribute('aria-label','拖动调整触摸板尺寸');
+  let resizing=null;
+  function applyPad(){
+    const ratio=prefs?.padSize?.(landscape.matches)||0;
+    const limit=landscape.matches?'196px':'240px';
+    zone.style.flexBasis=ratio&&controls.mode==='trackpad'&&!pinnedWidth?'max('+limit+','+ratio+'%)':'';
+  }
+  grip.onpointerdown=e=>{
+    if(!allowed()||!e.isPrimary)return;
+    e.preventDefault();controls.reset();grip.setPointerCapture(e.pointerId);resizing=e.pointerId;
+  };
+  grip.onpointermove=e=>{
+    if(e.pointerId!==resizing)return;
+    const r=stage.getBoundingClientRect(),w=landscape.matches;
+    const amount=w?(r.right-e.clientX)/r.width:(r.bottom-e.clientY)/r.height;
+    const n=Math.min(w?53:68,Math.max(w?Math.max(26,19600/r.width):Math.max(34,24000/r.height),Math.round(amount*100)));
+    zone.style.flexBasis=Math.round(n)+'%';
+  };
+  grip.onpointerup=e=>{
+    if(e.pointerId===resizing&&zone.style.flexBasis.endsWith('%'))prefs?.savePadSize?.(landscape.matches,parseInt(zone.style.flexBasis)||0);
+    resizing=null;
+  };
+  grip.onpointercancel=()=>{resizing=null;applyPad()};
   const local=[null,null];
   function sync(){
     const track=controls.mode==='trackpad';
+    if(resizing===null)applyPad();
     // Reuse the same controls so pressed state and scale labels survive mode changes.
     const tools=track?bar:mouse;
     if(fit.parentNode!==tools || tools.lastChild!==fit)tools.append(lens,fit);
@@ -974,15 +1027,46 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   let [seen,right,height,direct,speed]=(window.DesktopPreferences?.load()||'0,1,62,0,10').split(',').map(Number);
   const prefs=window.DesktopPreferences;
   const save=()=>prefs?.save([seen,right,height,direct,speed].join(','));
-  const stored=prefs?.loadMachine?.()||'';
+  const orient=matchMedia('(orientation: landscape)');
+  let wide=orient.matches;
+  const stored=prefs?.geometryFor?.(wide)||prefs?.loadMachine?.()||'';
   const [view,z,mode]=stored.split(',');
-  const center=(prefs?.center?.()||'500000,500000').split(',').map(Number);
+  const center=(prefs?.centerFor?.(wide)||prefs?.center?.()||'500000,500000').split(',').map(Number);
   const restored=stored&&controls.restore([view,Number(z),center[0],center[1],500000,500000,
     mode==='pan'&&!pan?'trackpad':mode,speed]);
   // Never write temporary IME geometry or cursor coordinates to disk.
-  let saved=stored;
+  let saved=stored,focus=false,prior=null,focusKey,focusTimer;
+  function stopFocus(restore=true){
+    if(!focus)return;
+    focus=false;controls.releaseFocus();
+    focusKey.dataset.value='关闭';
+    clearTimeout(focusTimer);
+    if(restore&&prior)controls.restore(prior);
+    prior=null;
+  }
+  window.addEventListener('manualviewport',()=>stopFocus(false));
+  get('fit').addEventListener('click',()=>stopFocus(false),true);
+  function requestRect(){
+    if(!focus||!enabled()||document.hidden||controls.active)return;
+    toolsRequest('rect');
+  }
+  function orientation(){
+    if(!prefs?.geometryFor||!dock.hidden||wide===orient.matches)return;
+    stopFocus(false);
+    wide=orient.matches;
+    const [g,z,m]=(prefs.geometryFor(wide)||'fit,1000000,trackpad').split(',');
+    const [u,v]=prefs.centerFor(wide).split(',').map(Number);
+    const snap=controls.snapshot();
+    controls.restore([g,+z,u,v,snap[4],snap[5],m==='pan'&&!pan?'trackpad':m,speed]);
+  }
+  orient.addEventListener('change',orientation);
   function remember(){
     const [geometry,zoom,u,v,,,inputMode]=controls.snapshot();
+    if(focus)return;
+    if(enabled()&&prefs?.saveView){
+      prefs.saveView(wide,[geometry,zoom,inputMode].join(','),u,v);
+      return;
+    }
     if(enabled()&&u>=0&&v>=0)prefs?.saveCenter?.(u,v);
     const next=[geometry,zoom,inputMode].join(',');
     if(next!==saved){
@@ -1046,7 +1130,26 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     #tools .toolList>button[data-value]:after{content:attr(data-value);font-size:13px;line-height:1.4;text-align:right;color:var(--mint);max-width:52%;overflow-wrap:anywhere}
     #tools #curtainToggle:disabled:after{color:#c6cedd}
     #tools #displayChoices{padding:6px 10px;color:var(--soft);text-align:center}
-    #tools #displayChoices button{padding:9px 12px;margin:2px;background:#283c52}
+    #tools #displayChoices:not(:empty){display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:8px}
+    #tools #displayChoices button{padding:8px;margin:0;background:#283c52}
+    #tools #displayChoices img{display:block;width:100%;height:72px;object-fit:contain;margin-bottom:5px}
+    #padResize{display:grid;place-items:center;touch-action:none;position:absolute;inset:-12px 30% auto;height:24px;z-index:3}
+    #padResize:before{content:'';width:46px;height:4px;border-radius:6px;background:#7793ac}
+    #controlZone{position:relative}
+    #desktopStage:not(.imePortrait):not(.imeWide) #controlZone:not(.direct){padding-top:12px}
+    @media(orientation:landscape){
+      #desktopStage:not(.imePortrait):not(.imeWide) #controlZone:not(.direct){padding:0 0 0 12px}
+    }
+    @media(max-height:300px){
+      #desktopStage:not(.imePortrait):not(.imeWide) #controlZone:not(.direct){padding:0}
+    }
+    #controlZone.direct #padResize,#desktopStage.imeWide #padResize,#desktopStage.imePortrait #padResize{display:none}
+    @media(orientation:landscape){#padResize{inset:30% auto 30% -12px;width:24px;height:auto}#padResize:before{width:4px;height:40px}}
+    @media(max-height:300px){#padResize{display:none}}
+    #tools #keyScope{color:var(--mint);padding-inline:0}
+    #customKeys select{background:#233549;color:inherit;border-radius:10px;min-height:44px;padding:6px;border:0;max-width:100%}
+    #customKeys{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+    #customKeys button{border-radius:10px;background:#263950}
     #tools #displayChoices button:disabled{color:var(--mint)}
     #tools .toolFoot{display:flex;gap:10px;flex:none;align-items:center}
     #tools .toolFoot button{flex:1;display:flex;align-items:center;justify-content:center;gap:8px;border-radius:13px}
@@ -1187,6 +1290,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     (open?head:document.body).append(launcher);
     if(open){body.scrollTop=0;place();if(windowsOnly)windowTools?.refresh()}
     else {
+      screens.replaceChildren();screens.dataset.token='';
       if(toolList){clearTimeout(toolTimeout);toolList.replaceChildren();toolList.hidden=true}
       windowTools?.cancel();controls.showMap?.()
     }
@@ -1205,7 +1309,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     if(automatic)input.type='text';
     automatic=false;
     dock.hidden=editor.hidden=true;
-    tray?.unpinTray();
+    tray?.unpinTray();orientation();
     if(menu.classList.contains('editing')){
       menu.classList.remove('editing');
       shade.hidden=menu.hidden;
@@ -1353,6 +1457,8 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     label.innerHTML='灵敏度<input type="range" min="5" max="30" aria-label="触控板灵敏度"><output></output>';
     const range=label.querySelector('input');
     range.value=speed;
+    const locate=decorate(button(session,'定位鼠标',()=>{collapse();controls.locate()}),'mouse');
+    locate.id='locatePointer';
     const tuning=document.createElement('div');
     tuning.id='pointerRows';tuning.hidden=true;
     const show=button(gestures,'指针设置',()=>{
@@ -1407,6 +1513,12 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   if(control){chooseActions(false,false);restoreActions()}
   let toolList,toolTimeout;
   if(control&&toolsRequest){
+    focusKey=decorate(button(session,'窗口聚焦',()=>{
+      if(focus){stopFocus();return}
+      prior=controls.snapshot();focus=true;focusKey.dataset.value='定位中';requestRect();
+      focusTimer=setTimeout(()=>{if(focus){stopFocus();focusKey.dataset.value='未收到窗口位置'}},3200);
+    }),'lens');
+    focusKey.id='focusWindow';focusKey.dataset.value='关闭';
     toolList=document.createElement('div');
     toolList.id='windowChoices';
     const picker=decorate(button(session,'切换窗口',()=>{
@@ -1422,6 +1534,21 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     session.append(toolList);
   }
   function toolsResult(data){
+    if(data.kind==='rect'){
+      if(focus&&enabled()){
+        clearTimeout(focusTimer);
+        if(!data.rect?.length){stopFocus();focusKey.dataset.value='无可聚焦窗口';return}
+        focusKey.dataset.value='跟随中';controls.focusRect(data.rect);
+      }
+      return;
+    }
+    if(data.kind==='preview'){
+      if(menu.hidden||screens.dataset.token!==data.token||!Number.isInteger(data.index)||
+          !/^[A-Za-z0-9+/=]{1,24000}$/.test(data.jpeg))return;
+      const b=screens.children[data.index-1];if(!b||b.querySelector('img'))return;
+      const img=document.createElement('img');img.src='data:image/jpeg;base64,'+data.jpeg;
+      img.alt='';b.prepend(img);return;
+    }
     if(!toolList||menu.hidden||toolList.hidden||!enabled()||document.hidden)return;
     clearTimeout(toolTimeout);
     if(data.kind==='selected'){
@@ -1495,6 +1622,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
   };
   return {
     pause,attach,hideKeys,restoreActions,toolsResult,suggestScene,
+    appContext(tag){keys?.application(tag)},
     focusField(kind){
       if(!control||!enabled()||!menu.hidden||!guide.hidden||document.hidden)return false;
       if(kind==='none'){
@@ -1516,6 +1644,7 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     refreshWindows(){restoreActions();tray?.refresh()},
     pollWindows(){
       if(!windowAction||!enabled()||document.hidden)return;
+      requestRect();
       // The regular row is hidden while presenting; keep probing for exit.
       if(slideMode||(!menu.hidden&&!menu.classList.contains('windowsOnly'))||tray?.rowHidden()){
         windowAction('status');
@@ -1524,7 +1653,8 @@ window.installDesktopToolbar=function({controls,control,enabled,editor,shortcut,
     displaySelected(index){
       if(displayButton)displayButton.dataset.value='显示器 '+index;
     },
-    displays(count,current,choose,reason){
+    displays(count,current,choose,reason,token){
+      screens.dataset.token=token||'';
       if(displayButton){
         if(count)displayButton.dataset.value='显示器 '+current;
         else delete displayButton.dataset.value;
@@ -1716,6 +1846,18 @@ function installShortcutKeys({strip,input,enabled,shortcut}){
   },true);
   const chords={Escape:'Esc',Tab:'Tab',Left:'←',Up:'↑',Down:'↓',Right:'→',Backspace:'⌫',
     'Cmd+C':'⌘C','Cmd+X':'⌘X','Cmd+V':'⌘V','Cmd+A':'⌘A','Cmd+Z':'⌘Z','Cmd+Tab':'⌘Tab','Cmd+Space':'⌘空格','Ctrl+C':'Ctrl C'};
+  let application='',appKeys=[],appRefresh;
+  const parseCombos=value=>(value||'').split(',').filter(c=>/^(?:(?:Cmd|Ctrl|Option|Shift)\+){1,4}(?:[A-Z0-9]|Space|Tab|Left|Right|Up|Down)$/.test(c));
+  function addCombo(chord){
+    const b=add(chord.replace('Cmd','⌘').replace('Shift','⇧').replace('Option','⌥'));
+    b.dataset.combo=chord;b.onclick=()=>press(chord);
+  }
+  const machineKeys=parseCombos(window.DesktopPreferences?.combos?.());
+  function updateCombos(){
+    strip.querySelectorAll('[data-combo]').forEach(b=>b.remove());
+    for(const chord of new Set([...appKeys,...machineKeys]))addCombo(chord);
+  }
+  updateCombos();
   const favorites=(window.DesktopPreferences?.shortcuts?.()||'').split(',');
   const ordered=Object.entries(chords).sort(([a],[b])=>Number(favorites.includes(b))-Number(favorites.includes(a)));
   for(const [chord,label] of ordered){
@@ -1757,7 +1899,54 @@ function installShortcutKeys({strip,input,enabled,shortcut}){
   window.addEventListener('blur',reset);
   document.addEventListener('visibilitychange',reset);
   input.addEventListener('blur',reset);
-  return {reset,configure(parent){
+  return {reset,application(tag){
+    const target=/^[0-9a-f]{24}$/.test(tag)?tag:'';
+    if(application===target)return;
+    application=target;
+    appKeys=target?parseCombos(window.DesktopPreferences?.appCombos?.(target)):[];
+    updateCombos();appRefresh?.();
+  },configure(parent){
+    const title=document.createElement('small');title.textContent='组合键 · 仅当前机器（最多 6 个）';parent.append(title);
+    const scope=document.createElement('button');
+    scope.id='keyScope';parent.append(scope);
+    let scoped=false,custom=machineKeys;
+    scope.onclick=()=>{scoped=!scoped;render()};
+    const combo=document.createElement('div');combo.id='customKeys';parent.append(combo);
+    const mods=['Cmd','Ctrl','Option','Shift'].map(name=>{
+      const mod=add(name);combo.append(mod);mod.setAttribute('aria-pressed','false');
+      mod.onclick=()=>mod.setAttribute('aria-pressed',String(mod.getAttribute('aria-pressed')!=='true'));return mod;
+    });
+    const pick=document.createElement('select');pick.setAttribute('aria-label','组合键主键');
+    for(const k of [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789','Tab','Space','Left','Right','Up','Down'])pick.add(new Option(k,k));
+    combo.append(pick);
+    const save=add('添加');combo.append(save);
+    const list=document.createElement('div');list.className='keyChoices';parent.append(list);
+    function persist(){
+      if(scoped)window.DesktopPreferences?.saveAppCombos?.(application,custom.join(','));
+      else window.DesktopPreferences?.saveCombos?.(custom.join(','));
+      updateCombos();
+    }
+    function render(){
+      scope.hidden=!application;
+      custom=scoped?appKeys:machineKeys;
+      title.textContent=scoped?'组合键 · 当前应用（最多 6 个）':'组合键 · 当前机器（最多 6 个）';
+      scope.textContent=scoped?'改为整台机器':'改为当前应用';
+      list.replaceChildren();
+      for(const c of custom){
+        const remove=document.createElement('button');remove.textContent=c+' ×';remove.style.overflowWrap='anywhere';
+        remove.onclick=()=>{custom.splice(custom.indexOf(c),1);strip.querySelector('[data-combo="'+c+'"]')?.remove();persist();render()};
+        list.append(remove);
+      }
+      save.disabled=custom.length>=6;
+    }
+    save.onclick=()=>{
+      const parts=mods.filter(m=>m.getAttribute('aria-pressed')==='true').map(m=>m.textContent);
+      if(!parts.length){title.textContent='请先选择修饰键';return}
+      const c=[...parts,pick.value].join('+');
+      if(custom.includes(c)||Object.hasOwn(chords,c)){title.textContent='该快捷键已存在';return}
+      if(custom.length<6){custom.push(c);persist();render();title.textContent='已添加到键盘快捷栏'}
+    };
+    appRefresh=()=>{scoped=false;render()};render();
     const caption=document.createElement('small');caption.textContent='置顶键盘快捷键';parent.append(caption);
     const choices=document.createElement('div');choices.className='keyChoices';parent.append(choices);
     for(const [name,label] of Object.entries(chords)){

@@ -152,6 +152,18 @@ public class RemoteDesktopActivityTest {
     @Test public void machinePreferencesAreBoundedAndIsolated() {
         DesktopWebView.ToolbarPreferences a = new DesktopWebView.ToolbarPreferences(context,".a",null);
         DesktopWebView.ToolbarPreferences b = new DesktopWebView.ToolbarPreferences(context,".b",null);
+        a.saveView(true,"free,3000000,trackpad",700000,500000);
+        a.saveView(false,"fit,1000000,direct",500000,500000);
+        a.savePadSize(true,37);a.savePadSize(false,61);
+        a.savePadSize(false,200);
+        assertEquals("700000,500000",a.centerFor(true));
+        assertEquals("fit,1000000,direct",a.geometryFor(false));
+        assertEquals(37,a.padSize(true));assertEquals(61,a.padSize(false));
+        assertEquals(0,b.padSize(false));
+        String tag="0123456789abcdef01234567";
+        a.saveAppCombos(tag,"Cmd+Shift+S");a.saveAppCombos(tag,"bad-key");
+        assertEquals("Cmd+Shift+S",a.appCombos(tag));
+        assertEquals("",b.appCombos(tag));
         a.saveCenter(830000,175000);
         a.saveCenter(-1,0);
         a.saveAcceleration(17);

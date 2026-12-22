@@ -557,7 +557,10 @@ function displayMessage(value){
       restoreDisplay=false;
       const saved=window.DesktopPreferences?.display?.();
       if(saved>0&&saved<=+count&&saved!==+index)choose(saved);
-    }else toolbar.displays(+count,+index,choose);
+    }else {
+      toolbar.displays(+count,+index,choose,null,token);
+      if(!document.querySelector('#tools').hidden&&/^[A-F0-9-]{36}$/.test(token))channel.send('tools:preview:'+token);
+    }
   }else if(kind==='frame' && switching===token && Number.isInteger(+count)){
     const verify=(_,meta)=>{
       if(ended || switching!==token || channel.readyState!=='open')return;
@@ -609,6 +612,16 @@ pc.ondatachannel=e=>{
     quality.textContent='画质';
     quality.dataset.value=modes[mode];
     document.getElementById('tools').attachTool(quality,'quality');
+    let regionTimer,lastRegion;
+    function updateRegion(){
+      if(!displayEnabled()||channel.bufferedAmount>=108192)return;
+      const region=window.desktopControls?.region?.()||'';
+      if(region!==lastRegion&&(region||lastRegion))channel.send('region:'+region);
+      lastRegion=region;
+    }
+    window.addEventListener('desktopviewport',()=>{
+      if(!regionTimer)regionTimer=setTimeout(()=>{regionTimer=null;updateRegion()},120);
+    });
     let qualityTimer;
     window.addEventListener('desktopchange',()=>{
       clearTimeout(qualityTimer);
@@ -658,7 +671,8 @@ pc.ondatachannel=e=>{
         if(data.kind==='health'){
           prefs?.macHealth?.(m.data.slice(6));
           toolbar?.suggestScene(data.scene);
-        }else if(data.kind==='windows'||data.kind==='selected')toolbar?.toolsResult(data);
+          toolbar?.appContext(data.appTag);
+        }else if(['rect','preview','windows','selected'].includes(data.kind))toolbar?.toolsResult(data);
       }catch{}
       return;
     }

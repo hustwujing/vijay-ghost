@@ -1,5 +1,6 @@
 import Foundation
 import ScreenCaptureKit
+import AppKit
 
 enum InputDisposition: Equatable {
     case sound, rejectSound(String), resetClipboard(Int?), drop, forward
@@ -331,6 +332,41 @@ struct CaptureStartError: Error {
         let token = UUID().uuidString
         offered = (token, ids)
         return "list:\(token):\(ids.count):\(index + 1)"
+    }
+
+    private var previewBusy=false
+    func preview(_ peer:DesktopSession, token:String, allowed:@escaping @MainActor ()->Bool){
+        guard !previewBusy,let (offer,ids)=offered,offer==token,allowed() else {return}
+        previewBusy=true
+        Task { @MainActor [weak self,weak peer] in
+            guard let self else {return}
+            defer {self.previewBusy=false}
+            guard let peer, let all=try? await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:false) else {return}
+            for (i,id) in ids.enumerated(){
+                guard self.offered?.0==token,self.displays()==ids,allowed(),
+                      let display=all.displays.first(where:{$0.displayID==id}) else {return}
+                let image:CGImage?
+                if #available(macOS 14.0, *) {
+                    let config=SCStreamConfiguration()
+                    config.width=176
+                    config.height=max(1,min(240,176*display.height/max(1,display.width)))
+                    config.showsCursor=false
+                    image=try? await SCScreenshotManager.captureImage(
+                        contentFilter:SCContentFilter(display:display,excludingWindows:[]),configuration:config)
+                } else {
+                    return // macOS 13 retains numbered display selection.
+                }
+                guard let image, self.offered?.0==token, self.displays()==ids,allowed() else {return}
+                let width=176,height=max(1,min(240,176*image.height/max(1,image.width)))
+                guard let ctx=CGContext(data:nil,width:width,height:height,bitsPerComponent:8,bytesPerRow:0,
+                    space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else {continue}
+                ctx.draw(image,in:CGRect(x:0,y:0,width:width,height:height))
+                guard let scaled=ctx.makeImage(),let jpeg=NSBitmapImageRep(cgImage:scaled)
+                    .representation(using:.jpeg,properties:[.compressionFactor:0.55]), jpeg.count<=18000 else {continue}
+                self.tools(peer,["kind":"preview","token":token,"index":i+1,"jpeg":jpeg.base64EncodedString()])
+                try? await Task.sleep(for:.milliseconds(80))
+            }
+        }
     }
 
     func select(_ peer: DesktopSession, _ value: String, alone: Bool) -> Bool {

@@ -226,6 +226,7 @@ class Screen(VideoStreamTrack):
         super().__init__()
         self.reader, self.wire = reader, wire
         self.quality = Quality()
+        self.region = None
         self.updates = 0
         self.width = self.height = self.size = None
         self.ready = asyncio.Event()
@@ -333,6 +334,7 @@ class Screen(VideoStreamTrack):
             raw = await self.reader.readexactly(width * height * 4)
             # Publish dimensions only once the entire new frame is available.
             if (width, height) != (self.width, self.height):
+                self.region=None
                 self.configure(width, height)
             elif not self.next_display and not self.fresh_display and raw == self.latest:
                 # Some displays deliver identical buffers even on an idle desktop.
@@ -376,10 +378,11 @@ class Screen(VideoStreamTrack):
         raw = self.latest
         self.sent_sample = self.sample(raw)
         pts = round((self.last_sent - self.started) * 90000)
-        return await asyncio.to_thread(self.convert, raw, pts, self.width, self.height, self.size, self.scaler)
+        return await asyncio.to_thread(self.convert, raw, pts, self.width, self.height, self.size, self.scaler,
+            self.region if self.quality.mode=="text" else None)
 
     @staticmethod
-    def convert(raw, pts, width, height, size, scaler):
+    def convert(raw, pts, width, height, size, scaler, region=None):
         frame = av.VideoFrame(width, height, "bgra")
         plane = frame.planes[0]
         row = width * 4
@@ -388,6 +391,20 @@ class Screen(VideoStreamTrack):
         plane.update(raw)
         frame = scaler.reformat(frame, width=size[0], height=size[1],
                                      format="yuv420p", interpolation="FAST_BILINEAR")
+        if region:
+            # Preserve the focus area exactly; simplify peripheral detail without
+            # changing the full desktop coordinate space or the RTP dimensions.
+            small=frame.reformat(width=max(2,size[0]//8*2),height=max(2,size[1]//8*2))
+            background=small.reformat(width=size[0],height=size[1])
+            for src,dst in zip(frame.planes,background.planes):
+                x0,y0,x1,y1=region
+                left=max(0,int(src.width*x0/1000)-24)
+                right=min(src.width,int(src.width*x1/1000)+24)
+                before,after=memoryview(src),memoryview(dst)
+                for y in range(max(0,int(src.height*y0/1000)-24),min(src.height,int(src.height*y1/1000)+24)):
+                    a,b=y*src.line_size,y*dst.line_size
+                    after[b+left:b+right]=before[a+left:a+right]
+            frame=background
         frame.pts, frame.time_base = pts, Fraction(1, 90000)
         return frame
 
@@ -715,7 +732,16 @@ async def main(args):
                     sender._send_keyframe()
                     track.ready.set()
             elif args.control and "\n" not in raw and "\r" not in raw:
-                if re.fullmatch(r"tools:(?:health|list|focus:[0-9a-f-]{36})",raw):
+                if raw.startswith("region:") and isinstance(track,Screen):
+                    region=None
+                    if re.fullmatch(r"region:[0-9]{1,4}(?:,[0-9]{1,4}){3}",raw):
+                        a,b,c,d=map(int,raw[7:].split(","))
+                        if 0<=a<c<=1000 and 0<=b<d<=1000: region=(a,b,c,d)
+                    if region!=track.region:
+                        track.region=region
+                        if track.latest is not None: track.ready.set()
+                    return
+                if re.fullmatch(r"tools:(?:health|list|rect|preview:[0-9A-F-]{36}|focus:[0-9a-f-]{36})",raw):
                     if capture is not None and pc.connectionState=="connected" and capture.transport.get_write_buffer_size()<108192:
                         capture.write((json.dumps(dict(kind="tools",value=raw[6:]))+"\n").encode())
                     return

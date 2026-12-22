@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import SwiftUI
 import ServiceManagement
 import LocalAuthentication
@@ -1249,9 +1250,22 @@ import UserNotifications
                   let bounds = hub.inputBounds(for: peer) {
             if input.kind=="tools", let command=input.value {
                 guard !grantingCurtain, curtain?.paused != true else {return}
-                if command=="health" {
+                if command=="rect" {
+                    hub.tools(peer,["kind":"rect","rect":peer.inputDevice.windows.focusRect(bounds)])
+                } else if command.hasPrefix("preview:") {
+                    hub.preview(peer,token:String(command.dropFirst(8))) { [weak self,weak peer] in
+                        guard let self,let peer else {return false}
+                        return self.curtain?.active != true && !self.grantingCurtain && self.allowControl &&
+                            self.sessions.all.count==1 && self.sessions.acceptsInput(peer) &&
+                            self.hub.inputBounds(for:peer)==bounds && AXIsProcessTrusted() &&
+                            CGPreflightScreenCaptureAccess() && self.hub.curtainSource(for:peer) != nil
+                    }
+                } else if command=="health" {
                     if !checkingUpdate && Date().timeIntervalSince(lastUpdateCheck)>300 {discoverUpdate(manual:false)}
-                    hub.tools(peer,["kind":"health","version":runningVersion,"build":runningBuild ?? "",
+                    let appTag=NSWorkspace.shared.frontmostApplication?.bundleIdentifier.map { id in
+                        SHA256.hash(data:Data(id.utf8)).prefix(12).map {String(format:"%02x",$0)}.joined()
+                    } ?? ""
+                    hub.tools(peer,["appTag":appTag,"kind":"health","version":runningVersion,"build":runningBuild ?? "",
                         "update":checkingUpdate ? "正在检查" : updateSummary,"protocol":1,
                         "screen":CGPreflightScreenCaptureAccess(),"access":AXIsProcessTrusted(),
                         "curtain":curtain?.status ?? "off","session":peer.diagnostics?.sessionId ?? "",

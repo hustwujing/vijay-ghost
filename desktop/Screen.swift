@@ -535,6 +535,19 @@ extension DesktopWindows {
         return hint
     }
 
+    func focusRect(_ bounds:CGRect) -> [Int] {
+        guard unlocked(), let app=NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier != getpid(), !SlideScene.showing(app,on:bounds) else {return []}
+        let ax=AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax,0.08)
+        guard let w=element(ax,kAXFocusedWindowAttribute),let box=frame(w),
+              bounds.contains(CGPoint(x:box.midX,y:box.midY)) else {return []}
+        let crop=box.insetBy(dx:-10,dy:-10).intersection(bounds)
+        guard crop.width>=80,crop.height>=50 else {return []}
+        return [(crop.minX-bounds.minX)/bounds.width,(crop.minY-bounds.minY)/bounds.height,
+                crop.width/bounds.width,crop.height/bounds.height].map {Int(($0*10000).rounded())}
+    }
+
     private struct Choice {
         let app:NSRunningApplication
         let window:AXUIElement

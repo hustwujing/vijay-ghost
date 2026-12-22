@@ -88,6 +88,44 @@ final class DesktopWebView extends WebView {
         @JavascriptInterface public void saveScene(String value){
             if(host()!=null && value!=null && value.matches("auto|video|document|code"))host().sceneChoice=value;
         }
+        @JavascriptInterface public String geometryFor(boolean wide){
+            return preferences.getString(wide?"geometryWide":"geometryTall","");
+        }
+        @JavascriptInterface public String centerFor(boolean wide){
+            return preferences.getString(wide?"centerWide":"centerTall","500000,500000");
+        }
+        @JavascriptInterface public void saveView(boolean wide,String value,int u,int v){
+            if(value==null||!value.matches("(free|original|fit),[1-9][0-9]{6,7},(trackpad|direct|pan)")||
+               u<0||u>1000000||v<0||v>1000000)return;
+            int zoom=Integer.parseInt(value.split(",")[1]);
+            if(zoom>64000000||(!value.startsWith("free,")&&zoom!=1000000))return;
+            preferences.edit().putString(wide?"geometryWide":"geometryTall",value)
+                .putString(wide?"centerWide":"centerTall",u+","+v).apply();
+        }
+        @JavascriptInterface public int padSize(boolean wide){
+            return preferences.getInt(wide?"padWide":"padTall",0);
+        }
+        @JavascriptInterface public void savePadSize(boolean wide,int ratio){
+            if(ratio==0||ratio>=(wide?26:34)&&ratio<=(wide?53:68))
+                preferences.edit().putInt(wide?"padWide":"padTall",ratio).apply();
+        }
+        @JavascriptInterface public String combos(){return preferences.getString("combos","");}
+        @JavascriptInterface public String appCombos(String tag){
+            if(tag==null||!tag.matches("[0-9a-f]{24}"))return "";
+            return preferences.getString("appCombos."+tag,"");
+        }
+        @JavascriptInterface public void saveAppCombos(String tag,String value){
+            if(tag==null||!tag.matches("[0-9a-f]{24}"))return;
+            writeCombos("appCombos."+tag,value);
+        }
+        @JavascriptInterface public void saveCombos(String value){writeCombos("combos",value);}
+        private void writeCombos(String key,String value){
+            if(value==null||value.length()>256||value.split(",",-1).length>6)return;
+            if(!value.isEmpty())for(String c:value.split(",",-1))
+                if(!c.matches("(?:(?:Cmd|Ctrl|Option|Shift)[+]){1,4}(?:[A-Z0-9]|Space|Tab|Left|Right|Up|Down)"))return;
+            if(value.isEmpty())preferences.edit().remove(key).apply();
+            else preferences.edit().putString(key,value).apply();
+        }
         @JavascriptInterface public String center(){return preferences.getString("center","500000,500000");}
         @JavascriptInterface public void saveCenter(int x,int y){
             if(x>=0&&x<=1000000&&y>=0&&y<=1000000)preferences.edit().putString("center",x+","+y).apply();

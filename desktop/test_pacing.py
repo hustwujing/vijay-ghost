@@ -197,3 +197,17 @@ async def display_loopback():
 
 
 asyncio.run(asyncio.wait_for(display_loopback(), 18))
+
+def region_check():
+    import av, random
+    source=random.Random(17).randbytes(640*360*4)
+    scale=av.video.reformatter.VideoReformatter()
+    a=Screen.convert(source,0,640,360,(640,360),scale)
+    b=Screen.convert(source,0,640,360,(640,360),scale,(300,300,700,700))
+    for before,after in zip(a.planes,b.planes):
+        y=before.height//2
+        x=before.width//2
+        assert bytes(before)[y*before.line_size+x:y*before.line_size+x+20]==bytes(after)[y*after.line_size+x:y*after.line_size+x+20]
+        assert bytes(before)[:32]!=bytes(after)[:32]
+    print("Viewport detail preserved, peripheral high frequencies reduced")
+region_check()
