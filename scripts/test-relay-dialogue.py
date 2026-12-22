@@ -169,6 +169,17 @@ class RelayDialogueTest(unittest.TestCase):
         finally:
             if process.poll() is None: process.kill(); process.communicate()
 
+    def test_manual_probe_only_confirms_matching_target_and_does_not_type(self):
+        for mode,expected in [('success',0),('short-host',0),('wrong-host',72),('banner',72),
+                              ('returned-menu',71),('early-eof',69),('silent',69)]:
+            result=subprocess.run(['expect',str(BIN/'bastion-session.exp'),'/dev/null','dev-01','1','probe'],
+                stdout=subprocess.PIPE,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL,
+                env=dict(self.env,TEST_MODE=mode),timeout=6)
+            self.assertEqual(expected,result.returncode,mode)
+            self.assertNotIn(b'TARGET_READY',result.stdout)
+            self.assertNotIn(b'USER_INPUT=',result.stdout)
+            self.assertNotIn(b'tester',result.stdout)
+
     def test_bastion_jump_and_interactive_handoff(self):
         self.bastion_session('success', 0, b'USER_INPUT=echo hello')
 

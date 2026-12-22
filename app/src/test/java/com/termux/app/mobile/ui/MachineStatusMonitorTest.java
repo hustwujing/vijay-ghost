@@ -67,7 +67,7 @@ public class MachineStatusMonitorTest {
         String id="test|jump|BASTION|dev|";
         AtomicInteger calls=new AtomicInteger();
         try {
-            monitor.bindBastion(id,label);
+            monitor.bindBastion(new ConnectionShortcut("jump","Jump",ConnectionShortcut.Type.BASTION,"dev",""),id,label);
             monitor.start(()->ShadowNetwork.newInstance(42),target->{calls.incrementAndGet();return Status.READY;});
             assertTrue(label.getText().toString().contains("状态未知"));
             com.termux.app.mobile.runtime.BastionSessions.starting(id);
@@ -79,6 +79,35 @@ public class MachineStatusMonitorTest {
             advance(60);
             assertEquals(0,calls.get());
         } finally {monitor.close();}
+    }
+
+    @Test public void manualBastionCheckIsDeduplicatedExpiresAndNeverCreatesConnectedState() throws Exception{
+        MachineStatusMonitor monitor=new MachineStatusMonitor();
+        TextView label=new TextView(RuntimeEnvironment.getApplication());
+        String id="demo|manual|BASTION|dev-01|";
+        AtomicInteger calls=new AtomicInteger();
+        Network net=ShadowNetwork.newInstance(7);
+        monitor.manualProbe=(app,target,identity)->{
+            calls.incrementAndGet();
+            return com.termux.app.mobile.runtime.BastionProbe.Result.REACHABLE;
+        };
+        try{
+            monitor.bindBastion(new ConnectionShortcut("manual","Jump",ConnectionShortcut.Type.BASTION,"dev-01",""),id,label);
+            monitor.start(()->net,target->{fail("Desktop probe called");return Status.UNKNOWN;});
+            advance(90);
+            assertEquals(0,calls.get());
+            assertTrue(label.performClick());label.performClick();
+            assertTrue(label.getText().toString().contains("检测中"));
+            for(int i=0;i<100&&!label.getText().toString().contains("可连接");i++){
+                Shadows.shadowOf(Looper.getMainLooper()).idle();Thread.sleep(5);
+            }
+            assertTrue(label.getText().toString().contains("可连接"));
+            assertEquals(1,calls.get());
+            assertEquals(0,com.termux.app.mobile.runtime.BastionSessions.lastConnected(label.getContext(),id));
+            advance(62);
+            assertTrue(label.getText().toString().contains("状态未知"));
+            assertEquals(1,calls.get());
+        }finally{monitor.close();}
     }
 
     void advance(int seconds) {

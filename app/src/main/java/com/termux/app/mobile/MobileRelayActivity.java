@@ -376,7 +376,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
                 availability.setGravity(android.view.Gravity.CENTER_VERTICAL);
                 machines.bind(shortcut, availability);
             } else {
-                machines.bindBastion(BastionSessions.identity(account,shortcut),availability);
+                machines.bindBastion(shortcut,BastionSessions.identity(account,shortcut),availability);
             }
             RelayUi.space(card, 4);
             boolean connecting = CONNECTING.get() && id.equals(activeShortcutId);

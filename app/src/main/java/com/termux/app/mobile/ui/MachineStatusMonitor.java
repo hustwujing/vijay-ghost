@@ -14,6 +14,8 @@ import android.widget.TextView;
 
 import com.termux.R;
 import com.termux.app.mobile.runtime.BastionSessions;
+import com.termux.app.mobile.runtime.BastionProbe;
+import android.widget.Toast;
 import com.termux.app.mobile.desktop.DesktopProbeClient;
 import com.termux.app.mobile.desktop.DesktopRoutePlanner.ProbeResult;
 import com.termux.app.mobile.shortcut.ConnectionShortcut;
@@ -77,19 +79,40 @@ public final class MachineStatusMonitor {
         label.setOnClickListener(v -> { if (running) row.check(); });
     }
 
-    public void bindBastion(String identity,TextView label) {
+    interface ManualProbe { BastionProbe.Result check(Context app,ConnectionShortcut target,String identity); }
+    ManualProbe manualProbe=BastionProbe::check;
+    private final ExecutorService manualWorker=Executors.newSingleThreadExecutor();
+    private final java.util.Map<String,ManualCheck> checks=new java.util.HashMap<>();
+    private static final class ManualCheck {
+        boolean checking;
+        BastionProbe.Result result;
+        long checkedAt;
+    }
+    public void bindBastion(ConnectionShortcut target,String identity,TextView label) {
+        if(target.getType()!=ConnectionShortcut.Type.BASTION)throw new IllegalArgumentException();
+        label.setMinHeight(RelayUi.dp(label.getContext(),48));
+        label.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        ManualCheck check=checks.computeIfAbsent(identity,k->new ManualCheck());
         Runnable update=()->{
             BastionSessions.State state=BastionSessions.state(identity);
+            if(state==BastionSessions.State.CONNECTED||state==BastionSessions.State.CONNECTING)
+                check.result=null;
+            long age=SystemClock.elapsedRealtime()-check.checkedAt;
+            if(age>=60000)check.result=null;
             String title;
             int color;
-            switch(state){
-                case CONNECTED: title="已连接"; color=R.color.mr_green; break;
-                case CONNECTING: title="连接中…"; color=R.color.mr_blue; break;
-                case FAILED: title="连接失败"; color=R.color.mr_danger; break;
-                default: title="状态未知"; color=R.color.mr_secondary;
-            }
+            if(state==BastionSessions.State.CONNECTED){title="已连接";color=R.color.mr_green;}
+            else if(state==BastionSessions.State.CONNECTING){title="连接中…";color=R.color.mr_blue;}
+            else if(check.checking){title="检测中…";color=R.color.mr_blue;}
+            else if(check.result!=null){
+                title=check.result.label;
+                color=check.result==BastionProbe.Result.REACHABLE?R.color.mr_green:
+                    check.result==BastionProbe.Result.MENU?R.color.mr_orange:R.color.mr_secondary;
+            }else if(state==BastionSessions.State.FAILED){title="连接失败";color=R.color.mr_danger;}
+            else {title="状态未知";color=R.color.mr_secondary;}
             long last=BastionSessions.lastConnected(label.getContext(),identity);
             String detail="  ·  公司堡垒机";
+            if(check.result!=null&&!check.checking)detail+="  ·  "+age(age);
             if(last>0)detail+="\n最近连接成功  "+new java.text.SimpleDateFormat(
                     "yyyy-MM-dd HH:mm",java.util.Locale.ROOT).format(new java.util.Date(last));
             String primary="●  "+title;
@@ -100,8 +123,33 @@ public final class MachineStatusMonitor {
             if(!text.toString().contentEquals(label.getText())){
                 label.setTextColor(RelayUi.color(label.getContext(),color));
                 label.setText(text);
+                label.setContentDescription(text+"，点按检测连接");
             }
         };
+        label.setOnClickListener(v->{
+            Context app=label.getContext().getApplicationContext();
+            BastionSessions.State state=BastionSessions.state(identity);
+            if(check.checking)return;
+            if(!running||state==BastionSessions.State.CONNECTING||state==BastionSessions.State.CONNECTED){
+                update.run();
+                Toast.makeText(app,state==BastionSessions.State.CONNECTED?"终端会话仍在运行":
+                    state==BastionSessions.State.CONNECTING?"正在连接终端":"请先完成账号设置或等待连接结束",Toast.LENGTH_SHORT).show();
+                return;
+            }
+            check.checking=true;check.result=null;update.run();
+            Network requested=network.get();
+            manualWorker.execute(()->{
+                BastionProbe.Result result=requested==null?BastionProbe.Result.OFFLINE:manualProbe.check(app,target,identity);
+                ui.post(()->{
+                    check.checking=false;
+                    if(!running||!Objects.equals(requested,network.get())||!BastionSessions.state(identity).equals(state))return;
+                    check.checkedAt=SystemClock.elapsedRealtime();
+                    check.result=result;
+                    for(Runnable refresh:bastions)refresh.run();
+                    if(bastions.contains(update))Toast.makeText(app,result.message,Toast.LENGTH_SHORT).show();
+                });
+            });
+        });
         bastions.add(update);
         update.run();
     }
@@ -135,6 +183,7 @@ public final class MachineStatusMonitor {
             Network next = network.get();
             boolean changed = !Objects.equals(next, active);
             active = next;
+            if(changed)for(ManualCheck check:checks.values())check.result=null;
             long now = SystemClock.elapsedRealtime();
             for (Row row : rows) {
                 if (changed) row.cancel();
@@ -151,7 +200,7 @@ public final class MachineStatusMonitor {
         for (Row row : rows) row.cancel();
     }
     public void clear() { stop(); rows.clear(); bastions.clear(); }
-    public void close() { clear(); worker.shutdownNow(); }
+    public void close() { clear(); manualWorker.shutdownNow();worker.shutdownNow(); }
 
     static String age(long elapsed) {
         long seconds = Math.max(0,elapsed / 1000);

@@ -5,8 +5,15 @@ set timeout 30
 if {[llength $argv] >= 3 && [string is integer -strict [lindex $argv 2]]} {
     set timeout [lindex $argv 2]
 }
-log_user 1
-spawn -noecho ssh -F $config -o BatchMode=yes -o ConnectTimeout=15 -tt relay
+set probe [expr {[lindex $argv 3] eq "probe"}]
+if {$probe} {
+    # Reuse only the existing SSH master. If it disappears, fail closed.
+    log_user 0
+    spawn -noecho ssh -F $config -o BatchMode=yes -o ControlMaster=no -o ProxyCommand=false -tt relay
+} else {
+    log_user 1
+    spawn -noecho ssh -F $config -o BatchMode=yes -o ConnectTimeout=15 -tt relay
+}
 set remote_pty $spawn_out(slave,name)
 # Observe both the welcome banner and the actual menu prompt before issuing the jump.
 expect {
@@ -21,6 +28,21 @@ expect {
     }
     eof { send_user "\nRelay 菜单未就绪。\n"; exit 69 }
     timeout { catch {close}; send_user "\n等待 Relay 输入提示符超时。\n"; exit 69 }
+}
+    set host [string map {. {\.}} $machine]
+    set color {(?:\x1b\[[0-9;]*m)*}
+    set prompt [format {[^\r\n @:]{1,64}%s@%s%s%s(?:[: ]|\])[^\r\n]{0,160}[#$%%]([ \t]|$)} $color $color $host $color]
+if {$probe} {
+    set code 72
+    expect {
+        -exact $relay_prompt {set code 71}
+        -re $prompt {set code 0}
+        timeout {set code 72}
+        eof {set code 72}
+    }
+    # Close just the mux channel. Do not issue any command on the target.
+    catch {close}
+    exit $code
 }
 # Resize the remote PTY when the Android keyboard changes the terminal dimensions.
 proc resize {} {
@@ -42,9 +64,6 @@ set resume 1
 set token [lindex $argv 3]
 if {[regexp {^[a-f0-9]{32}$} $token] && [info exists env(TMPDIR)]} {
     set marker [file join $env(TMPDIR) "mr-bastion-$token"]
-    set host [string map {. {\.}} $machine]
-    set color {(?:\x1b\[[0-9;]*m)*}
-    set prompt [format {[^\r\n @:]{1,64}%s@%s%s%s(?:[: ]|\])[^\r\n]{0,160}[#$%%]([ \t]|$)} $color $color $host $color]
     set resume 0
     set until [expr {[clock seconds]+45}]
     interact {
