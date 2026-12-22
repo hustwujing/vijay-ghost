@@ -100,6 +100,41 @@ with sync_playwright() as pw:
     page.wait_for_timeout(280)
     assert page.evaluate("sent.filter(s=>s.startsWith('{')).map(s=>JSON.parse(s).value)")==['Cmd+Tab'],page.evaluate('sent')
     page.evaluate("sent.length=0")
+    # Switching apps must not swallow the following scroll or right click.
+    pair=fingers[:2]
+    touch('Start',pair)
+    for offset in range(10,71,10):
+        touch('Move',[dict(pt,y=pt['y']-offset) for pt in pair])
+        page.wait_for_timeout(12)
+    touch('End',[])
+    page.wait_for_timeout(490)
+    events=page.evaluate('kinds()')
+    assert len(events)>=3 and set(events)=={'scroll'},events
+    page.evaluate("sent.length=0")
+    touch('Start',pair)
+    touch('End',[])
+    page.wait_for_timeout(300)
+    assert page.evaluate('kinds()')==['right'],page.evaluate('kinds()')
+    page.evaluate("sent.length=0")
+    # Simulate the WebView losing one pointer-up while the app switch is active.
+    page.evaluate("""()=>{
+        const target=document.querySelector('#trackpad'), r=target.getBoundingClientRect();
+        const pt=(identifier,dx,dy)=>new Touch({identifier,target,clientX:r.x+dx,clientY:r.y+dy});
+        const dispatch=(type,touches,changedTouches)=>target.dispatchEvent(
+            new TouchEvent('touch'+type,{touches,changedTouches,bubbles:true,cancelable:true}));
+        const three=[1,2,3].map(i=>pt(i,30*i,100));
+        const moved=three.map((_,i)=>pt(i+1,90+30*i,100));
+        dispatch('start',three,three);
+        dispatch('move',moved,moved);
+        dispatch('end',[moved[2]],moved.slice(0,2));
+        const pair=[pt(4,60,110),pt(5,120,110)];
+        dispatch('start',pair,pair);
+        const scroll=[pt(4,60,90),pt(5,120,90)];
+        dispatch('move',scroll,scroll);
+        dispatch('end',[],scroll);
+    }""")
+    assert page.evaluate('kinds()')==['shortcut','scroll'],page.evaluate('kinds()')
+    page.evaluate('sent.length=0')
     touch('Start',[pad])
     page.wait_for_timeout(550)
     pad['x']+=28

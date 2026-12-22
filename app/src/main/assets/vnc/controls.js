@@ -406,6 +406,10 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
     const onPad=e.currentTarget===pad;
     if(onPad&&(mode!=='trackpad'||pad.hidden))return;
     if(navDrag)return;
+    // All current contacts are new. A lost touchend after a three-finger
+    // switch must not turn the next two-finger gesture into another swipe.
+    if(e.type==='touchstart'&&fingers.size&&e.touches.length>0&&
+       e.changedTouches.length===e.touches.length)reset();
     if(fingers.size&&surface!==e.currentTarget)return;
     if(e.type==='touchstart'){
       stopGlide();
