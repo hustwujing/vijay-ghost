@@ -161,8 +161,10 @@ public class TransferTest {
     public void readOnlyInstaller() {
         Intent i = RemoteFilesActivity.view(Uri.parse("content://example/build.apk"), true);
         assertEquals(Intent.ACTION_VIEW, i.getAction());
-        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, i.getFlags());
+        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK, i.getFlags());
         assertEquals("application/vnd.android.package-archive", i.getType());
+        Intent document = RemoteFilesActivity.view(Uri.parse("content://example/note.txt"), false);
+        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, document.getFlags());
     }
 
     SftpClient server() throws Exception {

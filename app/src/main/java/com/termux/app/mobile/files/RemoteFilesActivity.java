@@ -1031,9 +1031,13 @@ public final class RemoteFilesActivity extends Activity {
     }
 
     static Intent view(Uri uri, boolean apk) {
-        return new Intent(Intent.ACTION_VIEW)
+        Intent intent = new Intent(Intent.ACTION_VIEW)
                 .setDataAndType(uri, apk ? "application/vnd.android.package-archive" : "*/*")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        // Package replacement removes our activities. Don't leave the OEM installer
+        // as the root of the task Android restores from our launcher icon.
+        if (apk) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return intent;
     }
 
     @android.annotation.TargetApi(29)
