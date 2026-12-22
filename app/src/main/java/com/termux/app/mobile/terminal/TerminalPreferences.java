@@ -35,6 +35,14 @@ public final class TerminalPreferences {
         return new TerminalSettingsData(prefs.getInt("fontSize",14), prefs.getString("shortcutKeys",TerminalSettingsData.DEFAULT_KEYS),
             commands, prefs.getBoolean("remoteTmux",false), names);
     }
+    public TerminalSettingsData forMachine(Context context,String id){
+        TerminalSettingsData defaults=get();
+        if(id==null||id.isEmpty())return defaults;
+        SharedPreferences local=context.getSharedPreferences("command_set."+id,0);
+        if(!local.contains("commands"))return defaults;
+        return new TerminalSettingsData(defaults.fontSize,defaults.shortcutKeys,local.getString("commands",""),
+            defaults.remoteTmux,local.getString("commandNames",""));
+    }
     public void save(TerminalSettingsData data) {
         if (!data.shortcutKeys.equals(get().shortcutKeys)) {
             try { NativeTerminalKeys.write(propertiesFile, data.shortcutKeys); }

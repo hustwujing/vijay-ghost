@@ -10,9 +10,11 @@ public final class TerminalSettingsActivity extends AppCompatActivity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state); RelayUi.prepare(this);
         TerminalPreferences prefs=new TerminalPreferences(this);
-        TerminalSettingsData data=prefs.get();
+        String scope=getIntent().getStringExtra("machine");
+        boolean local=scope!=null&&scope.matches("[A-Za-z0-9._-]{1,64}");
+        TerminalSettingsData data=prefs.forMachine(this,scope);
         LinearLayout page=RelayUi.column(this);
-        page.addView(RelayUi.pageHeader(this,"终端设置",this::finish));
+        page.addView(RelayUi.pageHeader(this,local?"本机常用命令":"终端设置",this::finish));
         RelayUi.space(page,16);
         LinearLayout card=RelayUi.card(this); page.addView(card);
         card.addView(RelayUi.text(this,"显示与输入",18,R.color.mr_text,true));
@@ -34,12 +36,13 @@ public final class TerminalSettingsActivity extends AppCompatActivity {
         });
         card.addView(help);
         card.addView(namesHint);
+        if(local)card.setVisibility(android.view.View.GONE);
         RelayUi.space(page,16);
         LinearLayout section = RelayUi.card(this);
         page.addView(section);
         section.addView(RelayUi.text(this,"常用命令",18,R.color.mr_text,true));
         RelayUi.space(section,6);
-        section.addView(RelayUi.text(this,"最多 20 条。名称留空时显示命令原文。点击只填入，回车才执行。请勿保存密码或令牌。",13,R.color.mr_secondary,false));
+        section.addView(RelayUi.text(this,"最多 20 条。用 [分组] 名称 分类，命令里的 {{参数}} 在填入时询问。只填入，不自动执行。请勿保存密码或令牌。",13,R.color.mr_secondary,false));
         LinearLayout rows = RelayUi.column(this);
         section.addView(rows);
         String[] commands = data.commandList(), names = data.names();
@@ -62,6 +65,7 @@ public final class TerminalSettingsActivity extends AppCompatActivity {
         RelayUi.space(page,16);
         card = RelayUi.card(this);
         page.addView(card);
+        if(local)card.setVisibility(android.view.View.GONE);
         Switch tmux=new Switch(this);tmux.setText("远端 tmux 会话恢复");tmux.setChecked(data.remoteTmux);RelayUi.checkbox(tmux);card.addView(tmux);
         RelayUi.space(card,8);card.addView(RelayUi.text(this,"新建直连 SSH 终端时生效。Linux / macOS 已安装 tmux 时恢复同一连接的会话；未安装则进入普通终端。堡垒机菜单不受影响。",13,R.color.mr_secondary,false));
         RelayUi.space(page,20);Button save=RelayUi.button(this,"保存",true);page.addView(save);
@@ -81,9 +85,19 @@ public final class TerminalSettingsActivity extends AppCompatActivity {
                 values.add(value);
                 labels.add(label);
             }
-            prefs.save(new TerminalSettingsData(Integer.parseInt(font.getText().toString().trim()),keys.getText().toString().trim(),android.text.TextUtils.join("\n",values),tmux.isChecked(),android.text.TextUtils.join("\n",labels)));
+            TerminalSettingsData next=new TerminalSettingsData(Integer.parseInt(font.getText().toString().trim()),keys.getText().toString().trim(),android.text.TextUtils.join("\n",values),tmux.isChecked(),android.text.TextUtils.join("\n",labels));
+            if(local)getSharedPreferences("command_set."+scope,0).edit().putString("commands",next.commands).putString("commandNames",next.commandNames).apply();
+            else prefs.save(next);
             finish();
         } catch(IllegalArgumentException error) {Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}});
+        if(local){
+            Button reset=RelayUi.button(this,"恢复使用全局命令",false);
+            reset.setOnClickListener(v->new android.app.AlertDialog.Builder(this).setTitle("移除此机器的自定义命令？")
+                .setNegativeButton("取消",null).setPositiveButton("恢复",(dialog,which)->{
+                    getSharedPreferences("command_set."+scope,0).edit().clear().apply();finish();
+                }).show());
+            RelayUi.space(page,10);page.addView(reset);
+        }
         setContentView(RelayUi.scroll(this,page));
     }
 
@@ -102,6 +116,18 @@ public final class TerminalSettingsActivity extends AppCompatActivity {
             remove.setOnClickListener(v -> ((LinearLayout)getParent()).removeView(this));
             remove.setMinHeight(RelayUi.dp(context,48));
             remove.setMinWidth(RelayUi.dp(context,48));
+            for(int delta:new int[]{-1,1}){
+                TextView move=RelayUi.text(context,delta<0?"↑":"↓",18,R.color.mr_blue,true);
+                move.setContentDescription(delta<0?"上移":"下移");
+                move.setGravity(android.view.Gravity.CENTER);
+                move.setOnClickListener(v->{
+                    LinearLayout group=(LinearLayout)getParent();
+                    int index=group.indexOfChild(this)+delta;
+                    if(index<0||index>=group.getChildCount())return;
+                    group.removeView(this);group.addView(this,index);
+                });
+                header.addView(move,RelayUi.dp(context,44),RelayUi.dp(context,48));
+            }
             header.addView(remove,-2,-2);
             RelayUi.space(this,18);
             addView(header);

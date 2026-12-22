@@ -46,7 +46,7 @@ public final class BackupActivity extends AppCompatActivity {
         RelayUi.space(page,16);
         LinearLayout card=RelayUi.card(this);
         card.addView(RelayUi.text(this,"加密保存配置",18,R.color.mr_text,true)); RelayUi.space(card,12);
-        card.addView(RelayUi.text(this,"备份机器卡片、账号设置和终端偏好。导入时合并机器卡片；相同标识的卡片会更新。设备 SSH 私钥、运行环境、历史和日志不包含在内。",14,R.color.mr_secondary,false));
+        card.addView(RelayUi.text(this,"备份机器分组、账号、常用命令、手势和桌面布局。导入时合并机器，相同标识的卡片会更新。设备 SSH 私钥、运行环境、历史和日志不包含在内。",14,R.color.mr_secondary,false));
         password=RelayUi.field(this,"至少 10 个字符的备份口令","");
         password.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         password.setSaveEnabled(false); password.setFreezesText(false);

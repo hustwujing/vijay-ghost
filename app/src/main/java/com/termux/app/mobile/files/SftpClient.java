@@ -316,6 +316,21 @@ final class SftpClient implements Closeable {
         request(6, 101, h, pos, b);
     }
 
+    boolean exists(String path)throws IOException{
+        parent(path);
+        try{stat(path);return true;}catch(Status e){if(e.code==2)return false;throw e;}
+    }
+    void ensureDirectory(String path)throws IOException{
+        if(!exists(path))request(14,101,path,4,0700);
+        check(path);
+        if(!stat(path).dir())throw new IOException();
+    }
+    void replace(String from,String to)throws IOException{
+        check(from);check(to);
+        if(!stat(from).file()||!stat(to).file())throw new IOException();
+        request(200,101,"posix-rename@openssh.com",from,to);
+    }
+
     void rename(String from, String to) throws IOException {
         check(from);
         parent(to);

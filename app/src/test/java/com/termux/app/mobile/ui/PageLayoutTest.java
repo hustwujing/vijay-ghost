@@ -57,6 +57,16 @@ public class PageLayoutTest {
                 editor.dismiss();
             }
             check("home",root,w,h);
+            root.findViewWithTag("global_search").performClick();
+            android.app.AlertDialog search=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            check("search",search.getWindow().getDecorView(),w,Math.min(h,530));
+            search.dismiss();
+            root.findViewWithTag("manage_machines").performClick();
+            android.app.AlertDialog manage=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            org.robolectric.Shadows.shadowOf(manage).clickOnItem(0);
+            android.app.AlertDialog group=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+            check("group",group.getWindow().getDecorView(),w,Math.min(h,540));
+            group.dismiss();manage.dismiss();
             TunnelStatusView tunnel=root.findViewById(R.id.mr_tunnel);
             tunnel.setSnapshot(new com.termux.app.mobile.runtime.RelayHealthProbe.Snapshot(
                 com.termux.app.mobile.runtime.RelayHealthProbe.State.HEALTHY,23456));

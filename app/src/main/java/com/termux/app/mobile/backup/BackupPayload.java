@@ -19,6 +19,7 @@ public final class BackupPayload {
     final int relayPort;
     final List<ConnectionShortcut> machines;
     final JSONObject terminal;
+    final Map<String,JSONObject> preferences=new LinkedHashMap<>();
     final String password;
     final TotpConfiguration totp;
     private BackupPayload(String account, int port, List<ConnectionShortcut> machines,
@@ -77,7 +78,16 @@ public final class BackupPayload {
             if(account.isEmpty() || !uri.startsWith("otpauth://totp/")) throw new IllegalArgumentException("Invalid TOTP");
             totp=TotpParser.parse(uri);
         }
-        return new BackupPayload(account,port,new ArrayList<>(machines.values()),terminal,password,totp);
+        BackupPayload payload=new BackupPayload(account,port,new ArrayList<>(machines.values()),terminal,password,totp);
+        for(int i=0;i<array.length();i++){
+            JSONObject item=array.getJSONObject(i);
+            if(!item.has("preferences"))continue;
+            JSONObject prefs=new JSONObject(item.getJSONObject("preferences").toString());
+            String id=item.getString("id");
+            PortablePreferences.validate(prefs,machines.get(id));
+            payload.preferences.put(id,prefs);
+        }
+        return payload;
     }
     private static String string(JSONObject object,String key,int max) throws JSONException {
         Object value=object.get(key);

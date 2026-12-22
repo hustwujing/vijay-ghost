@@ -75,6 +75,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        setIntent(intent);
         if (ACTION_ENROLLMENT_FINISHED.equals(intent.getAction())) showSettings(false);
     }
 
@@ -85,6 +86,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
     private final DesktopCredentialUnlock editGate = new DesktopCredentialUnlock();
     private TextView statusView;
     private LinearLayout machineList;
+    private HomeTools tools;
     private boolean showingSettings;
     private boolean homeResumed;
     private com.termux.app.mobile.ui.HomeTotpCard homeTotpCard;
@@ -144,6 +146,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
         boolean fresh = connectionOperation == null;
         if (fresh) connectionOperation = new ConnectionOperation();
         RelayUi.prepare(this);
+        tools=new HomeTools(this);
         setContentView(RelayScreens.home(this, () -> showShortcutDialog(null),
             () -> showSettings(true), () -> showSettings(false), this::continueSetup));
         homeTotpCard=getWindow().getDecorView().findViewWithTag("home_totp_card");
@@ -169,6 +172,8 @@ public final class MobileRelayActivity extends AppCompatActivity {
             @Override public void afterTextChanged(android.text.Editable s) { }
         });
         machineList = findViewById(R.id.mr_machine_list);
+        getWindow().getDecorView().findViewWithTag("global_search").setOnClickListener(v->tools.search());
+        getWindow().getDecorView().findViewWithTag("manage_machines").setOnClickListener(v->tools.organize());
         if (savedInstanceState != null) {
             showSettings(savedInstanceState.getBoolean("relay_settings", false));
             activeShortcutId = savedInstanceState.getString("relay_active_shortcut");
@@ -214,6 +219,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
         else if (state.isComplete()) RelayTunnelService.ensureStarted(this, false);
         ((TunnelStatusView) findViewById(R.id.mr_tunnel)).start();
         if(!showingSettings)homeTotpCard.start();
+        tools.launch(getIntent());
     }
 
     private void showSettings(boolean show) {
@@ -290,7 +296,15 @@ public final class MobileRelayActivity extends AppCompatActivity {
         statusView.setText("");
     }
 
-    private void renderShortcuts() {
+    void launchPinned(ConnectionShortcut m,int mode){
+        if(!stateRepository.isComplete()||CONNECTING.get())return;
+        showSettings(false);
+        if(mode==0){
+            if(tools.live(m))tools.resume(m);else connect(m,null,false);
+        } else if(m.getType()==ConnectionShortcut.Type.SSH)openDesktop(m,mode==2);
+    }
+
+    void renderShortcuts() {
         machines.clear();
         android.content.SharedPreferences home = favorites();
         String recent = home.getString("recent", "");
@@ -298,10 +312,25 @@ public final class MobileRelayActivity extends AppCompatActivity {
         List<ConnectionShortcut> shortcuts = new java.util.ArrayList<>(shortcutRepository.list());
         shortcuts.sort(java.util.Comparator.comparingInt(m ->
             (home.getBoolean("pin." + m.getId(),false) ? 0 : 2) + (recent.equals(m.getId()) ? 0 : 1)));
+        shortcuts.sort(java.util.Comparator.comparing((ConnectionShortcut m)->tools.group(m).isEmpty()?"\uffff":tools.group(m))
+                .thenComparingInt(m->home.getBoolean("pin."+m.getId(),false)?0:1)
+                .thenComparingInt(m->home.getInt("order."+m.getId(),100)));
         machineList.removeAllViews();
+        boolean grouped=shortcuts.stream().anyMatch(m->!tools.group(m).isEmpty());
+        String previousGroup=null;
+        for(ConnectionShortcut m:shortcuts)if(tools.live(m)){
+            Button back=RelayUi.button(this,"返回终端 · "+m.getName(),false);
+            back.setTag("session_"+m.getId());back.setOnClickListener(v->tools.resume(m));
+            machineList.addView(back);RelayUi.space(machineList,10);
+        }
         findViewById(R.id.mr_empty).setVisibility(shortcuts.isEmpty() ? View.VISIBLE : View.GONE);
         ((TextView) findViewById(R.id.mr_count)).setText(shortcuts.size() + " 台");
         for (ConnectionShortcut shortcut : shortcuts) {
+            String groupName=tools.group(shortcut);
+            if(grouped&&!groupName.equals(previousGroup)){
+                machineList.addView(RelayUi.text(this,groupName.isEmpty()?"未分组":groupName,14,R.color.mr_secondary,true));
+                RelayUi.space(machineList,8);previousGroup=groupName;
+            }
             LinearLayout card = RelayUi.card(this);
             card.setTag("machine_" + shortcut.getId());
             LinearLayout heading = RelayUi.row(this);
@@ -441,6 +470,11 @@ public final class MobileRelayActivity extends AppCompatActivity {
         RelayUi.label(form, "地址", host);
         TextView userLabel = RelayUi.text(this, "登录账号", 13, R.color.mr_secondary, true);
         RelayUi.space(form, 16);form.addView(userLabel);form.addView(user);
+        if(existing!=null){
+            RelayUi.space(form,12);
+            Button manage=RelayUi.button(this,"分组、命令和桌面快捷方式",false);
+            manage.setOnClickListener(v->tools.organize(existing));form.addView(manage);
+        }
         AlertDialog dialog = new AlertDialog.Builder(this)
             .setTitle(existing == null ? "添加机器" : "编辑机器")
             .setView(RelayUi.formScroll(this,form))

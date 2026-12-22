@@ -36,7 +36,7 @@ public final class BackupRepository {
         JSONArray cards=new JSONArray();
         for(ConnectionShortcut card:machines.list()) {
             JSONObject value=new JSONObject(); value.put("id",card.getId()); value.put("name",card.getName());
-            value.put("type",card.getType().name()); value.put("host",card.getHost()); value.put("user",card.getUser()); cards.put(value);
+            value.put("type",card.getType().name()); value.put("host",card.getHost()); value.put("user",card.getUser()); value.put("preferences",PortablePreferences.capture(context,card)); cards.put(value);
         }
         data.put("machines",cards); data.put("terminal",terminal.exportSettings());
         if(includePassword && !state.getAccount().isEmpty()) {
@@ -70,6 +70,8 @@ public final class BackupRepository {
         if(payload.hasTotp()) totps.put(payload.account,payload.totp);
         for(ConnectionShortcut card:merged) machines.save(card);
         terminal.importSettings(payload.terminal);
+        for(ConnectionShortcut card:payload.machines)if(payload.preferences.containsKey(card.getId()))
+            PortablePreferences.restore(context,card,payload.preferences.get(card.getId()));
         if(!payload.account.isEmpty()) {
             // Runtime status and SSH identity belong to this installation, never the backup.
             states.save(new OnboardingState(hasTotp?OnboardingState.Step.RUNTIME:OnboardingState.Step.TOTP,

@@ -23,7 +23,8 @@ public final class RelayScreens {
         LinearLayout home=column(a);ScrollView homeScroll=scroll(a,home);homeScroll.setId(R.id.mr_home);homeScroll.setTag("home_page");root.addView(homeScroll,new FrameLayout.LayoutParams(-1,-1));
         View plus=iconButton(a,"plus","添加机器");plus.setId(R.id.mobile_relay_add_shortcut_button);plus.setOnClickListener(v->add.run());
         View gear=iconButton(a,"settings","设置");gear.setTag("open_settings");gear.setOnClickListener(v->settings.run());
-        home.addView(heading(a,"连接",plus,gear));space(home,4);
+        View search=iconButton(a,"search","搜索机器、会话、传输和命令");search.setTag("global_search");
+        home.addView(heading(a,"连接",search,plus,gear));space(home,4);
         TextView account=text(a,"连接公司账号以开始",13,R.color.mr_secondary,false);account.setId(R.id.mr_account);home.addView(account);space(home,16);
         home.addView(new HomeTotpCard(a));
         LinearLayout setupCard=card(a);setupCard.setId(R.id.mr_setup_card);setupCard.setTag("setup_card");
@@ -68,7 +69,9 @@ public final class RelayScreens {
         tunnel.addView(phoneRow);
         home.addView(tunnel);
         space(home,20);LinearLayout section=row(a);section.addView(text(a,"我的机器",18,R.color.mr_text,true),new LinearLayout.LayoutParams(0,-2,1));
-        TextView count=text(a,"",13,R.color.mr_secondary,false);count.setId(R.id.mr_count);section.addView(count);home.addView(section);space(home,10);
+        TextView count=text(a,"",13,R.color.mr_secondary,false);count.setId(R.id.mr_count);section.addView(count);
+        TextView organize=text(a,"管理",14,R.color.mr_blue,true);organize.setTag("manage_machines");organize.setGravity(Gravity.CENTER);
+        section.addView(organize,dp(a,60),dp(a,48));home.addView(section);space(home,10);
         LinearLayout list=column(a);list.setId(R.id.mr_machine_list);home.addView(list);
         LinearLayout empty=card(a);empty.setId(R.id.mr_empty);empty.setTag("empty_machines");empty.setGravity(Gravity.CENTER_HORIZONTAL);
         RelayIconView server=new RelayIconView(a,"server",color(a,R.color.mr_blue));server.setBackground(surface(a,R.color.mr_blue_soft,18,false));empty.addView(server,new LinearLayout.LayoutParams(dp(a,58),dp(a,58)));space(empty,18);

@@ -501,6 +501,17 @@ public class TransferTest {
         } catch (TransferQueue.Changed expected) {
         }
         assertTrue(resolver.getPersistedUriPermissions().isEmpty());
+        try(SftpClient s=server()){
+            Job skip=q.add("",null,uri);
+            skip.data.put("collision",1);
+            q.run(skip,s,(n,total)->{});
+            assertTrue(skip.data.getBoolean("skipped"));
+            assertEquals(0,original.length());
+            Job replace=q.add("",null,uri);
+            replace.data.put("collision",2);
+            q.run(replace,s,(n,total)->{});
+            assertArrayEquals(data,Files.readAllBytes(original.toPath()));
+        }
         Job cancelled = q.add("", null, uri);
         q.cancelUpload(cancelled);
         q.releaseUnused();
@@ -525,6 +536,23 @@ public class TransferTest {
         }
         assertFalse(new File(tmp.getRoot(), partial.temp()).exists());
         assertFalse(resolver.getPersistedUriPermissions().isEmpty());
+    }
+
+    @Test public void folderOperationsStayWithinTargetAndUseAtomicReplacement() throws Exception {
+        try(SftpClient client=server()){
+            client.ensureDirectory("reports");
+            client.ensureDirectory("reports/weekly");
+            client.ensureDirectory("reports/weekly");
+            assertTrue(client.stat("reports/weekly").dir());
+            assertThrows(IOException.class,()->client.ensureDirectory("reports/../unsafe"));
+            File dir=new File(tmp.getRoot(),"reports/weekly");
+            Files.write(new File(dir,"name").toPath(),new byte[]{1});
+            Files.write(new File(dir,"new").toPath(),new byte[]{2});
+            client.replace("reports/weekly/new","reports/weekly/name");
+            assertArrayEquals(new byte[]{2},Files.readAllBytes(new File(dir,"name").toPath()));
+            assertFalse(client.exists("reports/weekly/new"));
+            assertThrows(IOException.class,()->client.ensureDirectory("reports/weekly/name"));
+        }
     }
 
     @Test

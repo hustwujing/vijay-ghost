@@ -266,6 +266,21 @@ public class MobileRelayActivityTest {
         Assert.assertEquals("mac", launch.getStringExtra("shortcut"));
     }
 
+    @Test public void onlyExistingPinnedTargetsCanLaunch(){
+        MobileRelayActivity a=home();
+        HomeTools tools=new HomeTools(a);
+        tools.launch(new Intent("com.vghost.action.PINNED_MACHINE")
+            .putExtra("pinToken",java.util.UUID.randomUUID().toString()).putExtra("mode",2));
+        Assert.assertNull(Shadows.shadowOf(a).getNextStartedActivity());
+        android.content.SharedPreferences prefs=a.getSharedPreferences("machine_home",0);
+        String token=java.util.UUID.randomUUID().toString();
+        prefs.edit().putString("pinLaunch.mac.1",token+"|tester|mac|SSH|host|user").apply();
+        tools.launch(new Intent("com.vghost.action.PINNED_MACHINE").putExtra("pinToken",token).putExtra("mode",2));
+        Intent selected=Shadows.shadowOf(a).getNextStartedActivity();
+        Assert.assertNotNull(selected);
+        Assert.assertFalse(selected.getBooleanExtra("control",false));
+    }
+
     @Test public void desktopOffersOnlyModeAndStartsOneAutomaticConnection() {
         MobileRelayActivity activity = home();
         for (boolean control : new boolean[]{false, true}) {

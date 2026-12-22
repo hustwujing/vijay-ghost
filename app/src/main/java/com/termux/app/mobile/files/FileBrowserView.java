@@ -89,6 +89,9 @@ final class FileBrowserView extends LinearLayout {
         list.setOnItemLongClickListener((parent,v,pos,id) -> {
             FileTree.Row r=adapter.getItem(pos);
             if(r.entry==null)return false;
+            if(host instanceof RemoteFilesActivity){
+                ((RemoteFilesActivity)host).fileActions(r.path,r.entry.dir());return true;
+            }
             if(r.entry.dir() && tree.expanded.contains(r.path)) jump(r.path);
             else Toast.makeText(host,"~/"+r.path,Toast.LENGTH_LONG).show();
             return true;
@@ -181,6 +184,11 @@ final class FileBrowserView extends LinearLayout {
 
     private void options(View anchor) {
         PopupMenu menu=new PopupMenu(host,anchor);
+        if(host instanceof RemoteFilesActivity){
+            RemoteFilesActivity files=(RemoteFilesActivity)host;
+            menu.getMenu().add("上传文件夹").setOnMenuItemClickListener(i->{files.pickFolder(true,tree.folder);return true;});
+            if(!tree.folder.isEmpty())menu.getMenu().add("下载当前文件夹").setOnMenuItemClickListener(i->{files.pickFolder(false,tree.folder);return true;});
+        }
         menu.getMenu().add("刷新当前目录").setOnMenuItemClickListener(i -> {
             showTransfers(false);load.accept(tree.folder);return true;
         });

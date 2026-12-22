@@ -24,7 +24,8 @@ public final class RelayIconView extends View {
         canvas.scale(size/32f,size/32f); canvas.translate(4,4);
         paint.setColor(color); paint.setStrokeWidth(1.65f); paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeCap(Paint.Cap.ROUND); paint.setStrokeJoin(Paint.Join.ROUND);
-        if("network".equals(icon)){canvas.drawArc(2,4,22,22,220,100,false,paint);canvas.drawArc(6,9,18,21,220,100,false,paint);paint.setStyle(Paint.Style.FILL);canvas.drawCircle(12,19,1.5f,paint);}
+        if("search".equals(icon)){canvas.drawCircle(10,10,7,paint);line(canvas,15,15,21,21);}
+        else if("network".equals(icon)){canvas.drawArc(2,4,22,22,220,100,false,paint);canvas.drawArc(6,9,18,21,220,100,false,paint);paint.setStyle(Paint.Style.FILL);canvas.drawCircle(12,19,1.5f,paint);}
         else if("battery".equals(icon)){canvas.drawRoundRect(2,6,20,18,2,2,paint);line(canvas,22,10,22,14);line(canvas,6,9,6,15);line(canvas,10,9,10,15);line(canvas,14,9,14,15);}
         else if("bell".equals(icon)){Path p=new Path();p.moveTo(4,18);p.lineTo(7,14);p.lineTo(7,9);p.cubicTo(7,2,17,2,17,9);p.lineTo(17,14);p.lineTo(20,18);p.close();canvas.drawPath(p,paint);canvas.drawArc(9,18,15,23,0,180,false,paint);}
         else if("globe".equals(icon)){canvas.drawCircle(12,12,9,paint);canvas.drawOval(8,3,16,21,paint);line(canvas,3,12,21,12);}

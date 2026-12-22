@@ -417,6 +417,10 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
                 if (mMobileRelayKeyboard) mTerminalView.postDelayed(this::showMobileRelayKeyboard, 300);
                 return;
             }
+            if(intent.getBooleanExtra("resumeOnly",false)){
+                android.widget.Toast.makeText(this,"会话已结束，请重新连接",android.widget.Toast.LENGTH_SHORT).show();
+                finish();return;
+            }
             com.termux.shared.termux.shell.command.runner.terminal.TermuxSession session =
                 mTermuxService.createTermuxSession(command, sessionArguments, null,
                     TermuxConstants.TERMUX_HOME_DIR_PATH, false, sessionName);

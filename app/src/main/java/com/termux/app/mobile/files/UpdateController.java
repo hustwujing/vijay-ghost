@@ -116,6 +116,12 @@ public final class UpdateController {
                                         ? "选择一台有文件访问权限的 Mac，回到首页时自动检查更新。"
                                         : "更新来源为 " + m + "。每 6 小时自动检查一次，仅在你确认后下载。")
                         .setNeutralButton(m == null ? "选择 Mac" : "更换 Mac", (d, i) -> choose());
+        android.widget.Button desktop=com.termux.app.mobile.ui.RelayUi.button(a,"查看 Mac 版本和更新状态",false);
+        desktop.setOnClickListener(v->com.termux.app.mobile.desktop.DesktopInsights.versions(a));
+        android.widget.LinearLayout footer=com.termux.app.mobile.ui.RelayUi.column(a);
+        int pad=com.termux.app.mobile.ui.RelayUi.inset(a);
+        footer.setPadding(pad,0,pad,0);footer.addView(desktop);
+        b.setView(footer);
         if (m != null) b.setPositiveButton("检查更新", (d, i) -> check(true));
         if (prefs.contains("source"))
             b.setNegativeButton("关闭更新", (d, i) -> prefs.edit().clear().apply());

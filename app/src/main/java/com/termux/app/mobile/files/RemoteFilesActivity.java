@@ -49,7 +49,8 @@ public final class RemoteFilesActivity extends Activity {
     private LinearLayout jobs;
     private FileBrowserView browser;
     private final FileTree tree = new FileTree();
-    private String uploadFolder;
+    private String uploadFolder,folderPath;
+    private int uploadPolicy;
     private String retryId, exportId;
     private volatile boolean foreground;
     private volatile SftpClient current;
@@ -62,6 +63,29 @@ public final class RemoteFilesActivity extends Activity {
         t.setPadding(0,RelayUi.dp(this,6),0,RelayUi.dp(this,8));
         parent.addView(t);
         return t;
+    }
+
+    public interface SearchResult {void add(ConnectionShortcut machine,String id,String name);}
+    public static void searchTasks(Activity host,List<ConnectionShortcut> machines,SearchResult results){
+        Context app=host.getApplicationContext();
+        String account=new OnboardingStateRepository(app).load().getAccount();
+        Map<String,ConnectionShortcut> byOwner=new HashMap<>();
+        for(ConnectionShortcut m:machines)if(m.getType()==ConnectionShortcut.Type.SSH)
+            byOwner.put(m.getId()+"\0"+m.getHost()+"\0"+m.getUser()+"\0"+account,m);
+        if(byOwner.isEmpty()||!new File(app.getNoBackupFilesDir(),"transfers").isDirectory())return;
+        WORK.execute(()->{
+            try{
+                TransferQueue q=new TransferQueue(app,"");
+                List<Job> jobs=q.indexed();
+                host.runOnUiThread(()->{
+                    if(host.isFinishing()||host.isDestroyed()||!account.equals(new OnboardingStateRepository(app).load().getAccount()))return;
+                    for(Job job:jobs){
+                        ConnectionShortcut m=byOwner.get(job.value("owner"));
+                        if(m!=null&&!q.expired(job))results.add(m,job.value("id"),job.data.optString("published",job.value("name")));
+                    }
+                });
+            }catch(Exception unavailable){ /* Search never changes or repairs queue records. */ }
+        });
     }
 
     private String owner() {
@@ -97,6 +121,7 @@ public final class RemoteFilesActivity extends Activity {
             ArrayList<String> checked = saved.getStringArrayList("selected");
             if (checked != null) tree.selected.addAll(checked);
             uploadFolder = saved.getString("uploadFolder");
+            folderPath = saved.getString("folderPath");
             retryId = saved.getString("retry");
             exportId = saved.getString("export");
         }
@@ -152,6 +177,13 @@ public final class RemoteFilesActivity extends Activity {
                                         if(queue.expired(currentJob))cancel(currentJob);
                                     }
                                     render();
+                                    String target=getIntent().getStringExtra("transfer");
+                                    if(target!=null){
+                                        browser.showTransfers(true);
+                                        View card=jobs.findViewWithTag("job_"+target);
+                                        if(card!=null)card.post(()->card.requestRectangleOnScreen(new android.graphics.Rect(0,0,card.getWidth(),card.getHeight()),true));
+                                        getIntent().removeExtra("transfer");
+                                    }
                                     if (foreground) reloadTree();
                                 });
                     } catch (Exception e) {
@@ -169,6 +201,7 @@ public final class RemoteFilesActivity extends Activity {
         out.putString("transferFilter",filter);
         out.putString("folder", tree.folder);
         out.putString("uploadFolder", uploadFolder);
+        out.putString("folderPath", folderPath);
         out.putBoolean("hidden",tree.showHidden);
         out.putBoolean("transfers",browser != null && browser.inTransfers());
         out.putStringArrayList("expanded",new ArrayList<>(tree.expanded));
@@ -281,6 +314,37 @@ public final class RemoteFilesActivity extends Activity {
         }
     }
 
+    void fileActions(String path,boolean dir){
+        if(queue==null)return;
+        String[] labels=dir?new String[]{"进入文件夹","下载文件夹"}:new String[]{"预览","下载到应用内"};
+        RelayUi.sheet(new AlertDialog.Builder(this).setTitle("~/"+path).setItems(labels,(dialog,i)->{
+            if(dir){
+                if(i==1)pickFolder(false,path);
+                else {tree.expanded.add(path);browser.jump(path);browse(path);}
+            }else if(i==0){
+                new FilePreview(this,FileTree.leaf(path)).open(path,()->SftpClient.connect(getApplicationContext(),machine,identity));
+            }else{
+                List<Transfer> batch=new ArrayList<>();prepare(batch,null,path,null);
+                if(!batch.isEmpty()){filter="全部";submit(batch);browser.showTransfers(true);}
+            }
+        }).setNegativeButton("取消",null).create());
+    }
+    void pickFolder(boolean upload,String path){
+        if(queue==null||!queue.owner.equals(owner())||(!upload&&path.isEmpty()))return;
+        folderPath=path;
+        try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|(upload?0:Intent.FLAG_GRANT_WRITE_URI_PERMISSION)),upload?19:20);}
+        catch(ActivityNotFoundException missing){message("系统不支持选择文件夹");}
+    }
+    private void conflicts(String title,java.util.function.IntConsumer selected){
+        RelayUi.sheet(new AlertDialog.Builder(this).setTitle(title+" · 同名文件")
+            .setItems(new String[]{"自动改名，保留两个文件","跳过已有文件","覆盖同名文件…"},(d,i)->{
+                if(i!=2){selected.accept(i);return;}
+                RelayUi.sheet(new AlertDialog.Builder(this).setTitle("确认覆盖本次传输中的同名文件？")
+                    .setMessage("传输完成后同名原件将被替换。无法安全替换时停止，不删除原件。")
+                    .setNegativeButton("取消",null).setPositiveButton("确认覆盖",(x,y)->selected.accept(2)).create());
+            }).setNegativeButton("取消",null).create());
+    }
     private void pick(Job j) {
         if (j == null) uploadFolder = tree.folder;
         retryId = j == null ? null : j.value("id");
@@ -302,6 +366,17 @@ public final class RemoteFilesActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent intent) {
         super.onActivityResult(request, result, intent);
+        if((request==19||request==20)&&result==RESULT_OK&&intent!=null&&intent.getData()!=null){
+            String path=folderPath;folderPath=null;Uri uri=intent.getData();
+            if(path==null||!"content".equals(uri.getScheme())||!android.provider.DocumentsContract.isTreeUri(uri))return;
+            boolean upload=request==19;
+            conflicts((upload?"上传至 ":"下载 ")+"~/"+path,policy->{
+                if(queue==null||!queue.owner.equals(owner())){message("请重新打开文件页面");return;}
+                new FolderTransfer(this,queue,uri,policy).start(upload,path,
+                    ()->SftpClient.connect(getApplicationContext(),machine,identity),()->{if(foreground)reloadTree();});
+            });
+            return;
+        }
         if (request == 18 && result == RESULT_OK && intent != null && intent.getData() != null) {
             String id = exportId;
             exportId = null;
@@ -327,6 +402,11 @@ public final class RemoteFilesActivity extends Activity {
     }
 
     private void uploadSelection(Intent intent) {
+        if(retryId!=null){enqueueUploads(intent);return;}
+        conflicts("上传至 ~/"+uploadFolder,policy->{uploadPolicy=policy;enqueueUploads(intent);});
+    }
+
+    private void enqueueUploads(Intent intent) {
         List<Transfer> batch = new ArrayList<>();
         ClipData clip = intent.getClipData();
         for (int i = 0; i < (clip == null ? 1 : clip.getItemCount()); i++) {
@@ -500,6 +580,7 @@ public final class RemoteFilesActivity extends Activity {
             LinearLayout card = RelayUi.card(this);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1,-2);
             lp.topMargin=RelayUi.dp(this,12);
+            card.setTag("job_"+j.value("id"));
             jobs.addView(card,lp);
             card.addView(RelayUi.text(this,(j.upload()?"上传  ":"下载  ")+
                     j.data.optString("published",j.value("name")),15,R.color.mr_text,true));
@@ -511,7 +592,7 @@ public final class RemoteFilesActivity extends Activity {
                 continue;
             }
             if (done) {
-                card.addView(RelayUi.text(this,"已完成 · "+android.text.format.Formatter.formatShortFileSize(
+                card.addView(RelayUi.text(this,(j.data.optBoolean("skipped")?"已跳过同名文件 · ":"已完成 · ")+android.text.format.Formatter.formatShortFileSize(
                         this,j.data.optLong("size")),13,R.color.mr_green,true));
                 RelayUi.space(card,12);
             } else {
@@ -552,7 +633,10 @@ public final class RemoteFilesActivity extends Activity {
             card.addView(bar);
             if (done) {
                 if (!j.upload()) {
-                    bar.addAction("打开", () -> confirm(j));
+                    bar.addAction("打开 / 分享", () -> RelayUi.sheet(new AlertDialog.Builder(this)
+                        .setTitle(j.value("name")).setItems(new String[]{"打开文件","分享文件"},(d,i)->{
+                            if(i==0)confirm(j);else FilePreview.share(this,queue.result(j));
+                        }).setNegativeButton("取消",null).create()));
                     bar.addAction("另存为", () -> saveAs(j));
                     bar.addAction("删除应用内副本", () -> {
                         if (removing.contains(j) || saving.contains(j)) return;
@@ -742,6 +826,7 @@ public final class RemoteFilesActivity extends Activity {
         private final TransferService.Lease lease;
         private final String path, name;
         private final Uri uri;
+        private final int collision;
         private Job job;
         private final boolean retrying;
         private long last;
@@ -754,6 +839,7 @@ public final class RemoteFilesActivity extends Activity {
             path = name != null ? FileTree.parent(name) : a.uploadFolder;
             this.name = name == null ? null : FileTree.leaf(name);
             this.uri = uri;
+            collision=a.uploadPolicy;
             this.job = job;
             retrying = job != null;
             screen = new WeakReference<>(a);
@@ -772,6 +858,7 @@ public final class RemoteFilesActivity extends Activity {
             if (job != null) return;
             try {
                 job = queue.add(path, name, uri);
+                if(uri!=null && collision!=0)job.data.put("collision",collision);
             } catch (Exception e) {
                 main.post(
                         () -> {

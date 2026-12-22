@@ -35,6 +35,7 @@ final class TransferQueue {
     static class Job {
         final JSONObject data;
         volatile boolean stopped;
+        boolean transientCopy;
 
         Job(JSONObject d) {
             data = d;
@@ -121,6 +122,7 @@ final class TransferQueue {
     }
 
     void save(Job j) throws Exception {
+        if(j.transientCopy)return;
         synchronized(DOWNLOAD_RECORDS) { write(record(j), j.data); }
     }
 
@@ -138,6 +140,9 @@ final class TransferQueue {
 
     boolean partialRecovery;
 
+    List<Job> indexed() throws IOException {
+        synchronized(DOWNLOAD_RECORDS){return records(false);}
+    }
     private List<Job> records(boolean requireComplete) throws IOException {
         List<Job> all = new ArrayList<>();
         File[] files = dir.listFiles();
@@ -317,6 +322,10 @@ final class TransferQueue {
     }
 
     Job add(String folder, String name, Uri uri) throws Exception {
+        return createJob(folder,name,uri,false);
+    }
+
+    Job createJob(String folder,String name,Uri uri,boolean transientCopy) throws Exception {
         JSONObject d =
                 new JSONObject()
                         .put("owner", owner)
@@ -324,6 +333,7 @@ final class TransferQueue {
                         .put("start", System.currentTimeMillis())
                         .put("folder", folder);
         Job j = new Job(d);
+        j.transientCopy=transientCopy;
         if (uri != null) {
             d.put("uri", uri.toString());
             source(j, uri);
@@ -332,7 +342,7 @@ final class TransferQueue {
             d.put("name", name);
         }
         save(j);
-        if (uri != null) retainVerified(uri);
+        if (uri != null && !transientCopy) retainVerified(uri);
         return j;
     }
 
@@ -546,11 +556,16 @@ final class TransferQueue {
                     String name = alternate(j.value("name"), i);
                     String dest = j.value("folder") + name;
                     try {
-                        s.rename(temp, dest);
+                        int policy=d.optInt("collision");
+                        if(i==0&&policy!=0&&s.exists(dest)){
+                            if(policy==1){s.remove(temp);d.put("skipped",true);}
+                            else if(policy==2)s.replace(temp,dest);
+                            else throw new IOException();
+                        }else s.rename(temp, dest);
                         d.put("published", name);
                         break;
                     } catch (SftpClient.Status collision) {
-                        if (collision.code != 4 || i >= 999) throw collision;
+                        if (d.optInt("collision")!=0 || collision.code != 4 || i >= 999) throw collision;
                         try {
                             s.stat(dest);
                         } catch (IOException absent) {
