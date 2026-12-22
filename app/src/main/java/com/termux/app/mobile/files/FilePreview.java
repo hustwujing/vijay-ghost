@@ -1,5 +1,7 @@
 package com.termux.app.mobile.files;
 
+import com.termux.app.mobile.ui.RelaySheet;
+
 import android.app.*;
 import android.content.*;
 import android.graphics.*;
@@ -36,6 +38,7 @@ final class FilePreview {
     private final String name;
     private final TextView status;
     private final ImageView picture;
+    private final LinearLayout navigation;
     private final AlertDialog dialog;
     private final Button back,next;
     private volatile boolean closed;
@@ -50,12 +53,14 @@ final class FilePreview {
         body.addView(status);
         picture=new ImageView(host);picture.setAdjustViewBounds(true);body.addView(picture,-1,-2);
         back=RelayUi.button(host,"上一页",false);next=RelayUi.button(host,"下一页",false);
+        navigation=RelayUi.actionRow(host,back,next);
+        navigation.setVisibility(View.GONE);
         if(pdf(name)){
             back.setEnabled(false);next.setEnabled(false);
             back.setOnClickListener(v->showPage(page-1));next.setOnClickListener(v->showPage(page+1));
-            body.addView(RelayUi.actionRow(host,back,next));
+            body.addView(navigation);
         }
-        dialog=new AlertDialog.Builder(host).setTitle(name).setView(RelayUi.scroll(host,body))
+        dialog=new RelaySheet(host).setTitle(name).setView(RelayUi.formScroll(host,body))
             .setNegativeButton("关闭",null).create();
         dialog.setOnDismissListener(d->{
             closed=true;SftpClient client=reading;if(client!=null)client.close();
@@ -70,7 +75,11 @@ final class FilePreview {
                 if(closed)return;
                 s.check(remote);SftpClient.Entry entry=s.stat(remote);
                 int max=pdf(name)||image(name)?MEDIA:TEXT;
-                if(!entry.file()||entry.size<0||(entry.size>max&&max==MEDIA))throw new IOException();
+                if(!entry.file()||entry.size<0)throw new IOException();
+                if(entry.size>max&&max==MEDIA){
+                    fail("文件超过 32 MiB，无法直接预览。请先下载，再用其他应用打开。");
+                    return;
+                }
                 byte[] handle=s.open(remote,false);
                 File tmp=File.createTempFile("preview-", ".tmp",host.getCacheDir());
                 cache=tmp;
@@ -126,11 +135,20 @@ final class FilePreview {
         host.runOnUiThread(()->{
             if(closed)return;
             page=index;picture.setImageBitmap(image);
+            navigation.setVisibility(total>1?View.VISIBLE:View.GONE);
             status.setText(pdf(name)?(index+1)+" / "+total:"");
             back.setEnabled(index>0);next.setEnabled(index+1<total);
         });
     }
     private void fail(){
-        host.runOnUiThread(()->{if(!closed)status.setText("无法预览，请检查格式、权限或连接。图片及 PDF 支持 32 MiB 以内的文件。");});
+        fail("无法预览，请检查文件格式、访问权限或连接。");
+    }
+    private void fail(String message){
+        host.runOnUiThread(()->{
+            if(closed)return;
+            picture.setImageDrawable(null);
+            navigation.setVisibility(View.GONE);
+            status.setText(message);
+        });
     }
 }

@@ -47,7 +47,7 @@ public final class TextInputDialogUtils {
         layout.setPadding(paddingTopAndSides, paddingTopAndSides, paddingTopAndSides, paddingBottom);
         layout.addView(input);
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity)
+        AlertDialog.Builder builder = com.termux.shared.interact.MessageDialogUtils.builder(activity)
             .setTitle(titleText).setView(layout)
             .setPositiveButton(positiveButtonText, (d, whichButton) -> onPositive.onTextSet(input.getText().toString()));
 
@@ -64,9 +64,9 @@ public final class TextInputDialogUtils {
         if (onDismiss != null)
             builder.setOnDismissListener(onDismiss);
 
-        dialogHolder[0] = builder.create();
+        dialogHolder[0] = builder.show();
         dialogHolder[0].setCanceledOnTouchOutside(false);
-        dialogHolder[0].show();
+
     }
 
 }

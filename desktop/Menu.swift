@@ -79,14 +79,18 @@ import UserNotifications
     private static func explainKeychain(_ items: String, retry: Bool = false) -> Bool {
         let dialog = NSAlert()
         dialog.alertStyle = .warning
-        dialog.messageText = retry ? "「\(items)」仍需授权，请选「始终允许」" : "下一步，请选「始终允许」"
+        dialog.messageText = retry ? "仍需为钥匙串选择「始终允许」" : "在钥匙串中选择「始终允许」"
         dialog.informativeText = """
-        需要授权的项目：\(items)
+        请核对系统弹窗里的应用名称为 Vijay Ghost Desktop，再逐项选择「始终允许」。
 
-        请确认系统弹窗里的应用是 Vijay Ghost Desktop，再为每一项选择「始终允许」。
-
-        只点「允许」仅本次有效。下次远程连接仍会要求你在 Mac 上确认，升级复查也会失败。
+        只点「允许」仅本次有效。下次远程连接或升级复查时仍需在 Mac 上操作。
         """
+        let itemLabel = NSTextField(wrappingLabelWithString: "待授权项目  \(items)")
+        itemLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        itemLabel.textColor = .labelColor
+        itemLabel.preferredMaxLayoutWidth = 300
+        itemLabel.frame = NSRect(origin: .zero, size: itemLabel.fittingSize)
+        dialog.accessoryView = itemLabel
         dialog.addButton(withTitle: retry ? "重新授权" : "继续授权")
         dialog.addButton(withTitle: "取消")
         return dialog.runModal() == .alertFirstButtonReturn
@@ -601,13 +605,16 @@ import UserNotifications
         show(inputItem, trusted ? .authorized : (inputRestart ? .restart : .missing), hint:"打开系统设置中的辅助功能权限")
     }
 
-    private func alert(_ title:String, _ text:String, confirm:String? = nil) -> Bool {
+    private func alert(_ title:String, _ text:String, confirm:String? = nil, destructive:Bool = false) -> Bool {
         NSApp.activate(ignoringOtherApps:true)
         let dialog = NSAlert()
         dialog.messageText = title
         dialog.informativeText = text
         dialog.addButton(withTitle: confirm == nil ? "知道了" : "取消")
-        if let confirm { dialog.addButton(withTitle:confirm) }
+        if let confirm {
+            dialog.addButton(withTitle:confirm).hasDestructiveAction = destructive
+            dialog.buttons.first?.keyEquivalent = "\u{1b}"
+        }
         return dialog.runModal() == .alertSecondButtonReturn
     }
 
@@ -621,13 +628,14 @@ import UserNotifications
             sender.title = "检查文件访问…"
             sender.isEnabled = true
             let dialog = NSAlert()
+            dialog.icon = NSImage(systemSymbolName:"folder.badge.gearshape", accessibilityDescription:"文件访问")
             dialog.messageText = "远程文件访问"
             dialog.informativeText = """
             \(summary)
 
-            只需互传文件时，可在当前用户主目录创建或打开 Vijay-Transfer。请用同一账号登录，在手机文件树刷新主目录。
+            互传文件  ·  准备 Vijay-Transfer 文件夹后，在手机上用同一账号刷新主目录。
 
-            如需访问下载、桌面或文稿，请检查「共享 → 远程登录 ⓘ」。完全磁盘访问会扩大远程用户的访问范围，请先核对允许登录的账号。
+            访问下载、桌面或文稿  ·  请检查「共享 → 远程登录 ⓘ」。完全磁盘访问会扩大远程用户的访问范围，请先核对允许登录的账号。
             """
             dialog.addButton(withTitle:"准备传输文件夹")
             dialog.addButton(withTitle:"打开共享设置")
@@ -901,13 +909,13 @@ import UserNotifications
                 guard let self else { return }
                 let peers = self.sessions.all.values.filter { $0.phone?.fingerprint == phone.fingerprint }
                 guard !peers.isEmpty, self.alert("断开 \(phone.code) 的连接？",
-                    "将结束这台手机的当前连接，保留信任和授权。",confirm:"断开") else { return }
+                    "将结束这台手机的当前连接，保留信任和授权。",confirm:"断开",destructive:true) else { return }
                 for peer in peers { peer.stop() }
                 self.refresh()
             }
             manager.clear = { [weak self] in self?.clearHistory() }
             manager.delete = { [weak self] index, line in
-                guard let self, self.alert("删除这条连接记录？",line + "\n不会断开连接或撤销信任。",confirm:"删除") else { return }
+                guard let self, self.alert("删除这条连接记录？",line + "\n不会断开连接或撤销信任。",confirm:"删除",destructive:true) else { return }
                 var records = self.history
                 guard records.indices.contains(index), records[index] == line else {
                     self.manager.feedback = "连接记录已更新，请重新选择。"
@@ -984,7 +992,7 @@ import UserNotifications
         if let id = sender.representedObject as? UUID { sessions.all[id]?.stop() }
     }
     @objc private func clearHistory() {
-        if alert("清空连接记录？","仅删除本机最近的连接记录，不影响设备信任。",confirm:"清空") {
+        if alert("清空连接记录？","仅删除本机最近的连接记录，不影响设备信任。",confirm:"清空",destructive:true) {
             history = []
             manager.feedback = "已清空连接记录"
             refresh()
@@ -992,7 +1000,7 @@ import UserNotifications
     }
     private func forgetPhone(_ fingerprint:Data) {
         guard !grantingCurtain, !installingUpdate, let phone = trusted.first(where: { $0.fingerprint == fingerprint }),
-              alert("撤销 " + phone.code + " 的信任？","此手机的连接会断开。其他手机不受影响。",confirm:"撤销") else { return }
+              alert("撤销 " + phone.code + " 的信任？","此手机的连接会断开。其他手机不受影响。",confirm:"撤销",destructive:true) else { return }
         guard keychain.remove(fingerprint: fingerprint) else {
             _ = alert("撤销失败","请检查登录钥匙串是否可用。")
             return

@@ -1,5 +1,7 @@
 package com.termux.app.mobile.desktop;
 
+import com.termux.app.mobile.ui.RelaySheet;
+
 import android.app.*;
 import android.content.*;
 import android.text.format.Formatter;
@@ -115,7 +117,7 @@ public final class DesktopInsights {
             card.addView(RelayUi.text(host,"最近报告 · "+time,13,R.color.mr_secondary,false));
         }
         if(count==0){RelayUi.space(body,12);body.addView(RelayUi.text(host,"通过低延迟连接控制 Mac 后，版本信息会显示在这里。",14,R.color.mr_text,false));}
-        RelayUi.sheet(new AlertDialog.Builder(host).setTitle("桌面客户端版本").setView(RelayUi.scroll(host,body))
+        RelayUi.sheet(new RelaySheet(host).setTitle("桌面客户端版本").setView(RelayUi.formScroll(host,body))
             .setPositiveButton("关闭",null).create());
     }
 
@@ -152,8 +154,8 @@ public final class DesktopInsights {
             detail.setVisibility(android.view.View.GONE);card.addView(detail);
             card.setOnClickListener(v->detail.setVisibility(detail.isShown()?android.view.View.GONE:android.view.View.VISIBLE));
         });
-        RelayUi.sheet(new AlertDialog.Builder(host).setTitle("桌面接收流量").setView(RelayUi.scroll(host,body))
-            .setNegativeButton("关闭",null).setNeutralButton("清空记录",(d,i)->RelayUi.sheet(new AlertDialog.Builder(host)
+        RelayUi.sheet(new RelaySheet(host).setTitle("桌面接收流量").setView(RelayUi.formScroll(host,body))
+            .setNegativeButton("关闭",null).setNeutralButton("清空记录",(d,i)->RelayUi.sheet(new RelaySheet(host).destructive()
                 .setTitle("清空桌面流量记录？").setNegativeButton("取消",null)
                 .setPositiveButton("清空",(x,y)->prefs.edit().clear().apply()).create())).create());
     }

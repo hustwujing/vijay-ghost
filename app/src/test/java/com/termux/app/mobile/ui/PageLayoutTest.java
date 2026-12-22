@@ -189,6 +189,44 @@ public class PageLayoutTest {
         }
     }
 
+    @Test @Config(qualifiers="zh-rCN-w300dp-h540dp-night-mdpi")
+    public void compactSheets() throws Exception {
+        try (org.robolectric.android.controller.ActivityController<android.app.Activity> owner =
+                Robolectric.buildActivity(android.app.Activity.class).setup()) {
+            android.app.Activity a=owner.get();
+            a.setTheme(R.style.Theme_MobileRelay);
+            android.app.AlertDialog details=new RelaySheet(a).setTitle("连接详情")
+                .setMessage("连接方式  VNC\n预检  TIMEOUT\n当前桌面仍可使用。")
+                .setNeutralButton("诊断日志",null).setNegativeButton("检查低延迟连接",null)
+                .setPositiveButton("关闭",null).show();
+            check("sheet-details",details.getWindow().getDecorView(),300,360);
+            assertEquals(details.getButton(-1).getWidth(),details.getButton(-2).getWidth());
+            assertEquals(details.getButton(-1).getWidth(),details.getButton(-3).getWidth());
+            check("sheet-wide",details.getWindow().getDecorView(),560,280);
+            assertEquals(details.getButton(-1).getTop(),details.getButton(-2).getTop());
+            details.dismiss();
+            android.app.AlertDialog conflict=new RelaySheet(a).options(2,"保留两个文件","只传输新文件","替换前再次确认")
+                .setTitle("下载 · 同名文件").setItems(new String[]{"自动改名","跳过已有文件","覆盖同名文件…"},null)
+                .setNegativeButton("取消",null).show();
+            check("sheet-options",conflict.getWindow().getDecorView(),300,400);
+            conflict.dismiss();
+            android.app.AlertDialog deletion=new RelaySheet(a).destructive().setTitle("删除应用内副本？")
+                .setMessage("note.txt\n~/first/  ·  14 B\n\n只删除应用内副本和传输记录。远端原件和已另存的文件都会保留。")
+                .setNegativeButton("取消",null).setPositiveButton("确认删除",null).show();
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            check("sheet-delete",deletion.getWindow().getDecorView(),300,300);
+            deletion.dismiss();
+            android.app.AlertDialog progress=new RelaySheet(a).progress().setTitle("应用更新")
+                .setMessage("正在下载 65%").setNegativeButton("暂停",null).setPositiveButton("后台下载",null).show();
+            android.widget.ProgressBar bar=progress.getWindow().getDecorView().findViewWithTag("sheet_progress");
+            bar.setIndeterminate(false);
+            bar.setProgress(65);
+            check("sheet-progress",progress.getWindow().getDecorView(),300,230);
+            assertEquals(65,bar.getProgress());
+            progress.dismiss();
+        }
+    }
+
     private void check(String page, View v, int w, int h) throws Exception {
         v.measure(View.MeasureSpec.makeMeasureSpec(w,View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(h,View.MeasureSpec.EXACTLY));
@@ -205,7 +243,7 @@ public class PageLayoutTest {
                 bitmap.compress(Bitmap.CompressFormat.PNG,100,out);
             }
         }
-        if (page.equals("updates") || page.equals("machine-editor")) {
+        if (page.startsWith("sheet-") || page.equals("updates") || page.equals("machine-editor")) {
             for (int id:new int[]{android.R.id.button1,android.R.id.button2,android.R.id.button3}){
                 TextView b=v.findViewById(id);
                 if (b==null || b.getVisibility()!=View.VISIBLE) continue;

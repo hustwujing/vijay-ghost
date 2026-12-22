@@ -18,7 +18,11 @@ import com.termux.shared.termux.shell.am.TermuxAmSocketServer;
 import com.termux.shared.termux.shell.TermuxShellManager;
 import com.termux.shared.termux.theme.TermuxThemeUtils;
 
-public class TermuxApplication extends Application {
+public class TermuxApplication extends Application implements com.termux.shared.interact.MessageDialogUtils.DialogHost {
+    @Override public android.app.AlertDialog.Builder newDialog(android.content.Context context) {
+        return new com.termux.app.mobile.ui.RelaySheet(context);
+    }
+
 
     private static final String LOG_TAG = "TermuxApplication";
 

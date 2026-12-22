@@ -1,5 +1,7 @@
 package com.termux.app.mobile.files;
 
+import com.termux.app.mobile.ui.RelaySheet;
+
 import android.app.*;
 import android.content.*;
 import android.net.Uri;
@@ -104,7 +106,7 @@ public final class UpdateController {
         if (attach()) return;
         ConnectionShortcut m = source();
         AlertDialog.Builder b =
-                new AlertDialog.Builder(a)
+                new RelaySheet(a)
                         .setTitle(
                                 "应用更新 · "
                                         + BuildConfig.VERSION_NAME
@@ -119,7 +121,7 @@ public final class UpdateController {
         android.widget.Button desktop=com.termux.app.mobile.ui.RelayUi.button(a,"查看 Mac 版本和更新状态",false);
         desktop.setOnClickListener(v->com.termux.app.mobile.desktop.DesktopInsights.versions(a));
         android.widget.LinearLayout footer=com.termux.app.mobile.ui.RelayUi.column(a);
-        int pad=com.termux.app.mobile.ui.RelayUi.inset(a);
+        int pad=com.termux.app.mobile.ui.RelayUi.dp(a,20);
         footer.setPadding(pad,0,pad,0);footer.addView(desktop);
         b.setView(footer);
         if (m != null) b.setPositiveButton("检查更新", (d, i) -> check(true));
@@ -137,7 +139,7 @@ public final class UpdateController {
         String[] names = new String[list.size()];
         for (int i = 0; i < names.length; i++) names[i] = list.get(i).toString();
         show(
-                new AlertDialog.Builder(a)
+                new RelaySheet(a)
                         .setTitle("选择更新来源")
                         .setItems(
                                 names,
@@ -172,7 +174,7 @@ public final class UpdateController {
     private void offer(ConnectionShortcut m, AppUpdate u) {
         String size = String.format(Locale.ROOT, "%.1f MB", u.size / 1048576.0);
         show(
-                new AlertDialog.Builder(a)
+                new RelaySheet(a)
                         .setTitle("发现新版本 " + u.name + " · " + size)
                         .setMessage("来自 " + m.getName() + "\n\n" + u.notes + "\n\n校验通过后由系统确认安装。")
                         .setNegativeButton("稍后", null)
@@ -207,7 +209,7 @@ public final class UpdateController {
         int id = generation;
         if (manual)
             show(
-                    new AlertDialog.Builder(a)
+                    new RelaySheet(a).progress()
                             .setTitle(m.getName())
                             .setMessage("正在检查更新…")
                             .setNegativeButton("取消", (d, i) -> stop()));
@@ -326,7 +328,7 @@ public final class UpdateController {
             if (d.error != null) failure(d.error);
             else
                 show(
-                        new AlertDialog.Builder(a)
+                        new RelaySheet(a)
                                 .setTitle("更新已就绪 · " + d.item.name)
                                 .setMessage("已校验安装包，由系统确认安装。")
                                 .setNegativeButton("稍后", null)
@@ -342,7 +344,7 @@ public final class UpdateController {
         }
         d.observer = this;
         show(
-                new AlertDialog.Builder(a)
+                new RelaySheet(a).progress()
                         .setTitle(d.machine.getName())
                         .setMessage("正在下载…")
                         .setNegativeButton("暂停", (dialog, which) -> d.pause())
@@ -352,8 +354,13 @@ public final class UpdateController {
     }
 
     private void progress(int percent) {
-        if (active && dialog != null)
-            dialog.setMessage(percent == 100 ? "正在校验安装包…" : "正在下载 " + percent + "%");
+        if (!active || dialog == null) return;
+        android.widget.ProgressBar bar = dialog.getWindow().getDecorView().findViewWithTag("sheet_progress");
+        if (bar != null) {
+            bar.setIndeterminate(percent >= 100 || percent < 0);
+            bar.setProgress(percent);
+        }
+        dialog.setMessage(percent == 100 ? "正在校验安装包…" : "正在下载 " + percent + "%");
     }
 
     private void install(File apk) {
@@ -372,7 +379,7 @@ public final class UpdateController {
             reason = "Mac 尚未提供更新文件，请检查发布目录。";
         else reason = "无法获取更新，请检查 Relay、Mac 文件访问权限和手机剩余空间。";
         show(
-                new AlertDialog.Builder(a)
+                new RelaySheet(a)
                         .setTitle("更新未完成")
                         .setMessage(reason)
                         .setPositiveButton("重新检查", (d, i) -> check(true))

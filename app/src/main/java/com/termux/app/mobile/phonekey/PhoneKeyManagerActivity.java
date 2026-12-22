@@ -1,5 +1,7 @@
 package com.termux.app.mobile.phonekey;
 
+import com.termux.app.mobile.ui.RelaySheet;
+
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -379,7 +381,7 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         RelayUi.label(form, "设备名称", name);
         RelayUi.label(form, "SSH 公钥", publicKey);
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = new RelaySheet(this)
             .setTitle(existing == null ? R.string.mobile_relay_phone_key_add : R.string.mobile_relay_phone_key_edit)
             .setView(RelayUi.formScroll(this,form))
             .setNegativeButton(android.R.string.cancel, null)
@@ -404,7 +406,7 @@ public final class PhoneKeyManagerActivity extends AppCompatActivity {
     private void confirmDelete() {
         ManagedPhoneKey selected = repository.selected();
         if (selected == null) return;
-        new AlertDialog.Builder(this)
+        new RelaySheet(this).destructive().setTitle("删除手机密钥？")
             .setMessage(getString(R.string.mobile_relay_phone_key_delete_confirm, selected.getName()))
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.mobile_relay_phone_key_delete, (dialog, which) -> {

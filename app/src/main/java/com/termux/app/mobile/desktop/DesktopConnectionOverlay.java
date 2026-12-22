@@ -1,5 +1,7 @@
 package com.termux.app.mobile.desktop;
 
+import com.termux.app.mobile.ui.RelaySheet;
+
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.graphics.drawable.GradientDrawable;
@@ -116,6 +118,21 @@ final class DesktopConnectionOverlay extends FrameLayout {
         }
     }
 
+    private CharSequence diagnosticText(String advice, String report) {
+        android.text.SpannableStringBuilder result = new android.text.SpannableStringBuilder();
+        if (!advice.trim().isEmpty()) result.append(advice.trim()).append("\n\n");
+        for (String line : report.split("\n")) {
+            int start = result.length();
+            result.append(line).append("\n");
+            int split = line.indexOf("  ");
+            if (split > 0) {
+                result.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+                    start, start + split, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+        }
+        return result;
+    }
+
     void showDetails(Route route, ProbeResult probe, String timings, Event stage, String code, boolean keepingLogin, Runnable diagnostics, Runnable upgrade) {
         if (dialog != null && dialog.isShowing()) return;
         String method = route == Route.VNC ? "VNC" : route == Route.WEBRTC ? "WebRTC" : "—";
@@ -134,8 +151,8 @@ final class DesktopConnectionOverlay extends FrameLayout {
                 (probe == ProbeResult.UNAVAILABLE || probe == ProbeResult.TIMEOUT))
             advice += "\n当前桌面仍可使用，稍后将自动重新检查低延迟连接。";
         if (route == Route.VNC) advice += "\n兼容连接无法确认隐私遮罩，现场可能看到桌面。";
-        AlertDialog.Builder builder = new AlertDialog.Builder(getContext()).setTitle("连接详情")
-            .setMessage(advice.isEmpty() ? report : advice + "\n\n" + report)
+        AlertDialog.Builder builder = new RelaySheet(getContext()).setTitle("连接详情")
+            .setMessage(diagnosticText(advice, report))
             .setNeutralButton("诊断日志", (d, i) -> diagnostics.run())
             .setPositiveButton("关闭", null);
         if (upgrade != null) builder.setNegativeButton("检查低延迟连接", (d,i)->upgrade.run());

@@ -1,5 +1,7 @@
 package com.termux.app.mobile;
 
+import com.termux.app.mobile.ui.RelaySheet;
+
 import android.app.AlertDialog;
 import android.content.*;
 import android.content.pm.*;
@@ -48,7 +50,7 @@ final class HomeTools {
             ConnectionShortcut m=cards.get(i);
             entries[i]=m.getName()+" · "+(group(m).isEmpty()?"未分组":group(m));
         }
-        sheet(new AlertDialog.Builder(host).setTitle("分组、排序与快捷方式")
+        sheet(new RelaySheet(host).setTitle("分组、排序与快捷方式")
             .setItems(entries,(dialog,i)->organize(cards.get(i))).setNegativeButton("关闭",null).create());
     }
     void organize(ConnectionShortcut m){
@@ -67,10 +69,10 @@ final class HomeTools {
             Button pin=button(host,"添加到手机桌面",false);form.addView(pin);
             pin.setOnClickListener(v->{
                 String[] options=m.getType()==ConnectionShortcut.Type.SSH?new String[]{"终端","仅查看桌面","控制桌面"}:new String[]{"终端"};
-                sheet(new AlertDialog.Builder(host).setTitle("创建快捷方式").setItems(options,(d,i)->pin(m,i,options[i])).create());
+                sheet(new RelaySheet(host).setTitle("创建快捷方式").setItems(options,(d,i)->pin(m,i,options[i])).create());
             });
         }
-        AlertDialog dialog=new AlertDialog.Builder(host).setTitle(m.getName()).setView(formScroll(host,form))
+        AlertDialog dialog=new RelaySheet(host).setTitle(m.getName()).setView(formScroll(host,form))
             .setNegativeButton("取消",null).setPositiveButton("保存",null).create();
         sheet(dialog);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
@@ -128,7 +130,7 @@ final class HomeTools {
         query.setSaveEnabled(false);
         form.addView(query);space(form,10);
         LinearLayout results=column(host);form.addView(results);
-        AlertDialog dialog=new AlertDialog.Builder(host).setTitle("搜索").setView(formScroll(host,form))
+        AlertDialog dialog=new RelaySheet(host).setTitle("搜索").setView(formScroll(host,form))
             .setNegativeButton("关闭",null).create();
         List<Result> entries=new ArrayList<>();
         List<ConnectionShortcut> machines=machines();

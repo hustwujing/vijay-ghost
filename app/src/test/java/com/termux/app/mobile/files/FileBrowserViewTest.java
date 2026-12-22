@@ -46,6 +46,50 @@ public class FileBrowserViewTest {
         }
     }
 
+    @Test public void sameNamesStayDistinctAndSelectionOnlyChangesOnDone() {
+        try (org.robolectric.android.controller.ActivityController<Activity> owner =
+                 Robolectric.buildActivity(Activity.class).setup()) {
+            Activity a=owner.get();
+            a.setTheme(R.style.Theme_MobileRelay);
+            FileTree tree=new FileTree();
+            tree.selected.add("first/note.txt");
+            tree.selected.add("second/note.txt");
+            FileBrowserView ui=new FileBrowserView(a,"Mac",tree,x->fail(),()->fail(),()->fail());
+            for(boolean commit:new boolean[]{false,true}) {
+                ui.selectionSheet();
+                android.app.AlertDialog dialog=org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog();
+                ListView list=dialog.getListView();
+                assertEquals(2,list.getCount());
+                String keep=list.getItemAtPosition(1).toString();
+                list.performItemClick(list.getAdapter().getView(0,null,list),0,0);
+                assertEquals(2,tree.selected.size());
+                if(commit)dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+                else dialog.cancel();
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                assertEquals(commit?1:2,tree.selected.size());
+                assertTrue(tree.selected.contains(keep));
+            }
+        }
+    }
+
+    @Test public void pdfFailureShowsReasonWithoutPageActions() {
+        try (org.robolectric.android.controller.ActivityController<Activity> owner =
+                 Robolectric.buildActivity(Activity.class).setup()) {
+            Activity a=owner.get();
+            a.setTheme(R.style.Theme_MobileRelay);
+            FilePreview preview=new FilePreview(a,"large.pdf");
+            LinearLayout navigation=ReflectionHelpers.getField(preview,"navigation");
+            assertEquals(View.GONE,navigation.getVisibility());
+            navigation.setVisibility(View.VISIBLE);
+            ReflectionHelpers.callInstanceMethod(preview,"fail",ReflectionHelpers.ClassParameter.from(String.class,"32 MiB"));
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals(View.GONE,navigation.getVisibility());
+            TextView status=ReflectionHelpers.getField(preview,"status");
+            assertEquals("32 MiB",status.getText().toString());
+            org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog().dismiss();
+        }
+    }
+
     @Test public void fileWindowAllowsScreenshots() {
         android.content.Context c = org.robolectric.RuntimeEnvironment.getApplication();
         new com.termux.app.mobile.shortcut.ConnectionShortcutRepository(c).save(

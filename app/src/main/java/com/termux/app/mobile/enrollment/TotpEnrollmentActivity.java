@@ -1,5 +1,7 @@
 package com.termux.app.mobile.enrollment;
 
+import com.termux.app.mobile.ui.RelaySheet;
+
 import android.annotation.SuppressLint;
 import android.app.AlertDialog;
 import android.content.Intent;
@@ -171,8 +173,8 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
         body.addView(input);
         RelayUi.space(body, 12);
         body.addView(RelayUi.text(this, "只更新本机口令配置，保留已存密码。需要设置密码时请使用“登录凭证”。", 13, R.color.mr_secondary, false));
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("导入已有动态口令")
-            .setView(body).setNegativeButton("取消", null).setPositiveButton("下一步", null).create();
+        AlertDialog dialog = new RelaySheet(this).setTitle("导入已有动态口令")
+            .setView(RelayUi.formScroll(this,body)).setNegativeButton("取消", null).setPositiveButton("下一步", null).create();
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.setOnDismissListener(d -> input.setText(""));
         RelayUi.sheet(dialog);
@@ -186,7 +188,7 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
             dialog.dismiss();
             String summary = account + " · " + config.getDigits() + " 位 · " + config.getPeriodSeconds() + " 秒\n\n" +
                 "确认后会替换该账号在本机的动态口令配置。不会重置其他设备的口令。";
-            new AlertDialog.Builder(this).setTitle("确认导入").setMessage(summary)
+            new RelaySheet(this).setTitle("确认导入").setMessage(summary)
                 .setNegativeButton("取消", null).setPositiveButton("确认导入", (d, w) -> {
                     try {
                         secretStore.put(account, config);
@@ -208,7 +210,7 @@ public final class TotpEnrollmentActivity extends AppCompatActivity {
             passwordInput.setError("请填写 AD 密码，以便企微确认后继续绑定");
             return;
         }
-        new AlertDialog.Builder(this).setTitle("确认重置动态口令？")
+        new RelaySheet(this).setTitle("确认重置动态口令？")
             .setMessage("请在企业微信中确认使用账号 " + account + "。重置后，其他设备上的旧口令可能失效。已有配置时建议直接导入。")
             .setNegativeButton("取消", null).setPositiveButton("前往企微确认", (d, w) -> openReset()).show();
     }

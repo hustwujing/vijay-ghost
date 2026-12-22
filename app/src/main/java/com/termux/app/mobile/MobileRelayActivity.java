@@ -1,5 +1,7 @@
 package com.termux.app.mobile;
 
+import com.termux.app.mobile.ui.RelaySheet;
+
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.os.Bundle;
@@ -475,7 +477,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
             Button manage=RelayUi.button(this,"分组、命令和桌面快捷方式",false);
             manage.setOnClickListener(v->tools.organize(existing));form.addView(manage);
         }
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = new RelaySheet(this)
             .setTitle(existing == null ? "添加机器" : "编辑机器")
             .setView(RelayUi.formScroll(this,form))
             .setNegativeButton(R.string.mobile_relay_cancel, null)
@@ -627,14 +629,14 @@ public final class MobileRelayActivity extends AppCompatActivity {
     }
 
     private void showCredentialActions() {
-        new AlertDialog.Builder(this).setTitle(R.string.mobile_relay_credentials)
+        new RelaySheet(this).options(1,"验证成功后更新保存的密码","保留当前连接和动态口令","使用其他账号登录").setTitle(R.string.mobile_relay_credentials)
             .setItems(new String[]{getString(R.string.mobile_relay_credential_update),
                 getString(R.string.mobile_relay_credential_delete),
                 getString(R.string.mobile_relay_account_change)}, (dialog, which) -> {
                 if (which == 0) showRelayCredentialDialog(null);
                 else if (which == 1) {
                     String account = stateRepository.load().getAccount();
-                    new AlertDialog.Builder(this)
+                    new RelaySheet(this).destructive()
                         .setTitle("删除已保存的 AD 密码？")
                         .setMessage("账号 " + account + " 下次登录时需要重新输入密码。当前连接和动态口令不受影响。")
                         .setNegativeButton("取消", null)
@@ -654,7 +656,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
 
     private void showTotpExport() {
         String account=stateRepository.load().getAccount();
-        new AlertDialog.Builder(this).setTitle("动态口令密钥")
+        new RelaySheet(this).setTitle("动态口令密钥")
             .setMessage("账号："+account+"\n\n用于在电脑端配置 bili-totp。请只粘贴到你信任的终端或密码管理器。\n\n“完整配置”同时包含算法、位数和时间间隔，可直接用于 bili-totp 手动导入。")
             .setNegativeButton("取消",null)
             .setNeutralButton("复制完整配置",(dialog,which)->copyTotp(account,true))
@@ -689,7 +691,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
         form.addView(password);
         RelayUi.checkbox(save);
         form.addView(save);
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = new RelaySheet(this)
             .setTitle(R.string.mobile_relay_credential_update)
             .setMessage(R.string.mobile_relay_credential_prompt)
             .setView(RelayUi.formScroll(this,form))
@@ -709,7 +711,7 @@ public final class MobileRelayActivity extends AppCompatActivity {
     }
 
     private void showDeviceKeyRecoveryDialog() {
-        new AlertDialog.Builder(this)
+        new RelaySheet(this).destructive()
             .setTitle(R.string.mobile_relay_device_key_recovery_title)
             .setMessage(R.string.mobile_relay_device_key_recovery_message)
             .setNegativeButton(android.R.string.cancel, null)

@@ -1,5 +1,7 @@
 package com.termux.app.mobile.desktop;
 
+import com.termux.app.mobile.ui.RelaySheet;
+
 import com.termux.app.mobile.desktop.log.*;
 import com.termux.app.mobile.desktop.log.DesktopLogEvent.Component;
 import com.termux.app.mobile.desktop.log.DesktopLogEvent.Level;
@@ -273,7 +275,7 @@ public final class RemoteDesktopActivity extends Activity {
     private static final int EXPORT_SESSION = 842, EXPORT_DAY = 843;
 
     private void diagnostics() {
-        new android.app.AlertDialog.Builder(this).setTitle("远程桌面诊断")
+        new RelaySheet(this).options(3).setTitle("远程桌面诊断")
             .setItems(new String[]{insights!=null&&insights.events!=null?"导出本次双端诊断":"导出本次连接日志", "导出最近 24 小时日志", "本次连接开启详细日志（30 分钟）", "清空诊断日志"}, (dialog, index) -> {
                 if (index <= 1) {
                     try {
@@ -287,7 +289,7 @@ public final class RemoteDesktopActivity extends Activity {
                 } else if (index == 2) {
                     log.enableDetail();
                     Toast.makeText(this, "已开启详细日志", Toast.LENGTH_SHORT).show();
-                } else new android.app.AlertDialog.Builder(this).setMessage("清空手机上全部远程桌面诊断日志？")
+                } else new RelaySheet(this).destructive().setTitle("清空诊断日志？").setMessage("将删除这台手机上的全部远程桌面诊断日志。此操作无法撤销。")
                     .setNegativeButton("取消", null).setPositiveButton("清空", (d, i) -> manageLogs(null, false)).show();
             }).show();
     }
@@ -1217,7 +1219,7 @@ public final class RemoteDesktopActivity extends Activity {
             if (token != generation || !eligible()) return;
             if (value == null) {
                 boolean enabled = syncEnabled();
-                new android.app.AlertDialog.Builder(RemoteDesktopActivity.this)
+                new RelaySheet(RemoteDesktopActivity.this)
                     .setTitle(unsupported ? "当前连接暂不支持自动同步" :
                         enabled ? "剪贴板同步已开启" : "剪贴板同步已关闭")
                     .setMessage("返回同一控制会话后同步新复制的纯文本。两端都复制时由你选择。可能包含未标记的秘密，不会自动粘贴。")

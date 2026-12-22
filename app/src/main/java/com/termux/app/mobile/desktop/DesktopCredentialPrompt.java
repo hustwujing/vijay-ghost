@@ -1,5 +1,7 @@
 package com.termux.app.mobile.desktop;
 
+import com.termux.app.mobile.ui.RelaySheet;
+
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.KeyguardManager;
@@ -113,7 +115,7 @@ final class DesktopCredentialPrompt implements DesktopCredentialController.Promp
         if (switched) message += "\n服务器认证方式已变化，密码仅用于本次连接。";
         if (auth != null) message += secureDevice() ? "\n安全保存或使用已保存的密码前，需要先解锁手机。"
             : "\n请先设置手机锁屏才能安全保存密码。本次可直接连接。";
-        dialog = new AlertDialog.Builder(owner)
+        dialog = new RelaySheet(owner)
             .setTitle(control ? "验证密码 · 申请控制" : "验证密码 · 仅查看")
             .setMessage(message).setView(RelayUi.formScroll(owner,box))
             .setNegativeButton("取消", null)

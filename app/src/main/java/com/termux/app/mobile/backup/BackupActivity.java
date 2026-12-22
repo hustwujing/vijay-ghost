@@ -1,5 +1,7 @@
 package com.termux.app.mobile.backup;
 
+import com.termux.app.mobile.ui.RelaySheet;
+
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
@@ -126,7 +128,7 @@ public final class BackupActivity extends AppCompatActivity {
         pendingImport=payload;
         String summary="机器卡片："+payload.machineCount()+" 张\n终端偏好：包含\nAD 密码："+(payload.hasPassword()?"包含":"未包含")+
             "\nTOTP 配置："+(payload.hasTotp()?"包含":"未包含")+"\n\n导入的动态口令会替换原配置。AD 密码仅在 Relay 登录验证成功后保存。缺少动态口令时请先完成绑定，再更新密码。切换账号会断开原账号的 Relay 连接。";
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("确认导入配置").setMessage(summary)
+        AlertDialog dialog=new RelaySheet(this).setTitle("确认导入配置").setMessage(summary)
             .setNegativeButton("取消",(d,w)->{pendingImport=null;busy(false,"操作已取消。");})
             .setPositiveButton("确认导入",(d,w)->{
                 BackupPayload confirmed=pendingImport;pendingImport=null;busy(true,"正在导入…");

@@ -1,5 +1,7 @@
 package com.termux.app.mobile.terminal;
 
+import com.termux.app.mobile.ui.RelaySheet;
+
 import android.app.AlertDialog;
 import android.content.Intent;
 import com.termux.R;
@@ -53,7 +55,7 @@ public final class TerminalProductivity {
         for(List<Integer> group:groups.values())for(int i:group){
             labels.add(names[i].trim().isEmpty()?commands[i]:names[i]);indices.add(i);
         }
-        AlertDialog.Builder dialog=new AlertDialog.Builder(activity).setTitle("填入命令 · 检查后回车执行")
+        AlertDialog.Builder dialog=new RelaySheet(activity).setTitle("填入命令 · 检查后回车执行")
             .setNeutralButton(id.isEmpty()?"管理命令":"本机命令",(d,w)->manage(id))
             .setPositiveButton("搜索输出",(d,w)->search(session)).setNegativeButton("取消",null);
         if(labels.isEmpty())dialog.setMessage("在终端设置里添加常用命令。");
@@ -78,7 +80,7 @@ public final class TerminalProductivity {
         }
         if(fields.isEmpty()){session.getEmulator().paste(value);activity.getTerminalView().requestFocus();return;}
         ScrollView scroll=new ScrollView(activity);scroll.addView(form);
-        AlertDialog dialog=new AlertDialog.Builder(activity).setTitle("填写参数").setMessage(value)
+        AlertDialog dialog=new RelaySheet(activity).setTitle("填写参数").setMessage(value)
             .setView(scroll).setNegativeButton("取消",null).setPositiveButton("仅填入",null).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             Matcher slots=parameters(value);
@@ -108,7 +110,7 @@ public final class TerminalProductivity {
         query.setHint("搜索当前终端历史");box.addView(query);
         TextView hit=new TextView(activity);hit.setTextIsSelectable(true);hit.setMaxLines(9);
         hit.setPadding(24,18,24,18);box.addView(hit);
-        AlertDialog dialog=new AlertDialog.Builder(activity).setTitle("搜索输出").setView(box)
+        AlertDialog dialog=new RelaySheet(activity).setTitle("搜索输出").setView(com.termux.app.mobile.ui.RelayUi.formScroll(activity,box))
             .setNeutralButton("上一个",null).setPositiveButton("下一个",null).setNegativeButton("关闭",null).show();
         int[] start={-1};
         java.util.function.Consumer<Boolean> step=forward->{

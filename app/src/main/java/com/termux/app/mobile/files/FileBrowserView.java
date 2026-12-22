@@ -1,11 +1,14 @@
 package com.termux.app.mobile.files;
 
+import com.termux.app.mobile.ui.RelaySheet;
+
 import android.app.Activity;
 import android.graphics.drawable.ColorDrawable;
 import android.text.TextUtils;
 import android.view.*;
 import android.widget.*;
 import com.termux.R;
+import com.termux.app.mobile.ui.ChoiceSheet;
 import java.util.function.Consumer;
 import com.termux.app.mobile.ui.RelayUi;
 import static com.termux.app.mobile.ui.RelayUi.*;
@@ -49,7 +52,7 @@ final class FileBrowserView extends LinearLayout {
         taskButton.setOnClickListener(v -> showTransfers(!inTransfers()));
         bar.addView(taskButton);
         View more=iconButton(host,"more","文件选项");
-        more.setOnClickListener(this::options);
+        more.setOnClickListener(v -> options());
         LayoutParams menu=new LayoutParams(px(48),px(48));
         menu.setMarginStart(px(6));
         bar.addView(more,menu);
@@ -145,13 +148,12 @@ final class FileBrowserView extends LinearLayout {
                 + "如需访问原目录，检查「共享 → 远程登录 ⓘ」。完全磁盘访问会扩大权限，请先核对登录账号。";
         }
         LinearLayout body = column(host);
-        body.addView(text(host,"文件访问受限",20,R.color.mr_text,true));
-        space(body,12);
+
         body.addView(text(host,reason,15,R.color.mr_text,false));
         space(body,10);
         body.addView(text(host,help,14,R.color.mr_secondary,false));
-        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(host)
-            .setView(scroll(host,body)).create();
+        android.app.AlertDialog dialog = new RelaySheet(host).setTitle("文件访问受限")
+            .setView(formScroll(host,body)).create();
         if (!folder.isEmpty()) {
             space(body,18);
             TextView change = action(alternate ? "改用传输目录" : "返回主目录",true);
@@ -182,46 +184,78 @@ final class FileBrowserView extends LinearLayout {
         RelayUi.sheet(dialog);
     }
 
-    private void options(View anchor) {
-        PopupMenu menu=new PopupMenu(host,anchor);
+    void selectionSheet(){
+        String[] files=tree.selected.toArray(new String[0]);
+        java.util.Set<String> chosen=new java.util.LinkedHashSet<>(tree.selected);
+        LinearLayout header=ChoiceSheet.heading(host,"已选文件",null);
+        LinearLayout controls=row(host);
+        TextView count=text(host,"",14,R.color.mr_secondary,false);
+        TextView all=action("清空选择",false);
+        controls.addView(count,new LayoutParams(0,-2,1));
+        controls.addView(all,-2,-2);
+        space(header,12);header.addView(controls);
+        BaseAdapter adapter=new BaseAdapter(){
+            public int getCount(){return files.length;}
+            public Object getItem(int i){return files[i];}
+            public long getItemId(int i){return i;}
+            public View getView(int i,View v,ViewGroup parent){
+                String path=files[i];
+                LinearLayout line=ChoiceSheet.item(host,FileTree.leaf(path),"~/"+FileTree.parent(path),false);
+                CheckBox check=new CheckBox(host);
+                check.setButtonTintList(android.content.res.ColorStateList.valueOf(color(host,
+                        chosen.contains(path)?R.color.mr_blue:R.color.mr_secondary)));
+                check.setChecked(chosen.contains(path));check.setClickable(false);check.setFocusable(false);
+                line.addView(check,dp(host,44),dp(host,48));
+                line.setContentDescription((check.isChecked()?"已选择，":"未选择，")+path);
+                return line;
+            }
+        };
+        Runnable refreshCount=()->{
+            count.setText("已选 "+chosen.size()+" / "+files.length);
+            all.setText(chosen.size()==files.length?"清空选择":"全部选择");
+            adapter.notifyDataSetChanged();
+        };
+        all.setOnClickListener(v->{
+            if(chosen.size()==files.length)chosen.clear();
+            else java.util.Collections.addAll(chosen,files);
+            refreshCount.run();
+        });
+        android.app.AlertDialog dialog=new RelaySheet(host).setCustomTitle(header)
+            .setAdapter(adapter,null).setNegativeButton("取消",null)
+            .setPositiveButton("完成",(d,w)->{tree.selected.retainAll(chosen);refresh();}).create();
+        sheet(dialog);
+        dialog.getListView().setOnItemClickListener((list,v,i,id)->{
+            if(!chosen.add(files[i]))chosen.remove(files[i]);
+            refreshCount.run();
+        });
+        refreshCount.run();
+    }
+
+    private void options() {
+        java.util.LinkedHashMap<String,Runnable> choices=new java.util.LinkedHashMap<>();
         if(host instanceof RemoteFilesActivity){
             RemoteFilesActivity files=(RemoteFilesActivity)host;
-            menu.getMenu().add("上传文件夹").setOnMenuItemClickListener(i->{files.pickFolder(true,tree.folder);return true;});
-            if(!tree.folder.isEmpty())menu.getMenu().add("下载当前文件夹").setOnMenuItemClickListener(i->{files.pickFolder(false,tree.folder);return true;});
+            choices.put("上传文件夹",()->files.pickFolder(true,tree.folder));
+            if(!tree.folder.isEmpty())choices.put("下载当前文件夹",()->files.pickFolder(false,tree.folder));
         }
-        menu.getMenu().add("刷新当前目录").setOnMenuItemClickListener(i -> {
-            showTransfers(false);load.accept(tree.folder);return true;
+        choices.put("刷新当前目录",()->{showTransfers(false);load.accept(tree.folder);});
+        choices.put("全部收起",()->{tree.collapse("");showTransfers(false);jump("");});
+        choices.put(tree.showHidden?"隐藏点开头的文件":"显示隐藏文件",()->{
+            tree.showHidden=!tree.showHidden;
+            if(!tree.showHidden){
+                for(String dir:new java.util.ArrayList<>(tree.expanded))
+                    if(FileTree.leaf(dir).startsWith(".")) tree.collapse(dir);
+                tree.selected.removeIf(p -> p.startsWith(".") || p.contains("/."));
+            }
+            showTransfers(false);refresh();
         });
-        menu.getMenu().add("全部收起").setOnMenuItemClickListener(i -> {
-            tree.collapse("");showTransfers(false);jump("");return true;
-        });
-        menu.getMenu().add("显示隐藏文件").setCheckable(true).setChecked(tree.showHidden)
-            .setOnMenuItemClickListener(i -> {
-                tree.showHidden=!tree.showHidden;
-                if(!tree.showHidden){
-                    for(String dir:new java.util.ArrayList<>(tree.expanded))
-                        if(FileTree.leaf(dir).startsWith(".")) tree.collapse(dir);
-                    tree.selected.removeIf(p -> p.startsWith(".") || p.contains("/."));
-                }
-                showTransfers(false);refresh();return true;
-            });
-        if(!tree.selected.isEmpty()) menu.getMenu().add("查看已选文件").setOnMenuItemClickListener(i -> {
-            String[] files=tree.selected.toArray(new String[0]);
-            boolean[] checks=new boolean[files.length];
-            java.util.Arrays.fill(checks,true);
-            new android.app.AlertDialog.Builder(host).setTitle("已选文件")
-                .setMultiChoiceItems(files,checks,(dialog,index,checked) -> checks[index]=checked)
-                .setNegativeButton("取消",null)
-                .setPositiveButton("完成",(dialog,which) -> {
-                    for(int j=0;j<files.length;j++) if(!checks[j]) tree.selected.remove(files[j]);
-                    refresh();
-                }).show();
-            return true;
-        });
-        if(!tree.selected.isEmpty()) menu.getMenu().add("取消全部选择").setOnMenuItemClickListener(i -> {
-            tree.selected.clear();refresh();return true;
-        });
-        menu.show();
+        if(!tree.selected.isEmpty()){
+            choices.put("查看已选文件 · "+tree.selected.size(),this::selectionSheet);
+            choices.put("取消全部选择",()->{tree.selected.clear();refresh();});
+        }
+        String[] names=choices.keySet().toArray(new String[0]);
+        new RelaySheet(host).subtitle("~/"+tree.folder).setTitle("文件操作")
+            .setItems(names,(d,i)->choices.get(names[i]).run()).setNegativeButton("取消",null).show();
     }
 
     boolean inTransfers() { return transfers.getVisibility()==VISIBLE; }

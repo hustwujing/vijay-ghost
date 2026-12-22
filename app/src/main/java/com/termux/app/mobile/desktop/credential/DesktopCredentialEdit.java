@@ -1,5 +1,7 @@
 package com.termux.app.mobile.desktop.credential;
 
+import com.termux.app.mobile.ui.RelaySheet;
+
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.view.WindowManager;
@@ -85,7 +87,7 @@ public final class DesktopCredentialEdit {
                 .append(shared ? "和共享密钥。" : "记录。");
         }
         warning.append("\n每项都需解锁手机。即使之后取消或保存失败，已重置的密码仍需重新输入。");
-        warningDialog = new AlertDialog.Builder(owner).setTitle("重置密码后修改机器")
+        warningDialog = new RelaySheet(owner).destructive().setTitle("重置密码后修改机器")
             .setMessage(warning).setNegativeButton("取消", (d, which) -> cancel()).setOnCancelListener(d -> cancel())
             .setPositiveButton("继续重置", (d, which) -> {
                 if (!active()) return;
@@ -93,7 +95,7 @@ public final class DesktopCredentialEdit {
                 authorizeNext();
             }).create();
         warningDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        warningDialog.show();
+        com.termux.app.mobile.ui.RelayUi.sheet(warningDialog);
     }
 
     private boolean active() {

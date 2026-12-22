@@ -251,7 +251,7 @@ public final class TunnelStatusView extends View {
             Toast.makeText(c,"已复制诊断摘要",Toast.LENGTH_SHORT).show();
         });
         body.addView(copy);
-        dialog=new AlertDialog.Builder(c).setTitle("Relay 连接详情").setView(RelayUi.scroll(c,body))
+        dialog=new RelaySheet(c).setTitle("Relay 连接详情").setView(RelayUi.formScroll(c,body))
             .setNegativeButton("关闭",null).setNeutralButton("诊断与控制",(d,w)->openDiagnostics())
             .setPositiveButton(actionText(),null).create();
         dialog.setOnDismissListener(d->{dialog=null;stages=null;detailTitle=detailInfo=detailHelp=null;});

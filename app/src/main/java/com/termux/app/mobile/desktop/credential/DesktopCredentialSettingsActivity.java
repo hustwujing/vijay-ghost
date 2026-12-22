@@ -1,5 +1,7 @@
 package com.termux.app.mobile.desktop.credential;
 
+import com.termux.app.mobile.ui.RelaySheet;
+
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
@@ -203,10 +205,10 @@ public final class DesktopCredentialSettingsActivity extends Activity {
     }
 
     private void confirm(String title, String warning, String action, Runnable operation) {
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title).setMessage(warning)
+        AlertDialog dialog = new RelaySheet(this).destructive().setTitle(title).setMessage(warning)
             .setNegativeButton("取消", null).setPositiveButton(action, (d, which) -> operation.run()).create();
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        dialog.show();
+        com.termux.app.mobile.ui.RelayUi.sheet(dialog);
     }
 
     private void toast(String message) {

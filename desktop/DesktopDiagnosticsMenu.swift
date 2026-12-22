@@ -71,6 +71,7 @@ import UniformTypeIdentifiers
 
     @objc private func confirmClear() {
         let dialog = NSAlert()
+        dialog.icon = NSImage(systemSymbolName:"trash", accessibilityDescription:"清空日志")
         dialog.messageText = "清空诊断日志？"
         dialog.informativeText = "本机保存的诊断日志将被删除，无法恢复。已导出的文件会保留。"
         dialog.addButton(withTitle: "取消")
@@ -134,6 +135,7 @@ import UniformTypeIdentifiers
         refresh()
         guard case .failure(let error) = result else { busy(false); return }
         let dialog = NSAlert()
+        dialog.alertStyle = .warning
         dialog.messageText = "\(action)诊断日志失败"
         switch error {
         case .timeout: dialog.informativeText = "操作超时，请稍后重试。"

@@ -1,5 +1,7 @@
 package com.termux.app.mobile.diagnostics;
 
+import com.termux.app.mobile.ui.RelaySheet;
+
 import android.os.*;
 import android.content.*;
 import android.widget.*;
@@ -114,7 +116,7 @@ public final class ConnectionDiagnosticsActivity extends AppCompatActivity {
         RelayUi.space(authentication,10);
         authentication.addView(loginResult);
         authProgress=new com.termux.app.mobile.ui.AuthProgressView(this);authProgress.setVisibility(android.view.View.GONE);authentication.addView(authProgress,new LinearLayout.LayoutParams(-1,RelayUi.dp(this,224)));
-        verify=add(authentication,"重新验证登录",()->new android.app.AlertDialog.Builder(this).setTitle("独立验证当前凭据")
+        verify=add(authentication,"重新验证登录",()->new RelaySheet(this).setTitle("独立验证当前凭据")
             .setMessage("建立一次全新的临时 Relay 连接，验证当前保存的凭据和动态口令。不会复用或关闭已有终端，也不会删除已保存密码。")
             .setNegativeButton("取消",null).setPositiveButton("开始验证",(d,w)->verifyLogin()).show());
         verify.setTag("verify_saved");

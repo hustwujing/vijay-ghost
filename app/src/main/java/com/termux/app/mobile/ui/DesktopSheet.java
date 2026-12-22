@@ -31,7 +31,7 @@ public final class DesktopSheet {
         body.addView(credentials);
         ScrollView content=scroll(host,body);
         content.setFillViewport(false);
-        AlertDialog dialog=new AlertDialog.Builder(host).setView(content).create();
+        AlertDialog dialog=new RelaySheet(host).setView(content).create();
         cancel.setOnClickListener(v->dialog.dismiss());
         credentials.setOnClickListener(v->{dialog.dismiss();settings.run();});
         view.setOnClickListener(v->{dialog.dismiss();select.connect(false);});

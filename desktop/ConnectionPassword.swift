@@ -89,8 +89,9 @@ struct ConnectionPassword: Codable, Equatable {
 
     @MainActor static func edit(previous:Self?,reset:Bool) -> (password: Self, revoke: Bool)? {
         let dialog = NSAlert()
+        dialog.icon = NSImage(systemSymbolName: "lock.shield", accessibilityDescription: "远程桌面密码")
         dialog.messageText = reset ? "重置桌面连接密码" : previous == nil ? "设置桌面连接密码" : "修改桌面连接密码"
-        dialog.informativeText = "仅用于远程桌面。每次查看或控制都需输入。请使用独立密码，至少 8 个字符。" +
+        dialog.informativeText = "查看或控制桌面时需使用此密码。请设置 8 至 128 个字符的独立密码。" +
             (reset ? "重置会撤销已信任的手机。" : "")
         let old = NSSecureTextField()
         let password = NSSecureTextField()
@@ -105,6 +106,13 @@ struct ConnectionPassword: Codable, Equatable {
         stack.spacing = 10
         stack.alignment = .leading
         for field in fields {
+            let label = NSTextField(labelWithString: field.placeholderString ?? "")
+            label.font = .systemFont(ofSize: 12, weight: .medium)
+            label.textColor = .secondaryLabelColor
+            stack.addArrangedSubview(label)
+            stack.setCustomSpacing(4, after: label)
+            field.setAccessibilityLabel(label.stringValue)
+            field.placeholderString = nil
             field.bezelStyle = .roundedBezel
             field.controlSize = .large
             field.widthAnchor.constraint(equalToConstant:320).isActive = true
@@ -119,7 +127,7 @@ struct ConnectionPassword: Codable, Equatable {
         stack.frame = NSRect(origin:.zero,size:stack.fittingSize)
         dialog.accessoryView = stack
         dialog.window.initialFirstResponder = fields.first
-        dialog.addButton(withTitle:"保存")
+        dialog.addButton(withTitle:reset ? "重置并撤销信任" : "保存").hasDestructiveAction = reset
         dialog.addButton(withTitle:"取消").keyEquivalent = "\u{1b}"
         NSApp.activate(ignoringOtherApps:true)
         defer { fields.forEach { $0.stringValue = "" } }

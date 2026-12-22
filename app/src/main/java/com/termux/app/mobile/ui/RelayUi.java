@@ -89,8 +89,8 @@ public final class RelayUi {
 
     public static ScrollView formScroll(Context c, LinearLayout form) {
         ScrollView view = new ScrollView(c);
-        // Match the system AlertDialog title and message insets.
-        form.setPadding(dp(c,24),dp(c,8),dp(c,24),dp(c,8));
+        // Keep form fields aligned with the sheet heading and action row.
+        form.setPadding(dp(c,20),dp(c,8),dp(c,20),dp(c,8));
         view.addView(form, new ScrollView.LayoutParams(-1,-2));
         return view;
     }
@@ -208,6 +208,41 @@ public final class RelayUi {
         v.setPaddingRelative(dp(c,6),dp(c,6),0,dp(c,6));
     }
 
+    // Preserve the platform button instances and their original click listeners.
+    // Leave vendor-specific panels alone if they contain additional controls.
+    private static void alignSheetActions(AlertDialog dialog) {
+        java.util.List<Button> visible=new java.util.ArrayList<>();
+        LinearLayout panel=null;
+        for(int id:new int[]{AlertDialog.BUTTON_NEUTRAL,AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_POSITIVE}) {
+            Button b=dialog.getButton(id);
+            if(b==null || b.getVisibility()!=View.VISIBLE)continue;
+            if(!(b.getParent() instanceof LinearLayout))return;
+            if(panel!=null && panel!=b.getParent())return;
+            panel=(LinearLayout)b.getParent();
+            visible.add(b);
+        }
+        if(panel==null)return;
+        for(int i=0;i<panel.getChildCount();i++) {
+            View child=panel.getChildAt(i);
+            if(child.getVisibility()==View.VISIBLE && !(child instanceof android.widget.Space)
+                    && !visible.contains(child)) return;
+        }
+        Context c=dialog.getContext();
+        for(Button b:visible)panel.removeView(b);
+        for(int i=0;i<panel.getChildCount();i++) panel.getChildAt(i).setVisibility(View.GONE);
+        panel.setPadding(dp(c,20),dp(c,8),dp(c,20),dp(c,14));
+        LinearLayout actions=actionRow(c,visible.toArray(new TextView[0]));
+        panel.addView(actions,new LinearLayout.LayoutParams(-1,-2));
+    }
+
+    static void danger(AlertDialog dialog){
+        Button action=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if(action==null)return;
+        Context c=action.getContext();
+        action.setBackground(new RippleDrawable(ColorStateList.valueOf(0x24ffffff),
+            surface(c,R.color.mr_danger,13,false),null));
+        action.setTextColor(color(c,R.color.mr_surface));
+    }
     public static void sheet(AlertDialog dialog){
         dialog.show();Window w=dialog.getWindow();if(w==null)return;
         Context c=dialog.getContext();w.setBackgroundDrawable(surface(c,R.color.mr_surface,26,false));
@@ -215,16 +250,33 @@ public final class RelayUi {
         w.setGravity(Gravity.BOTTOM);
         int mode = w.getAttributes().softInputMode & ~android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST;
         w.setSoftInputMode(mode | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        if(dialog.getListView()!=null)dialog.getListView().setDividerHeight(0);
+        TextView message=dialog.findViewById(android.R.id.message);
+        if(message!=null){
+            message.setTextColor(color(c,R.color.mr_text));message.setTextSize(15);
+            message.setLineSpacing(dp(c,4),1);
+        }
         for(int id:new int[]{AlertDialog.BUTTON_POSITIVE,AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_NEUTRAL}){
             Button b=dialog.getButton(id);
-            if(b==null)continue;
-            b.setTextColor(color(c,R.color.mr_blue));
+            if(b==null||b.getVisibility()!=View.VISIBLE)continue;
+            boolean primary=id==AlertDialog.BUTTON_POSITIVE;
+            int fill=primary?R.color.mr_blue:R.color.mr_blue_soft;
+            b.setBackgroundTintList(null);
+            b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x243260d0),
+                surface(c,fill,13,false),null));
+            int ink=color(c,primary?R.color.mr_surface:R.color.mr_blue);
+            b.setTextColor(new ColorStateList(new int[][]{{-android.R.attr.state_enabled},{}},
+                new int[]{(ink & 0x00ffffff) | 0x99000000,ink}));
+            b.setPaddingRelative(dp(c,13),dp(c,8),dp(c,13),dp(c,8));
             b.setAllCaps(false);
             b.setSingleLine(false);
             b.setMaxLines(2);
             b.setTextSize(15);
             b.setLetterSpacing(0);
             b.setMinHeight(dp(c,48));
+            b.setMinimumHeight(dp(c,48));
+            b.setStateListAnimator(null);
         }
+        alignSheetActions(dialog);
     }
 }

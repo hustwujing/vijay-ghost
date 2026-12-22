@@ -440,12 +440,14 @@ function installCurtainUI(){
   const access=document.createElement('dialog');
   access.id='curtainAccess';
   access.setAttribute('aria-labelledby','curtainAccessTitle');
-  access.style.cssText='width:min(342px,92vw);max-height:86dvh;overflow:auto;border:1px solid #364558;background:#111c2c;color:#edf5ff;border-radius:20px;padding:20px;font:15px/1.6 system-ui';
-  access.innerHTML='<strong id="curtainAccessTitle">在 Mac 上允许手机开关遮罩</strong>'+
-    '<div style="margin:12px 0;padding:10px;background:#1e2c40;border-radius:12px;color:#80e5c3"></div>'+
-    '在 Mac 菜单栏打开 Vijay Ghost → 已信任手机，找到标有「正在控制」的手机。'+
-    '<br><br>用 Mac 本机鼠标或触摸板，把「允许手机开关」设为「打开」，完成系统身份验证。请确保只有这一台手机连接。'+
-    '<button style="display:block;width:100%;margin-top:16px;min-height:46px;background:#80e5c3;color:#102922">知道了</button>';
+  access.style.cssText='box-sizing:border-box;width:min(420px,94vw);max-height:86vh;max-height:86dvh;overflow:auto;overscroll-behavior:contain;border:1px solid #364558;background:#111c2c;color:#edf5ff;border-radius:24px;padding:20px;font:15px/1.6 system-ui;text-align:left;box-shadow:0 14px 54px #0006';
+  access.innerHTML='<strong style="font-size:19px" id="curtainAccessTitle">在 Mac 上允许手机开关遮罩</strong>'+
+    '<div style="margin:14px 0;padding:12px 16px;background:#1e2c40;border-radius:12px;color:#80e5c3;overflow-wrap:anywhere"></div>'+
+    '<ol style="padding-left:22px;margin:0;color:#d4deee">'+
+    '<li>只保留这台手机的连接。在 Mac 菜单栏打开 Vijay Ghost → 已信任手机。</li>'+
+    '<li style="margin-top:10px">核对配对码，找到标有「正在控制」的手机。</li>'+
+    '<li style="margin-top:10px">用 Mac 本机鼠标或触摸板，把「允许手机开关」设为「打开」，完成系统身份验证。</li></ol>'+
+    '<button style="display:block;width:100%;margin-top:18px;min-height:48px;border-radius:14px;background:#80e5c3;color:#102922">知道了</button>';
   access.querySelector('div').textContent=config.pairingCode?'本机配对码  '+config.pairingCode:'请核对当前控制手机';
   access.querySelector('button').onclick=()=>access.close();
   document.body.append(access);

@@ -1,5 +1,7 @@
 package com.termux.app.terminal;
 
+import com.termux.app.mobile.ui.RelaySheet;
+
 import android.annotation.SuppressLint;
 import android.app.AlertDialog;
 import android.content.ClipData;
@@ -700,7 +702,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
 
         LinkedHashSet<CharSequence> urlSet = TermuxUrlUtils.extractUrls(text);
         if (urlSet.isEmpty()) {
-            new AlertDialog.Builder(mActivity).setMessage(R.string.title_select_url_none_found).show();
+            new RelaySheet(mActivity).setTitle(R.string.title_select_url_dialog).setPositiveButton(android.R.string.ok,null).setMessage(R.string.title_select_url_none_found).show();
             return;
         }
 
@@ -708,7 +710,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         Collections.reverse(Arrays.asList(urls)); // Latest first.
 
         // Click to copy url to clipboard:
-        final AlertDialog dialog = new AlertDialog.Builder(mActivity).setItems(urls, (di, which) -> {
+        final AlertDialog dialog = new RelaySheet(mActivity).setItems(urls, (di, which) -> {
             String url = (String) urls[which];
             ShareUtils.copyTextToClipboard(mActivity, url, mActivity.getString(R.string.msg_select_url_copied_to_clipboard));
         }).setTitle(R.string.title_select_url_dialog).create();
@@ -724,7 +726,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             });
         });
 
-        dialog.show();
+        com.termux.app.mobile.ui.RelayUi.sheet(dialog);
     }
 
     public void reportIssueFromTranscript() {

@@ -1,5 +1,7 @@
 package com.termux.app.mobile.terminal;
 
+import com.termux.app.mobile.ui.RelaySheet;
+
 import android.os.Bundle;
 import android.widget.*;
 import androidx.appcompat.app.AppCompatActivity;
@@ -92,7 +94,7 @@ public final class TerminalSettingsActivity extends AppCompatActivity {
         } catch(IllegalArgumentException error) {Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}});
         if(local){
             Button reset=RelayUi.button(this,"恢复使用全局命令",false);
-            reset.setOnClickListener(v->new android.app.AlertDialog.Builder(this).setTitle("移除此机器的自定义命令？")
+            reset.setOnClickListener(v->new RelaySheet(this).destructive().setTitle("移除此机器的自定义命令？")
                 .setNegativeButton("取消",null).setPositiveButton("恢复",(dialog,which)->{
                     getSharedPreferences("command_set."+scope,0).edit().clear().apply();finish();
                 }).show());

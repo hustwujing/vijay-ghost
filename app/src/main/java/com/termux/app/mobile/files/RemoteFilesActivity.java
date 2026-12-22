@@ -1,5 +1,7 @@
 package com.termux.app.mobile.files;
 
+import com.termux.app.mobile.ui.RelaySheet;
+
 import android.app.*;
 import android.content.*;
 import android.net.Uri;
@@ -317,7 +319,7 @@ public final class RemoteFilesActivity extends Activity {
     void fileActions(String path,boolean dir){
         if(queue==null)return;
         String[] labels=dir?new String[]{"进入文件夹","下载文件夹"}:new String[]{"预览","下载到应用内"};
-        RelayUi.sheet(new AlertDialog.Builder(this).setTitle("~/"+path).setItems(labels,(dialog,i)->{
+        RelayUi.sheet(new RelaySheet(this).setTitle("~/"+path).setItems(labels,(dialog,i)->{
             if(dir){
                 if(i==1)pickFolder(false,path);
                 else {tree.expanded.add(path);browser.jump(path);browse(path);}
@@ -337,10 +339,10 @@ public final class RemoteFilesActivity extends Activity {
         catch(ActivityNotFoundException missing){message("系统不支持选择文件夹");}
     }
     private void conflicts(String title,java.util.function.IntConsumer selected){
-        RelayUi.sheet(new AlertDialog.Builder(this).setTitle(title+" · 同名文件")
-            .setItems(new String[]{"自动改名，保留两个文件","跳过已有文件","覆盖同名文件…"},(d,i)->{
+        RelayUi.sheet(new RelaySheet(this).options(2,"保留原文件和新文件","只传输没有重名的文件","替换前需要再次确认").setTitle(title+" · 同名文件")
+            .setItems(new String[]{"自动改名","跳过已有文件","覆盖同名文件…"},(d,i)->{
                 if(i!=2){selected.accept(i);return;}
-                RelayUi.sheet(new AlertDialog.Builder(this).setTitle("确认覆盖本次传输中的同名文件？")
+                RelayUi.sheet(new RelaySheet(this).destructive().setTitle("确认覆盖本次传输中的同名文件？")
                     .setMessage("传输完成后同名原件将被替换。无法安全替换时停止，不删除原件。")
                     .setNegativeButton("取消",null).setPositiveButton("确认覆盖",(x,y)->selected.accept(2)).create());
             }).setNegativeButton("取消",null).create());
@@ -533,19 +535,19 @@ public final class RemoteFilesActivity extends Activity {
         List<String> labels=new ArrayList<>();
         for(int i=0;i<counts.length;i++)if(counts[i]>0){actions.add(i);labels.add(choices[i]+" · "+counts[i]);}
         if(actions.isEmpty()){message("当前筛选下没有可操作任务");return;}
-        RelayUi.sheet(new AlertDialog.Builder(this).setTitle("批量操作 · "+filter)
+        RelayUi.sheet(new RelaySheet(this).options(actions.indexOf(3)).setTitle("批量操作 · "+filter)
             .setItems(labels.toArray(new String[0]),(dialog,index)->{
                 int action=actions.get(index);
                 if(action<3){bulk(items,action);return;}
                 if(action==4){
                     items.removeIf(j->j.data.has("done")||running.containsKey(j));
-                    RelayUi.sheet(new AlertDialog.Builder(this).setTitle("取消 "+items.size()+" 项未完成任务？")
+                    RelayUi.sheet(new RelaySheet(this).destructive().setTitle("取消 "+items.size()+" 项未完成任务？")
                         .setMessage("将删除这些任务的临时文件和续传进度，保留原件。此操作无法撤销。")
                         .setNegativeButton("返回",null).setPositiveButton("确认取消任务",(d,w)->bulk(items,4)).create());
                     return;
                 }
                 items.removeIf(j->!j.data.has("done")||running.containsKey(j));
-                RelayUi.sheet(new AlertDialog.Builder(this).setTitle("删除 "+items.size()+" 条已完成记录？")
+                RelayUi.sheet(new RelaySheet(this).destructive().setTitle("删除 "+items.size()+" 条已完成记录？")
                     .setMessage("同时删除应用内下载副本。未另存的文件需重新下载。远端文件和手机另存的文件都会保留。")
                     .setNegativeButton("取消",null).setPositiveButton("确认删除",(d,w)->bulk(items,3)).create());
             }).create());
@@ -562,7 +564,7 @@ public final class RemoteFilesActivity extends Activity {
             choose.setTag("transfer_filter");
             choose.setOnClickListener(v->{
                 String[] options={"全部","传输中","已暂停","失败","已完成"};
-                RelayUi.sheet(new AlertDialog.Builder(this).setTitle("筛选任务")
+                RelayUi.sheet(new RelaySheet(this).subtitle("当前显示 · "+filter).setTitle("筛选任务")
                     .setItems(options,(d,i)->{filter=options[i];render();}).create());
             });
             Button batch=RelayUi.button(this,"批量操作",false);
@@ -633,14 +635,14 @@ public final class RemoteFilesActivity extends Activity {
             card.addView(bar);
             if (done) {
                 if (!j.upload()) {
-                    bar.addAction("打开 / 分享", () -> RelayUi.sheet(new AlertDialog.Builder(this)
+                    bar.addAction("打开 / 分享", () -> RelayUi.sheet(new RelaySheet(this)
                         .setTitle(j.value("name")).setItems(new String[]{"打开文件","分享文件"},(d,i)->{
                             if(i==0)confirm(j);else FilePreview.share(this,queue.result(j));
                         }).setNegativeButton("取消",null).create()));
                     bar.addAction("另存为", () -> saveAs(j));
                     bar.addAction("删除应用内副本", () -> {
                         if (removing.contains(j) || saving.contains(j)) return;
-                        askDeleteCopy(this, j.value("name"), j.data.has("downloadUri"), () -> {
+                        askDeleteCopy(this, j.value("name"), "~/"+j.value("folder")+"  ·  "+android.text.format.Formatter.formatFileSize(this,j.data.optLong("size")), j.data.has("downloadUri"), () -> {
                             if (tasks.get(j.value("id")) == j && !saving.contains(j)) cancel(j);
                         });
                     });
@@ -661,19 +663,22 @@ public final class RemoteFilesActivity extends Activity {
     }
 
     static void askDeleteCopy(Activity host, String name, boolean savedToDownloads, Runnable delete) {
+        askDeleteCopy(host,name,"",savedToDownloads,delete);
+    }
+
+    static void askDeleteCopy(Activity host, String name, String source, boolean savedToDownloads, Runnable delete) {
         String keep = savedToDownloads
                 ? "远端原件、手机「下载」中的文件和其他另存的副本都会保留。"
                 : "远端原件和已另存的文件都会保留。如果没有另存，之后需要重新下载。";
-        AlertDialog dialog = new AlertDialog.Builder(host)
+        AlertDialog dialog = new RelaySheet(host).destructive()
                 .setTitle("删除应用内副本？")
-                .setMessage("只会删除此文件的应用内副本和传输记录。\n" + keep
-                        + "\n\n文件名\n" + android.text.BidiFormatter.getInstance().unicodeWrap(name))
+                .setMessage(android.text.BidiFormatter.getInstance().unicodeWrap(name)
+                        + (source.isEmpty() ? "" : "\n"+android.text.BidiFormatter.getInstance().unicodeWrap(source))
+                        + "\n\n只删除应用内副本和传输记录。\n" + keep)
                 .setNegativeButton("取消", null)
                 .setPositiveButton("确认删除", (d, which) -> delete.run())
                 .create();
         RelayUi.sheet(dialog);
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                .setTextColor(RelayUi.color(host, R.color.mr_danger));
     }
 
     private final Set<Job> removing = new HashSet<>();
@@ -1115,7 +1120,7 @@ public final class RemoteFilesActivity extends Activity {
 
     private void confirm(Job j) {
         boolean apk = j.value("name").toLowerCase(Locale.ROOT).endsWith(".apk");
-        new AlertDialog.Builder(this)
+        new RelaySheet(this)
                 .setTitle(apk ? "交给系统安装器？" : "打开文件？")
                 .setMessage(
                         machine.getUser()

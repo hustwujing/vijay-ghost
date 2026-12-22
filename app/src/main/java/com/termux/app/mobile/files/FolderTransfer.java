@@ -1,5 +1,7 @@
 package com.termux.app.mobile.files;
 
+import com.termux.app.mobile.ui.RelaySheet;
+
 import android.app.*;
 import android.content.*;
 import android.database.Cursor;
@@ -36,7 +38,7 @@ final class FolderTransfer {
     void start(boolean upload,String path,FilePreview.Source source,Runnable refresh){
         try{lease=TransferService.begin(host,"文件夹传输");}
         catch(RuntimeException e){Toast.makeText(host,"无法启动传输",Toast.LENGTH_SHORT).show();return;}
-        dialog=new AlertDialog.Builder(host).setTitle(upload?"上传文件夹":"下载文件夹").setMessage("正在检查目录…")
+        dialog=new RelaySheet(host).progress().setTitle(upload?"上传文件夹":"下载文件夹").setMessage("正在检查目录…")
             .setNegativeButton("停止",(d,w)->{cancelled=true;if(current!=null)current.stopped=true;}).setCancelable(false).create();
         RelayUi.sheet(dialog);
         FOLDERS.execute(()->{
