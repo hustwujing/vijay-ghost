@@ -94,8 +94,8 @@ final class WebRtcTransport implements RemoteDesktopTransport {
         if (current==Step.LIVE) {
             ui.postDelayed(() -> { if(!closed) progress.setVisibility(View.GONE); },350);
         } else {
-            boolean waitingForMac = current==Step.AUTH || current==Step.WAKE || current==Step.CAPTURE;
-            ui.postDelayed(timeout, waitingForMac ? 130000 : 30000);
+            if (listener != null) listener.onPreparationStep(generation, current);
+            if (!closed) ui.postDelayed(timeout, DesktopHandoff.stepBudget(current));
         }
     }
 

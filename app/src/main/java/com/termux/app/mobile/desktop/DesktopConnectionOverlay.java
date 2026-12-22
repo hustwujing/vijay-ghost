@@ -144,7 +144,12 @@ final class DesktopConnectionOverlay extends FrameLayout {
             report+="\n\n"+((RemoteDesktopActivity)getContext()).healthReport();
         String advice = reason(probe);
         if (keepingLogin) advice = "画面与操作均使用 WebRTC。为避免切换时 Mac 自动锁屏，本次会话保留 VNC 登录连接。退出时同时关闭，Mac 可能自动锁屏。";
-        if ("PREPARE_TIMEOUT".equals(code)) advice="低延迟连接等待首帧超时，仍可使用当前桌面。";
+        if (code != null && code.startsWith("PREPARE_")) {
+            for (DesktopProgress.Step step : DesktopProgress.Step.values()) {
+                if (code.equals("PREPARE_" + step.name() + "_TIMEOUT"))
+                    advice = "低延迟连接在「" + step.label + "」阶段超时，仍可使用当前桌面。";
+            }
+        }
         if ("INPUT_TRANSFER_TIMEOUT".equals(code)) advice="输入交接超时，已恢复兼容连接。";
         if ("DEVICE_PROOF_REJECTED".equals(code)) advice="设备验证未完成，请检查设备授权和连接记录。";
         if (route == Route.VNC && stage == Event.LIVE &&

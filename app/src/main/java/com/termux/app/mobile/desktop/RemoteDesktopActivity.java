@@ -102,6 +102,7 @@ public final class RemoteDesktopActivity extends Activity {
     }
     private String probeTimings;
     private int transientChecks;
+    private boolean retryPreparation, preparationRetryUsed;
     private Event stage;
     private String error;
     private DesktopProgress progress;
@@ -428,6 +429,7 @@ public final class RemoteDesktopActivity extends Activity {
         upgradeMessage = null;
         probeTimings = null;
         transientChecks = 0;
+        retryPreparation = preparationRetryUsed = false;
         overlay.show("正在检查 Mac 的连接状态…", null);
         if (!restoringSelection) overlay.tip.show(Tip.SELECTING, ConnectionTipView.DURATION);
         restoringSelection = false;
@@ -635,7 +637,7 @@ public final class RemoteDesktopActivity extends Activity {
 
     private boolean canPoll() {
         return upgradeAllowed() && now() < recovery.deadline &&
-            (probeResult == ProbeResult.LOCKED || probeResult == ProbeResult.LOGIN_WINDOW
+            (retryPreparation || probeResult == ProbeResult.LOCKED || probeResult == ProbeResult.LOGIN_WINDOW
             || probeResult == ProbeResult.TIMEOUT || probeResult == ProbeResult.UNAVAILABLE);
     }
 
@@ -649,6 +651,8 @@ public final class RemoteDesktopActivity extends Activity {
 
     private void probeLogin(boolean manual) {
         if (!upgradeAllowed() || selection != null || (!manual && !canPoll())) return;
+        retryPreparation = false;
+        if (manual) preparationRetryUsed = false;
         if (manual) Toast.makeText(this,"正在检查低延迟连接…",Toast.LENGTH_SHORT).show();
         transport.prioritizeHandshake(true);
         upgradeMessage = "正在检查低延迟连接。";
@@ -703,12 +707,43 @@ public final class RemoteDesktopActivity extends Activity {
         View offer;
         long deadline, started;
         boolean paused;
+        DesktopProgress.Step preparing = DesktopProgress.Step.SSH;
+
+        void advancePreparation(DesktopProgress.Step step) {
+            if (paused || step == DesktopProgress.Step.LIVE || step.ordinal() <= preparing.ordinal() || !valid()) return;
+            preparing = step;
+            upgradeMessage = "低延迟连接 · " + step.label + "，当前桌面仍可操作。";
+            ui.removeCallbacks(timeout);
+            deadline = android.os.SystemClock.uptimeMillis() + DesktopHandoff.stepBudget(step);
+            ui.postAtTime(timeout, deadline);
+        }
 
         void timedOut() {
             if (upgrade != this) return;
             handoff.onTimeout(next.generation);
-            failed(paused ? "INPUT_TRANSFER_TIMEOUT" : "PREPARE_TIMEOUT",
-                paused ? "输入交接超时" : "低延迟连接准备超时", DesktopLogEvent.Outcome.TIMEOUT);
+            boolean retry = !paused && !preparationRetryUsed &&
+                (preparing == DesktopProgress.Step.SSH || preparing == DesktopProgress.Step.MEDIA ||
+                 preparing == DesktopProgress.Step.FRAME);
+            failed(paused ? "INPUT_TRANSFER_TIMEOUT" : "PREPARE_" + preparing.name() + "_TIMEOUT",
+                paused ? "输入交接超时" : "低延迟连接准备超时 · " + preparing.label, DesktopLogEvent.Outcome.TIMEOUT);
+            // Do not retry an authentication timeout or input handoff on a timer.
+            if (retry && upgradeAllowed()) {
+                preparationRetryUsed = true;
+                retryPreparation = true;
+                schedulePoll();
+            }
+        }
+
+        DesktopLogEvent.Stage failureStage() {
+            if (paused) return DesktopLogEvent.Stage.SWITCHING;
+            switch (preparing) {
+                case SSH: return DesktopLogEvent.Stage.SSH_CONNECTING;
+                case AUTH: return DesktopLogEvent.Stage.AUTHENTICATING;
+                case WAKE: return DesktopLogEvent.Stage.POWER_WAKING;
+                case CAPTURE: return DesktopLogEvent.Stage.CAPTURE_STARTING;
+                case MEDIA: return DesktopLogEvent.Stage.MEDIA_CONNECTING;
+                default: return DesktopLogEvent.Stage.CONNECTED;
+            }
         }
 
         void failed(String code, String message, DesktopLogEvent.Outcome outcome) {
@@ -716,7 +751,7 @@ public final class RemoteDesktopActivity extends Activity {
             error = code;
             upgradeMessage = message + "，已保留兼容连接。";
             log.record(Level.WARN, Component.ROUTER, DesktopLogEvent.Event.HANDOFF, b ->
-                b.stage(DesktopLogEvent.Stage.SWITCHING).outcome(outcome).durationMs(now()-started));
+                b.stage(failureStage()).outcome(outcome).durationMs(now()-started));
             abort();
             if (resumed && !isFinishing())
                 Toast.makeText(RemoteDesktopActivity.this, upgradeMessage, Toast.LENGTH_LONG).show();
@@ -951,6 +986,10 @@ public final class RemoteDesktopActivity extends Activity {
 
         @Override public DesktopSessionLog diagnostics() { return log; }
         private final long started = android.os.SystemClock.elapsedRealtime();
+
+        @Override public void onPreparationStep(long token, DesktopProgress.Step step) {
+            if (this != current && accepts(token)) upgrade.advancePreparation(step);
+        }
 
         @Override public void onEvent(long token, Event event, Failure failure) {
             if (!accepts(token)) return;

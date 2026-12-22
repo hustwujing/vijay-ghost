@@ -1248,6 +1248,46 @@ public class RemoteDesktopActivityTest {
         }
     }
 
+    @Test public void slowAuthenticationGetsItsOwnBudgetAndTimeoutRechecksOnce() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner=build(RemoteDesktopActivity.intent(context,"office",true))) {
+            Fake next=prepareUpgrade(owner), vnc=sessions.get(0);
+            android.os.Looper main=Looper.getMainLooper();
+            shadowOf(main).idleFor(24,TimeUnit.SECONDS);
+            next.listener.onPreparationStep(next.generation,DesktopProgress.Step.AUTH);
+            shadowOf(main).idleFor(8,TimeUnit.SECONDS);
+            assertEquals(0,next.closes);
+            assertTrue(vnc.enabled);
+            next.listener.onPreparationStep(next.generation,DesktopProgress.Step.MEDIA);
+            shadowOf(main).idleFor(29,TimeUnit.SECONDS);
+            next.listener.onPreparationStep(next.generation,DesktopProgress.Step.MEDIA);
+            shadowOf(main).idleFor(1,TimeUnit.SECONDS);
+            assertEquals(1,next.closes);
+            assertTrue(vnc.enabled);
+            assertTrue(owner.get().routeReason().contains("媒体"));
+            shadowOf(main).idleFor(5,TimeUnit.SECONDS);
+            awaitSelection(owner.get());
+            CredentialFixture.awaitVault();
+            assertNotNull(tag(owner.get(),"desktop_upgrade"));
+            assertEquals(2,sessions.size());
+        }
+    }
+
+    @Test public void authenticationTimeoutLeavesVncWithoutRepeatingTheChallenge() throws Exception {
+        try (ActivityController<RemoteDesktopActivity> owner=build(RemoteDesktopActivity.intent(context,"office",true))) {
+            Fake next=prepareUpgrade(owner), vnc=sessions.get(0);
+            next.listener.onPreparationStep(next.generation,DesktopProgress.Step.AUTH);
+            shadowOf(Looper.getMainLooper()).idleFor(91,TimeUnit.SECONDS);
+            assertEquals(0,next.closes);
+            owner.get().probe=(target,control)->{org.junit.Assert.fail("Unexpected retry after authentication timeout");return ProbeResult.READY;};
+            shadowOf(Looper.getMainLooper()).idleFor(50,TimeUnit.SECONDS);
+            awaitSelection(owner.get());
+            assertEquals(1,next.closes);
+            assertTrue(vnc.enabled);
+            assertTrue(owner.get().routeReason().contains("验证密码与设备"));
+            assertNull(tag(owner.get(),"desktop_upgrade"));
+        }
+    }
+
     @Test public void firstFrameAfterPreparationDeadlineCannotInterruptVnc() throws Exception {
         try (ActivityController<RemoteDesktopActivity> owner = build(RemoteDesktopActivity.intent(context,"office",true))) {
             Fake next = prepareUpgrade(owner), old = sessions.get(0);

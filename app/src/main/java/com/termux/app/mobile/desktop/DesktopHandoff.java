@@ -7,6 +7,12 @@ final class DesktopHandoff {
     enum State { VNC_ACTIVE, WEBRTC_PREPARING, SWITCHING, WEBRTC_ACTIVE, ABORTED }
     // Keep VNC interactive through SSH, authentication and the first decoded frame.
     static final long PREPARE_MS = 30_000;
+    static long stepBudget(DesktopProgress.Step step) {
+        switch (step) {
+            case AUTH: case WAKE: case CAPTURE: return 130_000;
+            default: return PREPARE_MS;
+        }
+    }
     static final long INPUT_TRANSFER_MS = 2_000;
     private State state = State.VNC_ACTIVE;
     private long generation;
