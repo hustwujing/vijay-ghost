@@ -294,6 +294,26 @@ public class RemoteDesktopActivityTest {
         }
     }
 
+    @Test public void vncAdviceRequiresLiveSession() {
+        try (ActivityController<RemoteDesktopActivity> owner = open()) {
+            RemoteDesktopActivity activity = owner.get();
+            ReflectionHelpers.setField(activity, "route", Route.VNC);
+            for (ProbeResult probe : new ProbeResult[]{ProbeResult.UNAVAILABLE, ProbeResult.TIMEOUT}) {
+                ReflectionHelpers.setField(activity, "probeResult", probe);
+                ReflectionHelpers.setField(activity, "stage", Event.CONNECTING);
+                assertFalse(activity.healthReport().contains("兼容画面可用"));
+                ReflectionHelpers.setField(activity, "stage", Event.FAILED);
+                ReflectionHelpers.setField(activity, "error", "SSH_UNAVAILABLE");
+                String report = activity.healthReport();
+                assertFalse(report.contains("兼容画面可用"));
+                assertTrue(report.contains("SSH · 连接失败"));
+                assertTrue(report.contains("主机地址"));
+                ReflectionHelpers.setField(activity, "stage", Event.LIVE);
+                assertTrue(activity.healthReport().contains("兼容画面可用"));
+            }
+        }
+    }
+
     @Test public void recoveryRetriesTransientDialButStopsAtTrustFailure(){
         try(ActivityController<RemoteDesktopActivity> owner=open()){
             Fake old=sessions.get(0);

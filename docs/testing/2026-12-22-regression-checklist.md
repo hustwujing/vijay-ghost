@@ -275,3 +275,8 @@
 - L067 通过。20:58:37 华为实装 f59c7720073b 连接 Mac-ARM64，控制模式「验证密码 · 申请控制」弹窗窗口标记为 SECURE，截屏输出 0 字节。结合之前文件页与真实桌面能截屏、凭据管理页禁止截屏的证据关闭。当前 44/102，余 58。
 - 自动化。JDK 17、SDK 36、NDK 29 下 Android 指定范围 680 项通过，无跳过。desktop/test_install_app.py 通过 17 项，跳过 1 项。
 - 构建环境修复。单独用 Homebrew Bash 执行入口时，上游脚本仍可能由系统 Bash 3 执行，报 declare -A 无效。将当前 Bash 目录置于 PATH 前端，旧版解释器优先转到已安装的 Homebrew Bash 5。用 /bin/bash scripts/build-mobile-relay-bootstrap.sh 从头复测，生成 991 个重定位文件，前缀和 bootstrap 验证通过。仅用于主工程自动化，不向手机安装主工程包。
+
+## 21:18 本机热点与 I13
+
+- 华为通过 VPN 接入，Apple Silicon Mac 连接手机热点并通过 aTrust 访问公司网络。旧内网地址已不在本机。手机详情显示回连已验证，VNC 预检 UNAVAILABLE，SSH 未完成 3222 ms，FAILED / SSH_UNAVAILABLE，接收 0 B，仍误报「兼容画面可用」。本机控制预检为 READY。经 Relay 访问本机 VPN 地址的独立测试入口也以 SSH 退出码 67 结束。手机 ADB shell 到热点下 Mac 的 22 端口实测收到 SSH-2.0 握手，未发送登录凭据。仅验证网络可达，不能据此认定应用或 WebRTC 已连接。
+- I13 修复待实装。仅在 LIVE 且未恢复中显示画面可用，SSH_UNAVAILABLE 失败时提示核对地址、VPN 和远程登录。新增 Robolectric 测试先复现再通过，指定范围 681 项通过。手机仍为 f59c7720073b，计数不变。

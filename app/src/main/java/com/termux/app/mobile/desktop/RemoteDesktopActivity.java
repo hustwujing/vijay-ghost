@@ -267,13 +267,17 @@ public final class RemoteDesktopActivity extends Activity {
     volatile String sceneChoice="auto";
     String healthReport(){
         com.termux.app.mobile.runtime.RelayProgress relay=com.termux.app.mobile.runtime.RelayTunnelService.progress();
-        String ssh=stage==Event.LIVE&&!recovering?"会话已建立":"等待会话确认";
+        boolean live = stage == Event.LIVE && !recovering;
+        boolean sshFailed = stage == Event.FAILED && "SSH_UNAVAILABLE".equals(error);
+        String ssh = live ? "会话已建立" : sshFailed ? "连接失败" : "等待会话确认";
         String network=networks.getActiveNetwork()==null?"无可用网络，请检查 Wi-Fi 或移动数据":
             isVpn(networks.getActiveNetwork())?"VPN 已连接":"未检测到 VPN";
         String suggestion="";
         if(networks.getActiveNetwork()==null)suggestion="联网后会自动重试。";
         else if(recovering)suggestion="正在恢复连接，请保持当前网络。";
-        else if(route==Route.VNC && (probeResult==ProbeResult.TIMEOUT||probeResult==ProbeResult.UNAVAILABLE))
+        else if(sshFailed)
+            suggestion="未能连接 Mac。请核对主机地址、VPN 和远程登录，再从终端检查 SSH 连接。";
+        else if(live && route==Route.VNC && (probeResult==ProbeResult.TIMEOUT||probeResult==ProbeResult.UNAVAILABLE))
             suggestion="兼容画面可用。请检查公司 VPN，解锁 Mac 后客户端会重新预检。";
         else if(route==Route.WEBRTC && stage==Event.LIVE && relay!=null && !relay.running()
                 && relay.state!=com.termux.app.mobile.runtime.RelayMaintenance.State.CONNECTED)
