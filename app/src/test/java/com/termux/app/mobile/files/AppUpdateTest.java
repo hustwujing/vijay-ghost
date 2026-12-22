@@ -14,6 +14,12 @@ public class AppUpdateTest {
     public org.junit.rules.TemporaryFolder temp = new org.junit.rules.TemporaryFolder();
 
     @Test
+    public void sameVersionNameStillIdentifiesTheBuild() throws Exception {
+        assertEquals("0.5.2 (21)", new AppUpdate(manifest(21, 3, HASH)).versionLabel());
+        assertEquals("0.5.2 (22)", new AppUpdate(manifest(22, 3, HASH)).versionLabel());
+    }
+
+    @Test
     public void resumeReadsOnlySuffixAndRejectsCorruptRetainedBytes() throws Exception {
         java.io.File server = new java.io.File("/usr/libexec/sftp-server");
         org.junit.Assume.assumeTrue(server.canExecute());

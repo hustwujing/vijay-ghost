@@ -175,7 +175,7 @@ public final class UpdateController {
         String size = String.format(Locale.ROOT, "%.1f MB", u.size / 1048576.0);
         show(
                 new RelaySheet(a)
-                        .setTitle("发现新版本 " + u.name + " · " + size)
+                        .setTitle("发现新版本 " + u.versionLabel() + " · " + size)
                         .setMessage("来自 " + m.getName() + "\n\n" + u.notes + "\n\n校验通过后由系统确认安装。")
                         .setNegativeButton("稍后", null)
                         .setPositiveButton(
@@ -329,7 +329,7 @@ public final class UpdateController {
             else
                 show(
                         new RelaySheet(a)
-                                .setTitle("更新已就绪 · " + d.item.name)
+                                .setTitle("更新已就绪 · " + d.item.versionLabel())
                                 .setMessage("已校验安装包，由系统确认安装。")
                                 .setNegativeButton("稍后", null)
                                 .setPositiveButton(

@@ -36,6 +36,10 @@ final class AppUpdate {
         return code > installed;
     }
 
+    String versionLabel() {
+        return name + " (" + code + ")";
+    }
+
     String path() {
         return ROOT + hash + ".apk";
     }
