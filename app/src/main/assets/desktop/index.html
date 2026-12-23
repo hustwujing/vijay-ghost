@@ -329,7 +329,7 @@ if(config.embedded){
 }
 const soundPlayer=document.createElement('audio'), soundButton=document.createElement('button');
 soundPlayer.muted=true;
-let soundSequence=0, soundRequest=0;
+let soundSequence=0, soundRequest=0, soundBaseline;
 function stopSound(){
   const notify=soundRequest;
   soundRequest=0;
@@ -347,18 +347,25 @@ soundButton.onclick=()=>{
   if(soundRequest)return stopSound();
   if(!displayEnabled())return;
   const id=soundRequest=++soundSequence;
+  soundBaseline=undefined;
   soundButton.dataset.value='等待 Mac 授权 · 取消';
   soundButton.setAttribute('aria-label','取消系统声音授权请求');
   soundPlayer.muted=false;
   soundPlayer.play().catch(()=>{if(soundRequest===id)stopSound()});
   channel.send('audio:'+id);
 };
-soundPlayer.onplaying=()=>{
-  if(soundRequest){
+// A MediaStream can report playing before the Mac authorizes capture.
+// Compare two samples from this request, ignoring stale counters on re-open.
+function sampleSound(request,report){
+  if(!request||request!==soundRequest||report.type!=='inbound-rtp'||report.kind!=='audio'||
+      !Number.isSafeInteger(report.packetsReceived))return;
+  if(soundBaseline?.id===report.id&&report.packetsReceived>soundBaseline.packetsReceived&&
+      !soundPlayer.paused&&!soundPlayer.muted){
     soundButton.dataset.value='已开启';
     soundButton.setAttribute('aria-label','关闭 Mac 系统声音');
   }
-};
+  soundBaseline=report;
+}
 pc.ontrack=e=>{
   if(e.track.kind==='video')video.srcObject=new MediaStream([e.track]);
   else if(e.track.kind==='audio' && config.embedded && config.control){
@@ -643,9 +650,11 @@ pc.ondatachannel=e=>{
     if(sampling)return;
     sampling=true;
     try{
+      const requestedSound=soundRequest;
       const stats=await pc.getStats();
       fps=rate=loss=undefined;
       stats.forEach(r=>{
+        if(r.kind==='audio')sampleSound(requestedSound,r);
         if(r.type!=='inbound-rtp'||r.kind!=='video')return;
         const dt=r.timestamp-previous?.timestamp;
         if(previous?.id===r.id && dt>0 && dt<3000 && r.framesReceived>=previous.framesReceived)

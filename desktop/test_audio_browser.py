@@ -23,6 +23,22 @@ with sync_playwright() as pw:
     assert page.evaluate("[video.srcObject.kind,player.srcObject.kind,events.length,player.muted]") == ['video','audio',0,True]
     page.evaluate("soundButton.click()")
     assert page.evaluate("events") == ["audio:1"]
+    page.evaluate("player.onplaying?.()")
+    waiting = "等待 Mac 授权 · 取消"
+    assert page.evaluate("soundButton.dataset.value") == waiting
+    def sample(request, packets):
+        page.evaluate("""([id,n])=>sampleSound(id,{id:'sound',type:'inbound-rtp',
+            kind:'audio',packetsReceived:n})""", [request, packets])
+        return page.evaluate("soundButton.dataset.value")
+    assert sample(1, 50) == waiting
+    assert sample(1, 50) == waiting
+    assert sample(1, 55) == "已开启"
+    page.evaluate("stopSound()")
+    assert sample(1, 60) == "已关闭"
+    page.evaluate("soundButton.click()")
+    assert sample(1, 80) == waiting
+    assert sample(2, 80) == waiting
+    assert sample(2, 90) == "已开启"
     page.evaluate("stopSound()")
     assert page.evaluate("[events.at(-1),player.muted]") == ["audio:0",True]
     browser.close()
