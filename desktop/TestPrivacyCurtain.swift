@@ -76,6 +76,13 @@ import AppKit
         for display in NSScreen.screens {
             panel.setFrame(display.frame,display:false)
             precondition(panel.frame == display.frame)
+            let extended = PrivacyCurtain.shadeFrame(display.frame, screenCount:1)
+            panel.setFrame(extended,display:false)
+            precondition(panel.frame == extended && extended.midX == display.frame.midX)
+            for offset in [-display.frame.width-100, -20, 0, 20, display.frame.width+100] {
+                precondition(extended.offsetBy(dx:offset,dy:0).contains(display.frame))
+            }
+            precondition(PrivacyCurtain.shadeFrame(display.frame,screenCount:2) == display.frame)
         }
         let area = CGRect(x:0,y:0,width:1920,height:1080)
         // Dock position only affects the available space for actions.

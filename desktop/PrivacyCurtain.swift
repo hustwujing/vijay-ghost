@@ -178,6 +178,13 @@ private final class CurtainPanel: NSPanel {
     private var watchdog: Task<Void, Never>?
     private var sharedDisplay: CGDirectDisplayID?
 
+    // WindowServer slides even stationary, all-Spaces panels during native
+    // fullscreen transitions. Keep opaque margins for one Space plus its gap.
+    static func shadeFrame(_ frame: CGRect, screenCount: Int) -> CGRect {
+        guard screenCount == 1 else { return frame }
+        return frame.insetBy(dx: -frame.width - 100, dy: 0)
+    }
+
     // The filter excludes only the original shade. New secondary screens can
     // be covered synchronously while keeping the same capture and input map.
     private func reconcileDisplays() -> Bool {
@@ -195,6 +202,7 @@ private final class CurtainPanel: NSPanel {
             panel.orderFrontRegardless()
             replacements.append(panel)
         }
+        shade.setFrame(Self.shadeFrame(original.frame,screenCount:next.count),display:true)
         for previous in otherShades {previous.orderOut(nil)}
         otherShades=replacements
         layout=next
@@ -332,7 +340,7 @@ private final class CurtainPanel: NSPanel {
         }
         for (screen,panel) in zip(screens,[shade] + otherShades) {
             panel.ignoresMouseEvents = false
-            panel.setFrame(screen.frame,display:true)
+            panel.setFrame(Self.shadeFrame(screen.frame,screenCount:screens.count),display:true)
             panel.orderFrontRegardless()
         }
         controls.setFrame(CurtainControls.placement(in:first.visibleFrame),display:true)
@@ -427,7 +435,8 @@ private final class CurtainPanel: NSPanel {
         let screens = NSScreen.screens
         return pointerGuard?.enabled == true && screens.count == panels.count &&
             screens.allSatisfy { screen in
-                panels.contains { $0.frame == screen.frame && (authenticating ? $0.isVisible : visibleHere($0)) }
+                let expected = Self.shadeFrame(screen.frame,screenCount:screens.count)
+                return panels.contains { $0.frame == expected && (authenticating ? $0.isVisible : visibleHere($0)) }
             }
     }
 
@@ -481,7 +490,7 @@ private final class CurtainPanel: NSPanel {
         var bar = CurtainControls.placement(in:safe)
         bar.origin.x = max(safe.minX,min(floor(frame.midX - bar.width / 2),safe.maxX - bar.width))
         guard bar.width >= 236, frame.contains(bar) else { end("failed"); return }
-        shade.setFrame(frame, display: false)
+        shade.setFrame(Self.shadeFrame(frame,screenCount:layout.count), display: false)
         for other in NSScreen.screens where other !== screen {
             let panel = Self.panel()
             panel.backgroundColor = .black
