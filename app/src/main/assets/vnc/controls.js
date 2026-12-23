@@ -469,6 +469,14 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
   new ResizeObserver(()=>{reset();layout();showMap()}).observe(root);
   layout();
   return window.desktopControls={
+    videoResized(){
+      // Adaptive video sizes can round each dimension to an even pixel.
+      // Trackpad contacts are relative to the pad, not the decoded video.
+      const [width,height]=size();
+      const sameAspect=w&&h&&width&&height&&Math.abs(width*h-height*w)<=2*Math.max(w,h,width,height);
+      if(!sameAspect||!pad||surface!==pad||mode!=='trackpad'||!enabled())reset();
+      layout();showMap();
+    },
     live(){showing=true;syncPad();layout();showMap()},
     showMap,get zoomed(){return magnify||overflow()},
     stop(){showing=false;reset();syncPad();clearTimeout(hintTimer)},

@@ -16,7 +16,11 @@ with sync_playwright() as pw:
     </script>"""+html)
     page.evaluate("""()=>{
         video.hidden=statusText.hidden=true;
-        Object.defineProperties(video,{videoWidth:{value:1920},videoHeight:{value:1080}});
+        window.resizeVideo=(width,height)=>{
+            Object.defineProperties(video,{videoWidth:{value:width,configurable:true},videoHeight:{value:height,configurable:true}});
+            video.dispatchEvent(new Event('resize'));
+        };
+        resizeVideo(1920,1080);
         pc.ondatachannel({channel:{readyState:'open',bufferedAmount:0,send:m=>sent.push(m)}});
         reported=true;paused=false;toolbar.live();clearInterval(timer);
         channel.onmessage({data:'curtain:off:status'});
@@ -102,6 +106,22 @@ with sync_playwright() as pw:
     page.evaluate("sent.length=0")
     # Switching apps must not swallow the following scroll or right click.
     pair=fingers[:2]
+    touch('Start',pair)
+    page.evaluate("resizeVideo(1440,810)")
+    touch('Move',[dict(pt,y=pt['y']-30) for pt in pair])
+    touch('End',[])
+    assert 'scroll' in page.evaluate('kinds()'),page.evaluate('kinds()')
+    page.evaluate("sent.length=0")
+    touch('Start',pair)
+    page.evaluate("resizeVideo(1920,1080)")
+    touch('End',[])
+    assert page.evaluate('kinds()')==['right'],page.evaluate('kinds()')
+    page.evaluate("sent.length=0")
+    touch('Start',pair)
+    page.evaluate("resizeVideo(1024,768)")
+    touch('End',[])
+    assert page.evaluate('kinds()')==[]
+    page.evaluate("resizeVideo(1920,1080)")
     touch('Start',pair)
     for offset in range(10,71,10):
         touch('Move',[dict(pt,y=pt['y']-offset) for pt in pair])

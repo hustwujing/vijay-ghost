@@ -195,7 +195,7 @@ if(config.embedded){
         'touch-action:none;left:'+left+'px;top:'+top+'px;width:'+video.videoWidth*scale+'px;height:'+video.videoHeight*scale+'px';
     }
   });
-  video.onresize=()=>{controls.reset();controls.layout();controls.showMap()};
+  video.onresize=()=>controls.videoResized();
 }
 function releasePointer(){
   if(gesture?.dragging)send({kind:'up',...gesture.last});
