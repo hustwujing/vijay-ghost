@@ -211,6 +211,31 @@ public class DesktopClipboardTest {
         assertEquals("local",memory.text);
     }
 
+    @Test public void excludedPhoneCannotBeOfferedForUpload() {
+        sync.poll(0);
+        sync.receive("1:1:4:",1);
+        memory.text = null;
+        sync.poll(2);
+        sync.receive("1:2:5:Yg==",3);
+        assertTrue(sync.hasConflict());
+        assertFalse(sync.canUsePhone());
+        sync.resolve(0,4);
+        assertEquals(0,memory.writes);
+    }
+
+    @Test public void validPhoneUploadRequiresAcknowledgment() {
+        java.util.List<Boolean> notices = new java.util.ArrayList<>();
+        sync = new DesktopClipboard(memory, sent::add, () -> conflicts++, notices::add);
+        conflict();
+        assertTrue(sync.canUsePhone());
+        sync.resolve(2,4);
+        assertEquals("3:5:0:1:bG9jYWw=",sent.get(2));
+        assertTrue(notices.isEmpty());
+        sync.receive("1:3:6:",5);
+        assertEquals(java.util.Collections.singletonList(true),notices);
+        assertFalse(sync.canUsePhone());
+    }
+
     @Test public void macChangedBeforePhoneUpload() {
         conflict();
         sync.resolve(2,4);

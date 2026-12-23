@@ -1316,7 +1316,7 @@ public final class RemoteDesktopActivity extends Activity {
         }
 
         private void showConflict() {
-            conflict = new ClipboardConflictView(RemoteDesktopActivity.this, (view, choice) -> {
+            conflict = new ClipboardConflictView(RemoteDesktopActivity.this, clipboard.canUsePhone(), (view, choice) -> {
                 if (conflict != view || !eligible() || !syncEnabled()) return;
                 dismissConflict();
                 try { clipboard.resolve(choice, now()); }

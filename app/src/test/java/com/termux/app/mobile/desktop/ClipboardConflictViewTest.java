@@ -23,11 +23,19 @@ public class ClipboardConflictViewTest {
     @Test public void narrowLargeText() { verify(280,520,1.5f); }
     @Test public void shortLandscape() { verify(560,208,1); }
 
+    @Test public void excludedPhoneLeavesMacAndSkipEnabled() {
+        ClipboardConflictView view = new ClipboardConflictView(
+            org.robolectric.RuntimeEnvironment.getApplication(), false, (card, choice) -> {});
+        assertFalse(view.findViewWithTag("use_phone").isEnabled());
+        assertTrue(view.findViewWithTag("use_mac").isEnabled());
+        assertTrue(view.findViewWithTag("keep_both").isEnabled());
+    }
+
     private void verify(int w,int h,float scale) {
         try (org.robolectric.android.controller.ActivityController<Activity> owner =
                  Robolectric.buildActivity(Activity.class).setup()) {
             ArrayList<Integer> choices = new ArrayList<>();
-            ClipboardConflictView view = new ClipboardConflictView(owner.get(), (card, choice) -> choices.add(choice));
+            ClipboardConflictView view = new ClipboardConflictView(owner.get(), true, (card, choice) -> choices.add(choice));
             Button phone = view.findViewWithTag("use_phone");
             Button mac = view.findViewWithTag("use_mac");
             Button skip = view.findViewWithTag("keep_both");

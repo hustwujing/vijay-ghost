@@ -253,6 +253,8 @@ final class DesktopClipboard {
 
     boolean hasConflict() { return incoming != null; }
 
+    boolean canUsePhone() { return hasConflict() && conflictHash != null; }
+
     private boolean unchanged() {
         return board.active() && conflictVersion == board.version() &&
             Arrays.equals(conflictHash, hash(board.read())) && conflictVersion == board.version();

@@ -19,7 +19,7 @@ final class ClipboardConflictView extends FrameLayout {
     private final ScrollView panel;
     private final Button phone, mac;
 
-    ClipboardConflictView(Context context, BiConsumer<ClipboardConflictView, Integer> choose) {
+    ClipboardConflictView(Context context, boolean canUsePhone, BiConsumer<ClipboardConflictView, Integer> choose) {
         super(context);
         setBackgroundColor(0x80030912);
         setClickable(true);
@@ -42,7 +42,8 @@ final class ClipboardConflictView extends FrameLayout {
         title.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
         body.addView(title, -1, -2);
         TextView hint = new TextView(context);
-        hint.setText("所选内容将替换另一端的剪贴板");
+        hint.setText(canUsePhone ? "所选内容将替换另一端的剪贴板" :
+            "手机内容不支持同步。选 Mac 将覆盖手机剪贴板。");
         hint.setTextColor(0xffaac0d9);
         hint.setTextSize(13);
         hint.setGravity(Gravity.CENTER);
@@ -52,6 +53,10 @@ final class ClipboardConflictView extends FrameLayout {
         LinearLayout sources = new LinearLayout(context);
         sources.setBaselineAligned(false);
         phone = action("use_phone", "用手机内容", 2, choose);
+        if (!canUsePhone) {
+            phone.setEnabled(false);
+            phone.setAlpha(0.45f);
+        }
         mac = action("use_mac", "用 Mac 内容", 1, choose);
         LinearLayout.LayoutParams first = new LinearLayout.LayoutParams(0, -1, 1);
         first.setMarginEnd(dp(10));
