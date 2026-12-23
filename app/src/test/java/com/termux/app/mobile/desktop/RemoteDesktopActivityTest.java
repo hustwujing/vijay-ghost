@@ -314,6 +314,24 @@ public class RemoteDesktopActivityTest {
         }
     }
 
+    @Test public void recoveryWaitsForRelayWithinOriginalRetryBudget() {
+        try (ActivityController<RemoteDesktopActivity> owner = open()) {
+            Fake old = sessions.get(0);
+            old.live();
+            old.listener.connectivity(old.generation, false);
+            shadowOf(Looper.getMainLooper()).idleFor(3, TimeUnit.SECONDS);
+            for (int i = 1; i <= 5; i++) {
+                shadowOf(Looper.getMainLooper()).idleFor(1 << (i - 1), TimeUnit.SECONDS);
+                Fake retry = sessions.get(i);
+                assertFalse(retry.enabled);
+                retry.listener.onLocalFailure(retry.generation, RemoteDesktopTransport.LocalFailure.RELAY);
+                assertEquals(1, retry.closes);
+            }
+            shadowOf(Looper.getMainLooper()).idleFor(40, TimeUnit.SECONDS);
+            assertEquals(6, sessions.size());
+        }
+    }
+
     @Test public void recoveryRetriesTransientDialButStopsAtTrustFailure(){
         try(ActivityController<RemoteDesktopActivity> owner=open()){
             Fake old=sessions.get(0);
@@ -388,6 +406,36 @@ public class RemoteDesktopActivityTest {
                 assertEquals(delay < DesktopReconnect.GRACE ? 2 : 1, sessions.size());
                 assertFalse(old.enabled);
                 assertEquals(1, old.closes);
+            }
+        }
+    }
+
+    @Test public void webRtcSshExitNeedsNetworkEvidenceAndGatesReplacement() throws Exception {
+        for (int status : new int[]{0, 1, 255}) {
+            Process child = new ProcessBuilder("sh", "-c", "exit " + status).start();
+            child.waitFor();
+            assertEquals(status == 255, WebRtcTransport.sshTransportLost(child));
+        }
+        for (int order : new int[]{-1, 0, 1}) {
+            sessions.clear();
+            try (ActivityController<RemoteDesktopActivity> owner = open()) {
+                Fake old = sessions.get(0);
+                old.live();
+                android.net.ConnectivityManager.NetworkCallback callback =
+                    ReflectionHelpers.getField(owner.get(), "observer");
+                android.net.Network net = ReflectionHelpers.getField(owner.get(), "network");
+                ReflectionHelpers.setField(owner.get(), "vpnBearer", 1);
+                android.net.NetworkCapabilities cell = new android.net.NetworkCapabilities();
+                shadowOf(cell).addTransportType(android.net.NetworkCapabilities.TRANSPORT_VPN);
+                shadowOf(cell).addTransportType(android.net.NetworkCapabilities.TRANSPORT_CELLULAR);
+                if (order < 0) callback.onCapabilitiesChanged(net, cell);
+                shadowOf(Looper.getMainLooper()).idle();
+                old.listener.onLocalFailure(old.generation, RemoteDesktopTransport.LocalFailure.CLOSED);
+                if (order > 0) callback.onCapabilitiesChanged(net, cell);
+                shadowOf(Looper.getMainLooper()).idleFor(2, TimeUnit.SECONDS);
+                assertFalse(old.enabled);
+                assertEquals(order == 0 ? 1 : 2, sessions.size());
+                if (order != 0) assertFalse(sessions.get(1).enabled);
             }
         }
     }

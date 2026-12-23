@@ -118,6 +118,23 @@ public final class RemoteDesktopActivity extends Activity {
     private boolean recovering;
     private ConnectivityManager networks;
     private Network network;
+    private int vpnBearer;
+    private long bearerChangedUntil;
+
+    // Android can retain a VPN Network while its underlying radio changes.
+    private void observeBearer(android.net.NetworkCapabilities caps) {
+        if (caps == null || !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) return;
+        boolean wifi = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI);
+        boolean cell = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR);
+        if (wifi == cell) return;
+        int next = wifi ? 1 : 2;
+        if (vpnBearer != 0 && vpnBearer != next) {
+            bearerChangedUntil = now() + DesktopReconnect.GRACE;
+            if (current != null && current.stopped && current.closedNetworkDeadline > now())
+                recoverClosedTunnel();
+        }
+        vpnBearer = next;
+    }
     private boolean vpn, observing;
     private final Runnable expiry = this::finish;
     private final Runnable remind = this::showRenewal;
@@ -155,6 +172,7 @@ public final class RemoteDesktopActivity extends Activity {
         @Override public void onAvailable(Network n) { ui.post(() -> changed(n)); }
         @Override public void onCapabilitiesChanged(Network n,android.net.NetworkCapabilities caps) {
             ui.post(()->{
+                if (resumed && n.equals(network) && n.equals(networks.getActiveNetwork())) observeBearer(caps);
                 if(resumed && recovering && waiting && current==null && n.equals(networks.getActiveNetwork())
                         && (!vpn || isVpn(n)))waitForNetwork();
             });
@@ -175,6 +193,9 @@ public final class RemoteDesktopActivity extends Activity {
         if (!resumed || java.util.Objects.equals(network, next)) return;
         Network before = network;
         network = next;
+        vpnBearer = 0;
+        bearerChangedUntil = 0;
+        if (next != null) observeBearer(networks.getNetworkCapabilities(next));
         if (before != null && current != null && current.stopped
                 && current.closedNetworkDeadline > now()) {
             recoverClosedTunnel();
@@ -1101,10 +1122,10 @@ public final class RemoteDesktopActivity extends Activity {
             // SSH may observe EOF before the default-network callback, especially
             // while paused. The closed viewer cannot provide a handoff snapshot.
             // Keep the original VPN requirement and wait for foreground recovery.
-            if (this == current && route == Route.VNC && live && !recovering
+            if (this == current && live && !recovering
                     && failure == LocalFailure.CLOSED && !rejected && problem == null
                     && network != null) {
-                if (!network.equals(networks.getActiveNetwork())) {
+                if (!network.equals(networks.getActiveNetwork()) || bearerChangedUntil > now()) {
                     recoverClosedTunnel();
                     return;
                 }
@@ -1129,8 +1150,11 @@ public final class RemoteDesktopActivity extends Activity {
             ui.removeCallbacks(handoffTimeout);
             // A failed SSH dial during recovery has not submitted a password.
             // Keep the original retry budget; never retry authentication denials.
-            if(recovering && resumed && !delivered && !rejected && problem==null && active==null
-                    && localFailure==LocalFailure.SSH_UNAVAILABLE){
+            // WebRTC acquires a lease before checking the Relay master. RELAY
+            // is emitted before launching target SSH, so no proof was sent.
+            boolean beforeDial = localFailure == LocalFailure.RELAY && !authenticated;
+            if (recovering && resumed && !delivered && !rejected && problem == null &&
+                    (beforeDial || (active == null && localFailure == LocalFailure.SSH_UNAVAILABLE))) {
                 removeSession();
                 waitForNetwork();
                 return;
@@ -1159,7 +1183,8 @@ public final class RemoteDesktopActivity extends Activity {
             } else if (route == Route.WEBRTC) {
                 overlay.hide(false);
                 if (failure != null) progress.failure(RemoteDesktopActivity.this, failure);
-                else progress.failure(RemoteDesktopActivity.this, error, "连接已结束，请重新连接。");
+                else progress.failure(RemoteDesktopActivity.this, error,
+                    localFailure == null ? "连接已结束，请重新连接。" : localFailure.advice);
                 if (failure == null && localFailure == null && problem == null && authenticated
                         && !firstFrame && !planner.spent() && progress.current == DesktopProgress.Step.MEDIA
                         && !getIntent().getBooleanExtra("updateCredential", false)) {

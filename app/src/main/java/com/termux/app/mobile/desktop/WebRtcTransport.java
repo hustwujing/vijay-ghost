@@ -139,7 +139,9 @@ final class WebRtcTransport implements RemoteDesktopTransport {
                 identity = state.getAccount()+"|"+machine.getUser()+"@"+machine.endpoint();
                 new RuntimeProvisioner(host.getApplicationContext()).configureConnection(state.getAccount(), machine);
                 if (!new RelayAuthenticator(host.getApplicationContext()).isConnected()) {
-                    ui.post(() -> fail("RELAY","手机 Relay 暂未连接，请回到首页检查通道状态。"));
+                    ui.post(() -> {
+                        if (!closed) listener.onLocalFailure(generation, LocalFailure.RELAY);
+                    });
                     return;
                 }
                 if (!valid(password)) return;
@@ -167,14 +169,32 @@ final class WebRtcTransport implements RemoteDesktopTransport {
         } finally {
             if (staged.get()) keys.clearStagedPrivateKey();
         }
+        // A clean remote exit is terminal. Only an SSH transport error can
+        // participate in network-change recovery, never a normal stop.
+        boolean tunnelLost = sshTransportLost(ssh);
         ui.post(() -> {
-            if (viewer != null) fail("ENDED", "Mac 已结束共享，请在手机上重新连接。");
-            else if (sshProblem == DesktopSshDiagnostic.HOST) fail(Failure.HOST_KEY_REJECTED);
+            if (closed) return;
+            if (sshProblem == DesktopSshDiagnostic.HOST) fail(Failure.HOST_KEY_REJECTED);
             else if (sshProblem == DesktopSshDiagnostic.KEY) fail("KEY", "Mac 尚未接受此手机的登录密钥。请在终端登录一次并完成公钥授权。");
+            else if (viewer != null && tunnelLost) listener.onLocalFailure(generation, LocalFailure.CLOSED);
+            else if (viewer != null) fail("ENDED", "Mac 已结束共享，请在手机上重新连接。");
             else if (progress.current == Step.SSH) fail(Failure.SSH_UNAVAILABLE);
             else fail("SESSION", waitingForChallenge ? "Mac 未完成验证准备，请检查钥匙串授权后再试。"
                 : "共享会话意外结束，请检查 Mac 后重试。");
         });
+    }
+
+    static boolean sshTransportLost(Process process) {
+        if (process == null) return false;
+        // EOF can race the process reaper. Process.waitFor(timeout) requires API 26.
+        for (int i = 0; i <= 10; i++) {
+            try { return process.exitValue() == 255; }
+            catch (IllegalThreadStateException running) {
+                try { Thread.sleep(20); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+            }
+        }
+        return false;
     }
 
     private void drainDiagnostics(InputStream input) {

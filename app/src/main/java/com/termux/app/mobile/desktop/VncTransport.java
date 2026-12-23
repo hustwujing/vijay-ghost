@@ -552,6 +552,7 @@ final class VncTransport implements RemoteDesktopTransport {
             case "HOST": return LocalFailure.HOST_KEY_REJECTED;
             case "KEY": return LocalFailure.SSH_KEY_REJECTED;
             case "POLICY": return LocalFailure.SSH_POLICY;
+            case "RELAY": return LocalFailure.RELAY;
             case "SSH": return LocalFailure.SSH_UNAVAILABLE;
             case "SERVICE": return LocalFailure.VNC_SERVICE;
             case "CLOSED": return LocalFailure.CLOSED;
