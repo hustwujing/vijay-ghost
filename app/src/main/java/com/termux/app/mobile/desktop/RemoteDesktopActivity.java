@@ -208,8 +208,13 @@ public final class RemoteDesktopActivity extends Activity {
         if (before != null && current != null && !current.stopped) {
             if (current.live) interrupted();
             else if (recovering) {
-                if (current.rejected || current.problem != null || current.active != null ||
-                        (current.scope != null && !current.authenticated)) { finish(); return; }
+                // A second network change may arrive while Relay is coming back.
+                // Retire the old lease before restarting. Never replay a proof.
+                boolean preparing = route == Route.WEBRTC && !current.authenticated &&
+                    transport != null && transport.beforeAuthenticationProof();
+                if (current.rejected || current.problem != null ||
+                        (!preparing && (current.active != null ||
+                            (current.scope != null && !current.authenticated)))) { finish(); return; }
                 ui.removeCallbacks(handoffTimeout);
                 removeSession();
                 waitForNetwork();

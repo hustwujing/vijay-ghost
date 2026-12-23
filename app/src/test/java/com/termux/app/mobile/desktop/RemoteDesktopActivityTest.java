@@ -113,6 +113,8 @@ public class RemoteDesktopActivityTest {
             this.generation = generation;
         }
         @Override public View view() { return view; }
+        boolean beforeProof;
+        @Override public boolean beforeAuthenticationProof() { return beforeProof; }
         @Override public void start(Listener listener) {
             starts++;
             this.listener = listener;
@@ -260,6 +262,34 @@ public class RemoteDesktopActivityTest {
             assertTrue(replacement.enabled);
             assertFalse(old.enabled);
             assertEquals(1, old.closes);
+        }
+    }
+
+    @Test public void secondNetworkLossCanRetireOnlyAnUnsubmittedAuthentication() {
+        for (boolean preparing : new boolean[]{true, false}) {
+            sessions.clear();
+            try (ActivityController<RemoteDesktopActivity> owner = open()) {
+                Fake old = sessions.get(0);
+                old.live();
+                old.listener.connectivity(old.generation, false);
+                shadowOf(Looper.getMainLooper()).idleFor(3, TimeUnit.SECONDS);
+                shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+                Fake candidate = sessions.get(1);
+                candidate.beforeProof = preparing;
+                ReflectionHelpers.setField(candidate.listener, "scope",
+                    new com.termux.app.mobile.desktop.credential.DesktopCredentialScope(
+                        "office", "host", "user",
+                        com.termux.app.mobile.desktop.credential.DesktopCredentialType.WEBRTC));
+                android.net.ConnectivityManager.NetworkCallback callback =
+                    ReflectionHelpers.getField(owner.get(), "observer");
+                callback.onLost(ReflectionHelpers.getField(owner.get(), "network"));
+                shadowOf(Looper.getMainLooper()).idle();
+                shadowOf(Looper.getMainLooper()).idleFor(2, TimeUnit.SECONDS);
+                assertEquals(!preparing, owner.get().isFinishing());
+                assertEquals(preparing ? 3 : 2, sessions.size());
+                assertEquals(1, candidate.closes);
+                assertFalse(candidate.enabled);
+            }
         }
     }
 

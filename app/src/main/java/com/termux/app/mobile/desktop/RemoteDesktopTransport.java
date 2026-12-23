@@ -49,6 +49,8 @@ interface RemoteDesktopTransport extends AutoCloseable {
     default boolean hasDetailsAction() { return false; }
     void start(Listener listener);
     default void clipboard(String value) {}
+    /** UI thread only. False once any authentication response could be in flight. */
+    default boolean beforeAuthenticationProof() { return false; }
     default void prioritizeHandshake(boolean active) {}
     /** Retain only the authenticated screen sharing connection after input has drained. */
     default boolean holdLogin() { return false; }

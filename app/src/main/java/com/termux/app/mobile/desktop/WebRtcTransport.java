@@ -56,6 +56,11 @@ final class WebRtcTransport implements RemoteDesktopTransport {
     private volatile DesktopCredentialLease submittedProof;
     private boolean verified;
     private boolean waitingForChallenge;
+    private boolean proofStarted;
+
+    @Override public boolean beforeAuthenticationProof() {
+        return !closed && !proofStarted && !macAuthenticated;
+    }
     private boolean macAuthenticated;
     private boolean deviceEnrolled;
     private volatile Process ssh;
@@ -379,6 +384,9 @@ final class WebRtcTransport implements RemoteDesktopTransport {
         ui.removeCallbacks(waitingHint);
         DesktopCredentialLease lease = password;
         if (!valid(lease)) return;
+        // Set on the same UI thread that retires sessions on a network change.
+        // Once signing starts, the old request must not be replayed.
+        proofStarted = true;
         advance(Step.AUTH);
         signals.execute(() -> {
             char[] copy = null;
