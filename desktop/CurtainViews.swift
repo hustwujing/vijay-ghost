@@ -137,7 +137,7 @@ private final class CurtainButton: NSButton {
         isBordered = false
         setButtonType(.momentaryChange)
         setAccessibilityLabel(title)
-        toolTip = danger ? "立即断开共享并移除遮罩" : "验证本机身份后显示桌面，手机保持连接"
+        toolTip = danger ? "立即停止共享，确认 Mac 锁屏后移除遮罩" : "验证本机身份后显示桌面，手机保持连接"
     }
     required init?(coder:NSCoder) { fatalError() }
     override func updateTrackingAreas() {
@@ -176,6 +176,25 @@ private final class CurtainButton: NSButton {
 }
 
 final class CurtainControls: NSView {
+    private var status = "远程共享中"
+    func setStopped(waiting:Bool) {
+        status = waiting ? "正在锁屏" : "请手动锁屏"
+        setAccessibilityLabel("共享已停止，" + status)
+        reveal.toolTip = "共享已停止，验证本机身份后显示桌面"
+        stop.title = waiting ? "锁屏中" : "重试锁屏"
+        stop.toolTip = "如未锁屏，请按 Control + Command + Q，或验证本机身份后显示桌面"
+        stop.isEnabled = !waiting
+        needsDisplay = true
+    }
+    func setSharing() {
+        status = "远程共享中"
+        setAccessibilityLabel(status)
+        reveal.toolTip = "验证本机身份后显示桌面，手机保持连接"
+        stop.title = "停止共享"
+        stop.toolTip = "立即停止共享，确认 Mac 锁屏后移除遮罩"
+        stop.isEnabled = true
+        needsDisplay = true
+    }
     let reveal: NSButton = CurtainButton("本机显示桌面",danger:false)
     let stop: NSButton = CurtainButton("停止共享",danger:true)
 
@@ -217,7 +236,7 @@ final class CurtainControls: NSView {
         NSBezierPath(ovalIn:NSRect(x:x-9,y:y-9,width:18,height:18)).fill()
         CurtainPalette.mint.setFill()
         NSBezierPath(ovalIn:NSRect(x:x-4,y:y-4,width:8,height:8)).fill()
-        CurtainPalette.text("远程共享中",at:NSPoint(x:x+60,y:y),
+        CurtainPalette.text(status,at:NSPoint(x:x+60,y:y),
                             font:.systemFont(ofSize:16,weight:.semibold),color:CurtainPalette.ice)
         if !narrow {
             CurtainPalette.slate.withAlphaComponent(0.26).setFill()

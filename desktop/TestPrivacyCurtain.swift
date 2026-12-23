@@ -2,6 +2,21 @@ import AppKit
 
 @main struct TestPrivacyCurtain {
     @MainActor static func main() throws {
+        var exitGuard = CurtainExit()
+        precondition(exitGuard.release() && !exitGuard.requestLock())
+        exitGuard.covered()
+        precondition(!exitGuard.release() && exitGuard.requestLock())
+        precondition(!exitGuard.requestLock() && exitGuard.protecting)
+        precondition(!exitGuard.release(locked:false) && !exitGuard.release(locked:nil))
+        precondition(!exitGuard.release(phone:true))
+        exitGuard.timeout()
+        precondition(exitGuard.protecting && !exitGuard.release())
+        precondition(exitGuard.requestLock() && exitGuard.release(locked:true))
+        exitGuard.covered()
+        precondition(exitGuard.requestLock() && exitGuard.release(owner:true))
+        exitGuard.covered()
+        precondition(exitGuard.release(phone:true))
+        print("Curtain lock confirmation, timeout, retry and owner recovery passed")
         var state = CurtainState()
         precondition(!state.active && !state.paused && !state.visible)
         precondition(state.begin(eligible: false) == nil)

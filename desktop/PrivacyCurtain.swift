@@ -2,6 +2,26 @@ import AppKit
 import LocalAuthentication
 import ScreenCaptureKit
 
+// Independent of capture lifetime: the stream and its state token can already
+// be gone while WindowServer is still switching to the login screen.
+struct CurtainExit {
+    enum Phase { case idle, covered, locking, awaitingOwner }
+    private(set) var phase = Phase.idle
+    var protecting: Bool { phase == .locking || phase == .awaitingOwner }
+    mutating func covered() { if phase == .idle { phase = .covered } }
+    mutating func requestLock() -> Bool {
+        guard phase == .covered || phase == .awaitingOwner else { return false }
+        phase = .locking
+        return true
+    }
+    mutating func timeout() { if phase == .locking { phase = .awaitingOwner } }
+    mutating func release(locked: Bool? = nil, owner: Bool = false, phone: Bool = false) -> Bool {
+        guard phase == .idle || locked == true || owner || (phase == .covered && phone) else { return false }
+        phase = .idle
+        return true
+    }
+}
+
 struct CurtainState {
     private enum Phase { case idle, authenticating, filtering, visible, revealing }
     private var phase = Phase.idle
@@ -146,12 +166,14 @@ private final class CurtainPanel: NSPanel {
     private var pointerGuard: CurtainPointerGuard?
     private var context: LAContext?
     private var state = CurtainState()
+    private var exitGuard = CurtainExit()
+    private var lockTask: Task<Void, Never>?
     private var stopSharing: (() -> Void)?
     private var valid: (() -> Bool)?
     private var busy = false
     private(set) var failed = false
-    var active: Bool { state.active }
-    var status: String { state.status }
+    var active: Bool { state.active || exitGuard.protecting }
+    var status: String { exitGuard.protecting ? "pending" : state.status }
     private var coverageTask: Task<Void, Never>?
     private var watchdog: Task<Void, Never>?
     private var sharedDisplay: CGDirectDisplayID?
@@ -195,7 +217,7 @@ private final class CurtainPanel: NSPanel {
     }
     var changed: ((String) -> Void)?
     var releaseInput: (() -> Void)?
-    var paused: Bool { context != nil }
+    var paused: Bool { context != nil || exitGuard.protecting }
     var available: Bool { !busy && !active }
 
     static func panel() -> NSPanel {
@@ -247,6 +269,10 @@ private final class CurtainPanel: NSPanel {
     }
 
     @objc private func reset(_ notification: Notification) {
+        if exitGuard.protecting {
+            if notification.name == NSApplication.didChangeScreenParametersNotification { coverCurrentScreens() }
+            return
+        }
         if notification.name == NSApplication.didChangeScreenParametersNotification {
             guard active else { return }
             if !reconcileDisplays() { end("display"); return }
@@ -261,7 +287,10 @@ private final class CurtainPanel: NSPanel {
     }
 
     @objc func reveal() {
-        guard Self.localClick, let token = state.beginReveal() else { return }
+        guard Self.localClick, context == nil else { return }
+        let stopped = exitGuard.protecting
+        let token = stopped ? nil : state.beginReveal()
+        guard stopped || token != nil else { return }
         releaseInput?()
         // Pause remote input and let the system authentication UI receive local clicks.
         shade.ignoresMouseEvents = false
@@ -270,18 +299,101 @@ private final class CurtainPanel: NSPanel {
         context = auth
         Task {
             let ok = try? await auth.evaluatePolicy(.deviceOwnerAuthentication,
-                localizedReason: "在本机显示桌面，手机仍可查看和控制。")
+                localizedReason: stopped ? "共享已停止。验证身份后在本机显示桌面。" : "在本机显示桌面，手机仍可查看和控制。")
             guard context === auth else { return }
             context = nil
             pointerGuard?.authenticating = false
-            shade.ignoresMouseEvents = true
-            if state.finishReveal(token, approved: ok == true) { end("local") }
-            else { changed?("denied") }
+            shade.ignoresMouseEvents = !stopped
+            if let token, !state.finishReveal(token, approved: ok == true) {
+                changed?("denied")
+                return
+            }
+            if ok == true && exitGuard.release(owner: true) { clearPanels("local") }
         }
     }
-    @objc private func stop() { stopSharing?(); end() }
+    @objc private func stop() {
+        if exitGuard.protecting {
+            if Self.localClick && context == nil { protectAfterStop() }
+        } else { end("stopped") }
+    }
+
+    private static func locked() -> Bool? {
+        (CGSessionCopyCurrentDictionary() as? [String:Any])?["CGSSessionScreenIsLocked"] as? Bool
+    }
+
+    private func coverCurrentScreens() {
+        let screens = NSScreen.screens
+        guard let first = screens.first else { return }
+        while otherShades.count < screens.count - 1 {
+            let panel = Self.panel()
+            panel.backgroundColor = .black
+            panel.contentView = CurtainBackdrop(frame:.zero)
+            otherShades.append(panel)
+        }
+        for (screen,panel) in zip(screens,[shade] + otherShades) {
+            panel.ignoresMouseEvents = false
+            panel.setFrame(screen.frame,display:true)
+            panel.orderFrontRegardless()
+        }
+        controls.setFrame(CurtainControls.placement(in:first.visibleFrame),display:true)
+        controls.orderFrontRegardless()
+    }
+
+    private func protectAfterStop() {
+        guard exitGuard.requestLock() else { return }
+        lockTask?.cancel()
+        state.end()
+        context?.invalidate()
+        context = nil
+        releaseInput?()
+        let stop = stopSharing
+        stopSharing = nil
+        stop?()
+        pointerGuard?.stop()
+        pointerGuard = nil
+        coverCurrentScreens()
+        let bar = controls.contentView as? CurtainControls
+        bar?.setStopped(waiting:true)
+        // Request the system Lock Screen shortcut. Posting events is NOT proof
+        // of a lock. Never dismiss the panels on a timer or on display sleep.
+        if Self.locked() != true, AXIsProcessTrusted(),
+           let down = CGEvent(keyboardEventSource:nil,virtualKey:12,keyDown:true),
+           let up = CGEvent(keyboardEventSource:nil,virtualKey:12,keyDown:false) {
+            down.flags = [.maskCommand,.maskControl]
+            up.flags = down.flags
+            down.post(tap:.cghidEventTap)
+            up.post(tap:.cghidEventTap)
+        }
+        lockTask = Task { [weak self] in
+            var ticks = 0
+            while !Task.isCancelled, let self, self.exitGuard.protecting {
+                if self.exitGuard.release(locked:Self.locked()) {
+                    self.clearPanels("lost")
+                    return
+                }
+                if ticks == 30 {
+                    self.exitGuard.timeout()
+                    bar?.setStopped(waiting:false)
+                }
+                ticks += 1
+                try? await Task.sleep(for:.milliseconds(ticks < 30 ? 100 : 500))
+            }
+        }
+    }
 
     func end(_ reason: String = "lost") {
+        guard !exitGuard.protecting else { return }
+        if !exitGuard.release(phone:reason == "phone") {
+            protectAfterStop()
+            return
+        }
+        clearPanels(reason)
+    }
+
+    private func clearPanels(_ reason:String) {
+        lockTask?.cancel()
+        lockTask = nil
+        (controls.contentView as? CurtainControls)?.setSharing()
         coverageTask?.cancel()
         coverageTask = nil
         watchdog?.cancel()
@@ -415,6 +527,7 @@ private final class CurtainPanel: NSPanel {
             let pointer = CurtainPointerGuard(area:area)
             guard pointer.start() else { failed = true; end(); return }
             pointerGuard = pointer
+            exitGuard.covered()
             for panel in otherShades { panel.orderFrontRegardless() }
             shade.orderFrontRegardless()
             controls.orderFrontRegardless()

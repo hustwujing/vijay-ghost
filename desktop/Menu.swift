@@ -70,7 +70,7 @@ import UserNotifications
     private var curtain: PrivacyCurtain?
     private var grantingCurtain = false
     private var curtainItem = NSMenuItem()
-    private var active:Bool { !sessions.all.isEmpty }
+    private var active:Bool { !sessions.all.isEmpty || curtain?.active == true }
     private var allowControl: Bool {
         get { UserDefaults.standard.bool(forKey: "acceptControlRequests") }
         set { UserDefaults.standard.set(newValue, forKey: "acceptControlRequests") }
@@ -1037,6 +1037,14 @@ import UserNotifications
         guard !installingUpdate else { return }
         disconnect()
         NSApp.terminate(nil)
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if let curtain, curtain.active {
+            curtain.end()
+            if curtain.active { return .terminateCancel }
+        }
+        return .terminateNow
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
