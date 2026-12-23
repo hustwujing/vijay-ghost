@@ -13,6 +13,8 @@ import android.webkit.WebView;
 /** Block dispatch synchronously even while the page is processing an input pause. */
 final class DesktopWebView extends WebView {
     private volatile boolean acceptingInput;
+    private volatile android.graphics.RectF padBounds;
+    private boolean padStream;
     private boolean imeVisible;
 
     // A decor view using adjustResize may consume IME insets before they reach
@@ -88,6 +90,10 @@ final class DesktopWebView extends WebView {
         }
 
         private long previousBytes;
+        @JavascriptInterface public void trackpadBounds(float left, float top, float right, float bottom) {
+            if (viewer != null) viewer.padBounds = left < right && top < bottom
+                ? new android.graphics.RectF(left, top, right, bottom) : null;
+        }
         private RemoteDesktopActivity host(){
             return viewer!=null && viewer.getContext() instanceof RemoteDesktopActivity ?
                 (RemoteDesktopActivity)viewer.getContext():null;
@@ -268,11 +274,41 @@ final class DesktopWebView extends WebView {
 
     void acceptInput(boolean enabled) {
         acceptingInput = enabled;
-        if (!enabled) clearFocus();
+        if (!enabled) {
+            padStream = false;
+            clearFocus();
+        }
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
-        return !acceptingInput || super.dispatchTouchEvent(event);
+        if (!acceptingInput) return true;
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            android.graphics.RectF bounds = padBounds;
+            padStream = bounds != null && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
+                && bounds.contains(event.getX(), event.getY());
+        }
+        if (padStream) {
+            evaluateJavascript(padScript(event), null);
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
+                    || event.getPointerCount() > 3) padStream = false;
+        }
+        // Keep normal dispatch for overlapping menus and accessibility. Only the
+        // pad ignores duplicate DOM touch events when using the native stream.
+        return super.dispatchTouchEvent(event);
+    }
+
+    static String padScript(MotionEvent event) {
+        StringBuilder js = new StringBuilder("window.desktopPadInput && window.desktopPadInput(");
+        if (event.getPointerCount() > 3 || event.getActionMasked() == MotionEvent.ACTION_CANCEL)
+            return js.append("3,0,[])").toString();
+        js.append(event.getActionMasked()).append(',').append(event.getActionIndex()).append(",[");
+        for (int i = 0; i < event.getPointerCount(); i++) {
+            if (i != 0) js.append(',');
+            js.append('[').append(event.getPointerId(i)).append(',')
+                .append(Math.round(event.getX(i))).append(',').append(Math.round(event.getY(i))).append(']');
+        }
+        return js.append("])").toString();
     }
 
     @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {

@@ -12,6 +12,23 @@ import static org.robolectric.Shadows.shadowOf;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=33, application=android.app.Application.class)
 public class DesktopKeyboardTest {
+    @Test public void padSnapshotPreservesLiftedIndexAndPointerIds() {
+        android.view.MotionEvent.PointerCoords[] coords = new android.view.MotionEvent.PointerCoords[2];
+        for (int i = 0; i < coords.length; i++) {
+            coords[i] = new android.view.MotionEvent.PointerCoords();
+            coords[i].x = 30 + i * 80;
+            coords[i].y = 50;
+        }
+        android.view.MotionEvent event = android.view.MotionEvent.obtain(1, 2,
+            android.view.MotionEvent.ACTION_POINTER_UP | (1 << android.view.MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+            2, new int[]{4, 9}, coords, 0, 1, 1, 0, 0, android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+        try {
+            assertTrue(DesktopWebView.padScript(event).endsWith("(6,1,[[4,30,50],[9,110,50]])"));
+            event.setAction(android.view.MotionEvent.ACTION_CANCEL);
+            assertTrue(DesktopWebView.padScript(event).endsWith("(3,0,[])"));
+        } finally { event.recycle(); }
+    }
+
     @Test public void rootInsetsNotifyEvenWhenParentConsumedIme() {
         try (org.robolectric.android.controller.ActivityController<Activity> owner=
                  Robolectric.buildActivity(Activity.class).setup()) {

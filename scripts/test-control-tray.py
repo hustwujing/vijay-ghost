@@ -243,6 +243,42 @@ with sync_playwright() as pw:
     page.wait_for_timeout(150)
     assert page.locator('#barMin').is_hidden()
     assert page.locator('#padShortcuts button').first.inner_text()=='上个应用'
+    # Android pad input uses physical pixels even when WebView drops a DOM
+    # pointer-up or reports a two-finger tap as a single-finger tap.
+    native=browser.new_page(viewport=dict(width=372,height=798),has_touch=True,device_scale_factor=3)
+    native.on('pageerror',lambda err:errors.append(str(err)))
+    native.set_content("""<style>body{margin:0}#desktopStage{height:760px}</style>
+        <main></main><script>window.DesktopPreferences={trackpadBounds(...r){window.bounds=r}}</script>""")
+    native.add_script_tag(path=str(assets/'vnc/controls.js'))
+    native.evaluate("""()=>{
+        window.events=[];
+        installDesktopControls({root:document.querySelector('main'),control:true,enabled:()=>true,
+            size:()=>[1920,1080],render(){},send:e=>events.push(e.kind)}).live();
+        addEventListener('desktopappswipe',()=>events.push('switch'));
+    }""")
+    native.wait_for_function('window.bounds && bounds[3]>bounds[1]')
+    native.evaluate("""()=>{
+        const [l,t]=bounds;
+        const p=(i,x=0,y=0)=>[i,l+150+i*120+x,t+360+y];
+        const fire=desktopPadInput;
+        fire(0,0,[p(0)]);fire(5,1,[p(0),p(1)]);fire(5,2,[p(0),p(1),p(2)]);
+        fire(2,0,[0,1,2].map(i=>p(i,210)));
+        fire(6,2,[p(0),p(1),p(2)]);fire(6,1,[p(0),p(1)]);
+        fire(0,0,[p(0)]);fire(5,1,[p(0),p(1)]);
+        fire(2,0,[p(0,0,-90),p(1,0,-90)]);
+        fire(6,1,[p(0),p(1)]);fire(1,0,[p(0)]);
+        fire(0,0,[p(0)]);fire(5,1,[p(0),p(1)]);
+        fire(6,1,[p(0),p(1)]);fire(1,0,[p(0)]);
+        fire(0,0,[p(0)]);fire(3,0,[]);
+        const cover=document.body.appendChild(document.createElement('div'));
+        cover.style='position:fixed;inset:0;z-index:1000';
+        fire(0,0,[p(0)]);fire(1,0,[p(0)]);
+        cover.remove();
+    }""")
+    native.locator('#trackpad').tap()
+    native.wait_for_timeout(320)
+    assert native.evaluate('events')==['switch','scroll','right'],native.evaluate('events')
+    native.close()
     assert not errors,errors
     browser.close()
     print('18 layouts, touch isolation, long press drag, tap buttons, cancellation, actions and tray preferences passed')

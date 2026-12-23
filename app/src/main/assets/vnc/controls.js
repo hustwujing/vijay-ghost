@@ -56,6 +56,49 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
     pad.hidden=!showing||mode!=='trackpad';
     hint.hidden=true;
   }
+  // Some Android WebViews omit individual pointer transitions from TouchEvents.
+  // Reuse the gesture recognizer with complete MotionEvent snapshots on the pad.
+  const nativePad=pad&&typeof window.DesktopPreferences?.trackpadBounds==='function';
+  let nativeActive=false;
+  if(nativePad){
+    const bounds=()=>{
+      const r=pad.getBoundingClientRect(),d=devicePixelRatio;
+      window.DesktopPreferences.trackpadBounds(r.left*d,r.top*d,r.right*d,r.bottom*d);
+    };
+    new ResizeObserver(bounds).observe(pad);
+    window.addEventListener('resize',bounds);
+    window.addEventListener('desktopviewport',bounds);
+    window.desktopPadInput=(action,index,points)=>{
+      if(action===0){
+        nativeActive=false;
+        if(surface===pad&&fingers.size)reset();
+      }
+      if(action===3||!enabled()||pad.hidden||document.hidden){
+        if(nativeActive)reset();
+        nativeActive=false;
+        return;
+      }
+      const all=points.map(([identifier,x,y])=>({identifier,clientX:x/devicePixelRatio,clientY:y/devicePixelRatio}));
+      const point=all[index];
+      if(!point)return;
+      const start=action===0||action===5,end=action===1||action===6;
+      if(start){
+        const hit=document.elementFromPoint(point.clientX,point.clientY);
+        if(!pad.contains(hit)){
+          if(nativeActive)reset();
+          nativeActive=false;
+          return;
+        }
+        if(action===0)nativeActive=true;
+      }
+      if(!nativeActive)return;
+      touch({nativePad:true,currentTarget:pad,target:pad,
+        type:start?'touchstart':end?'touchend':'touchmove',
+        touches:end?all.filter(t=>t!==point):all,changedTouches:start||end?[point]:all,
+        preventDefault(){},stopImmediatePropagation(){}});
+      if(action===1)nativeActive=false;
+    };
+  }
   let w,h,W,H,left,top,scale,minimum,zoom=1;
   // Local-only overview. Only the full decoded source is drawn, never the cropped viewport.
   const nav=document.createElement('div'),preview=document.createElement('canvas'),box=document.createElement('div');
@@ -409,6 +452,7 @@ window.installDesktopControls=function({root,source,size,render,enabled,control,
     e.preventDefault();
     e.stopImmediatePropagation();
     const onPad=e.currentTarget===pad;
+    if(onPad&&nativePad&&!e.nativePad)return;
     if(onPad&&(mode!=='trackpad'||pad.hidden))return;
     if(navDrag)return;
     // All current contacts are new. A lost touchend after a three-finger
