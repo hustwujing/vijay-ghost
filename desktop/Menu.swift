@@ -466,10 +466,39 @@ import UserNotifications
         }
     }
 
+    private weak var curtainConfirmation: NSButton?
+
+    @objc private func confirmLocalCurtain(_ sender: NSButton) {
+        guard sender === curtainConfirmation, sender.window === NSApp.modalWindow else { return }
+        guard PrivacyCurtain.localClick else {
+            sender.title = "请用本机鼠标点击"
+            return
+        }
+        NSApp.stopModal(withCode: .OK)
+    }
+
     @objc private func toggleCurtain() {
-        guard PrivacyCurtain.localClick, !grantingCurtain else { return }
+        guard !grantingCurtain, curtainConfirmation == nil else { return }
         if curtain?.active == true { curtain?.reveal(); return }
-        if let peer = curtainPeer { beginCurtain(peer, remote: false) }
+        guard let peer = curtainPeer else { return }
+        // AppKit can dispatch a status menu command after the mouse event.
+        // Require a fresh local button click if its origin is ambiguous.
+        if !PrivacyCurtain.localClick {
+            let dialog = NSAlert()
+            dialog.messageText = "开启本机隐私遮罩"
+            dialog.informativeText = "请用这台 Mac 的鼠标点击下方按钮，再完成系统身份验证。"
+            let button = NSButton(title: "在本机继续验证", target: self, action: #selector(confirmLocalCurtain(_:)))
+            button.frame = NSRect(x: 0, y: 0, width: 240, height: 32)
+            dialog.accessoryView = button
+            dialog.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+            curtainConfirmation = button
+            NSApp.activate(ignoringOtherApps: true)
+            let result = dialog.runModal()
+            curtainConfirmation = nil
+            guard result == .OK, !grantingCurtain, curtainPeer === peer,
+                  curtain?.available != false else { return }
+        }
+        beginCurtain(peer, remote: false)
     }
 
     private func beginCurtain(_ peer: DesktopSession, remote: Bool) {
